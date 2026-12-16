@@ -2,7 +2,8 @@
 import { parseArgs } from 'node:util';
 
 const usage = `sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo]
-sitrepd serve --temp --demo --seed [--port 4317] [--stale-seconds 1800]
+sitrepd serve --temp --demo --seed [--lang zh|en] [--port 4317] [--stale-seconds 1800]
+  --lang 仅选择演示数据语言，默认 zh。界面语言可在画布右上角切换。
 sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd down | status [--port 4317] [--data-dir 目录]

@@ -17,7 +17,13 @@ async function run(args: string[]) {
     temp: { type: 'boolean' },
     demo: { type: 'boolean' },
     seed: { type: 'boolean' },
+    lang: { type: 'string' },
   } });
+  if (values.lang !== undefined && (!values.seed || !['zh', 'en'].includes(values.lang))) {
+    console.error('--lang 仅用于 --seed，可选 zh 或 en。');
+    process.exitCode = 1;
+    return;
+  }
   const port = Number(values.port ?? defaults.port);
   const staleSeconds = Number(values['stale-seconds'] ?? 1800);
   if (!Number.isInteger(port) || port < 1 || port > 65535 ||
@@ -40,7 +46,8 @@ async function run(args: string[]) {
       throw error;
     }
   }
-  console.log(`Agent 简报  http://127.0.0.1:${service.port}/\n数据目录  ${dataDir}`);
+  const address = `Agent 简报  http://127.0.0.1:${service.port}/\n数据目录  ${dataDir}`;
+  if (!values.seed) console.log(address);
   let stopping = false;
   function shutdown() {
     if (stopping) return;
@@ -53,10 +60,18 @@ async function run(args: string[]) {
   process.on('SIGTERM', shutdown);
   if (values.seed) {
     try {
-      const sample = fileURLToPath(new URL('../../demo/fusion.ndjson', import.meta.url));
       const { replay } = await import('./replay.js');
-      await replay([sample, '--port', String(port), '--data-dir', dataDir]);
-      console.log('已回放全部 15 条模拟简报。点击第 3 和第 8 个节点，对比排障方案与并行子任务的采纳结果。');
+      const english = values.lang === 'en';
+      const files = english ? ['project-en.ndjson'] : ['fusion.ndjson', 'project-zh.ndjson'];
+      for (const file of files) {
+        const sample = fileURLToPath(new URL('../../demo/' + file, import.meta.url));
+        await replay([sample, '--port', String(port), '--data-dir', dataDir]);
+      }
+      // Do not invite the browser into a partially replayed project.
+      console.log(address);
+      console.log(english
+        ? 'Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.'
+        : '已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。');
     } catch (error) {
       console.error((error as Error).message);
       shutdown();
