@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { advance, parseEvent, type StoredEvent, type TaskState } from '../src/protocol.js';
 import { buildBrief, formatBrief } from '../src/resume.js';
-import { readPointer, writePointer } from '../src/workspace.js';
+import { readPointer, removePointer, writePointer } from '../src/workspace.js';
 
 function workspace(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'sitrepd workspace-'));
@@ -78,6 +78,7 @@ test('已跟踪的指针和被 .gitignore 重新纳入的指针均不可读写',
   writeFileSync(join(root, '.gitignore'), '/.sitrepd/\n');
   assert.throws(() => readPointer(root), /未确认/);
   assert.throws(() => writePointer(root, { ...data, task_id: 'new' }), /未确认/);
+  assert.throws(() => removePointer(root), /未确认/);
   assert.equal(readFileSync(file, 'utf8'), tracked);
 });
 
@@ -90,6 +91,8 @@ test('工作区指针拒绝无效内容和符号链接，显式重新绑定可�
     .map(patch => JSON.stringify({ ...data, ...patch }))]) {
     writeFileSync(file, raw);
     assert.throws(() => readPointer(root), /current.json 无效/);
+    assert.throws(() => removePointer(root), /current.json 无效/);
+    assert.equal(readFileSync(file, 'utf8'), raw);
   }
   writePointer(root, data);
   assert.deepEqual(readPointer(root), data);
@@ -99,6 +102,7 @@ test('工作区指针拒绝无效内容和符号链接，显式重新绑定可�
   symlinkSync(join(root, '.sitrepd'), join(other, '.sitrepd'), 'junction');
   assert.throws(() => readPointer(other), /符号链接/);
   assert.throws(() => writePointer(other, { ...data, task_id: 'other' }), /符号链接/);
+  assert.throws(() => removePointer(other), /符号链接/);
   assert.deepEqual(readPointer(root), data);
 });
 
