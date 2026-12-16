@@ -5,6 +5,8 @@ const usage = `sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--sta
 sitrepd serve --temp --demo --seed [--port 4317] [--stale-seconds 1800]
 sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd down | status [--port 4317] [--data-dir 目录]
+sitrepd use <task_id> [--actor 名称] [--subtopic 主题] [--workspace 目录]
+sitrepd resume | brief [task_id] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
 sitrepd replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]`;
 
@@ -23,6 +25,10 @@ async function main(args: string[]) {
     case 'down':
     case 'status':
       return (await import('./commands.js')).manage(command, args);
+    case 'use':
+    case 'resume':
+    case 'brief':
+      return (await import('./commands.js')).handoff(command, args);
     case 'mcp': {
       const { values } = parseArgs({ args, options: {
         port: { type: 'string' },

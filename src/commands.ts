@@ -3,7 +3,9 @@ import { parseArgs } from 'node:util';
 import { SitrepClient } from './client.js';
 import { config } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon } from './daemon.js';
-import { readPointer, type Pointer } from './workspace.js';
+import { actorSchema, idSchema } from './protocol.js';
+import { buildBrief, formatBrief } from './resume.js';
+import { readPointer, writePointer, type Pointer } from './workspace.js';
 
 const string = { type: 'string' } as const;
 const flag = { type: 'boolean' } as const;
@@ -27,6 +29,57 @@ function taskList(tasks: Awaited<ReturnType<SitrepClient['list']>>) {
     const goal = task.goal.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 88);
     console.log(`${task.task_id}  ${task.status}  v${task.version}  ${goal}`);
   }
+}
+
+function validId(id: string) {
+  if (!idSchema.safeParse(id).success) throw new Error('无效的 task_id。');
+  return id;
+}
+
+function bind(workspace: string, client: SitrepClient, task_id: string, actor: string, subtopic?: string) {
+  if (!actorSchema.safeParse(actor).success || !actorSchema.optional().safeParse(subtopic).success) {
+    throw new Error('--actor 和 --subtopic 须为非空短文本，最多 64 个字符。');
+  }
+  writePointer(workspace, { task_id, port: client.endpoint.port, data_dir: client.endpoint.dataDir, actor, subtopic });
+}
+
+export async function handoff(command: 'use' | 'resume' | 'brief', args: string[]) {
+  const use = command === 'use';
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    ...location, actor: string, subtopic: string, json: flag,
+  } });
+  if (positionals.length > 1 || (use && (!positionals.length || values.json)) ||
+      (!use && (values.actor !== undefined || values.subtopic !== undefined))) {
+    throw new Error('用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--json]');
+  }
+  const workspace = values.workspace ?? process.cwd();
+  let pointer: Pointer | undefined;
+  try {
+    pointer = readPointer(workspace);
+  } catch (error) {
+    if (!use) throw error; // Explicit use can repair an invalid binding.
+  }
+  const { client, binding } = connect(values, pointer);
+  let id = positionals[0] ?? binding?.task_id;
+  if (id === undefined) {
+    const tasks = await client.list();
+    const active = tasks.filter(t => t.status === 'running' || t.status === 'waiting');
+    if (active.length !== 1) {
+      const choices = active.length ? active : tasks;
+      if (values.json) return console.log(JSON.stringify({ tasks: choices }));
+      console.log('请用 sitrepd resume <task_id> 指定任务。');
+      return taskList(choices);
+    }
+    id = active[0].task_id;
+  }
+  const task = await client.get(validId(id));
+  if (use) {
+    const topic = task.last_event.subtopic ?? task.last_event.session;
+    bind(workspace, client, id, values.actor ?? task.actor, values.subtopic ?? topic);
+    return console.log(`已绑定 ${id} · ${task.status}\n${client.dashboard(id)}`);
+  }
+  const brief = buildBrief(task, client.dashboard(id));
+  console.log(values.json ? JSON.stringify(brief) : formatBrief(brief));
 }
 
 export async function manage(command: 'up' | 'down' | 'status', args: string[]) {
