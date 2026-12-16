@@ -12,6 +12,7 @@ export class Camera {
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
   private stage = document.getElementById('canvas-stage')!;
   private world = document.getElementById('canvas-world')!;
+  private frames = document.getElementById('frames')!;
   private output = document.getElementById('zoom-value')!;
 
   constructor(private manual: () => void, blank: () => void, fit: () => void,
@@ -35,6 +36,7 @@ export class Camera {
     this.view = view;
     const { x, y, zoom } = view;
     this.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    this.frames.style.setProperty('--frame-scale', String(zoom));
     // Subdivide the lattice at low magnification so the grid stays legible.
     let pitch = 24 * zoom;
     while (pitch < 15) pitch *= 2;

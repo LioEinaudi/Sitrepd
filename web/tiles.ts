@@ -12,19 +12,32 @@ function place(element: HTMLElement, { x, y, width, height }: Box) {
 
 export function topicLabel(segment: Frame['segment']) {
   const root = segment.roots[0].event;
-  return root.subtopic ?? root.session ?? t('默认主题', 'Default topic');
+  return root.subtopic ?? root.session ?? t('默认阶段', 'Default stage');
 }
 
 export function frame({ segment, ...box }: Frame, year: boolean) {
   const label = topicLabel(segment);
-  const name = t('子主题', 'Topic') + ' · ' + label;
-  const tag = el('div', 'subtopic-label line', icon('stack'), el('b', '', name),
-    el('span', 'range', time(segment.start, year), ' – ', time(segment.end, year)));
-  const area = el('section', 'subtopic-frame', tag);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const rect = document.createElementNS(svg.namespaceURI!, 'rect');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', '0 0 ' + box.width + ' ' + box.height);
+  rect.setAttribute('width', '100%');
+  rect.setAttribute('height', '100%');
+  rect.setAttribute('rx', '20');
+  rect.setAttribute('stroke-dasharray', '7 7');
+  rect.setAttribute('stroke-width', '1.4');
+  rect.setAttribute('vector-effect', 'non-scaling-stroke');
+  svg.append(rect);
+  const title = el('b', '', label);
+  title.title = label;
+  const tag = el('div', 'stage-label line', title,
+    el('span', 'range', time(segment.start, year), el('span', 'range-end', ' – ', time(segment.end, year))));
+  const area = el('section', 'stage-frame', svg, tag);
   if (box.width < (year ? 600 : 410)) area.classList.add('slim');
+  if (box.width < (year ? 225 : 170)) area.classList.add('single-date');
   if (year) area.classList.add('with-year');
   area.dataset.subtopic = label;
-  area.setAttribute('aria-label', name);
+  area.setAttribute('aria-label', label);
   return place(area, box);
 }
 
