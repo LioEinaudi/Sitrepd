@@ -42,15 +42,16 @@ export function buildTree(events: StoredEvent[], seen = 0) {
     if (event.type === 'problem') open.add(event.event_id);
     // The old format has no edges. Associate only an immediately adjacent
     // decision with one unambiguous, subsequently resolved problem.
+    const isSubagent = 'subagent' in event && !!event.subagent;
     let related = false;
-    if (!parent && !event.subtopic && event.type === 'decision' && previous?.type === 'problem' &&
+    if (!parent && !isSubagent && !event.subtopic && event.type === 'decision' && previous?.type === 'problem' &&
         open.size === 1 && closed.has(previous.event_id)) {
       parent = nodes.get(previous.event_id);
       related = true;
     }
 
-    const name = event.subtopic ?? event.session ?? '默认阶段';
     let segment = parent?.segment ?? segments.at(-1);
+    const name = (isSubagent ? segment?.name : event.subtopic ?? event.session) ?? '默认阶段';
     if (!segment || (!parent && name !== segment.name)) {
       segment = {
         index: segments.length, name, nodes: [], roots: [],

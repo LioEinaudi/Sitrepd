@@ -26,14 +26,15 @@ async function workspace(t: TestContext) {
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
     SSH_CONNECTION: 'test' };
   await run('git', ['init', '-q'], { cwd: dir, env, windowsHide: true });
-  const session = (task?: string) => async (...args: string[]) => {
+  const session = (task?: string, endpoint?: { port: number; dataDir?: string }) => async (...args: string[]) => {
     const { stdout, stderr } = await run(process.execPath, [bin, ...args],
-      { cwd: sub, env: { ...env, SITREPD_TASK: task }, windowsHide: true, timeout: 15000 });
+      { cwd: sub, env: { ...env, SITREPD_TASK: task, SITREPD_PORT: endpoint?.port.toString(),
+        SITREPD_DATA_DIR: endpoint?.dataDir }, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
     return stdout.trim();
   };
   const pointer = async () => JSON.parse(await readFile(join(dir, '.sitrepd', 'current.json'), 'utf8'));
-  return { cli: session(), session, dir, dataDir, pointer };
+  return { cli: session(), session, root, dir, dataDir, pointer };
 }
 
 test('semantic CLI creates a managed task, replays exact events and hands off open and dropped paths', async t => {
@@ -176,7 +177,7 @@ test('CLI sessions pin parallel reports despite a shared binding changing under 
     await assert.rejects(pointer(), { code: 'ENOENT' });
     assert.match(await start('primary'), /--task=primary|SITREPD_TASK=primary/);
     const original = await pointer();
-    const pinned = session('primary');
+    const pinned = session('primary', client.endpoint);
     const detached = await start('experiment', '--no-bind');
     assert.equal(JSON.parse(detached.split('\n')[0]).task_id, 'experiment');
     assert.match(detached, /--task[ =]experiment/);
@@ -190,7 +191,7 @@ test('CLI sessions pin parallel reports despite a shared binding changing under 
     const progress = ['progress', '核对通过', '--next', '汇总'];
     const replies = await Promise.all([
       pinned(...progress, '--subagent', 'links'),
-      session('experiment')(...progress, '--subtopic', '新阶段'),
+      session('experiment', client.endpoint)(...progress, '--subtopic', '新阶段'),
       report(...progress),
     ]);
     assert.deepEqual(replies.map(line => JSON.parse(line).task_id), ['primary', 'experiment', 'release']);
@@ -199,11 +200,93 @@ test('CLI sessions pin parallel reports despite a shared binding changing under 
     assert.equal(JSON.parse(await pinned(...progress, '--task', 'experiment')).task_id, 'experiment');
     assert.deepEqual(await pointer(), current, 'a different task must not write its phase to the binding');
 
-    const invalid = session('invalid id');
+    const invalid = session('invalid id', client.endpoint);
     assert.equal(JSON.parse(await invalid(...progress, '--task', 'primary')).task_id, 'primary');
     await assert.rejects(invalid(...progress), /SITREPD_TASK|task_id/);
     await assert.rejects(report(...progress, '--subagent', 'unbound'), /--task.*SITREPD_TASK/);
     assert.equal((await client.get('release')).version, 2);
+  } finally {
+    await service.close();
+  }
+});
+
+test('pinned reports ignore the service and author of a same-ID workspace binding', async t => {
+  const { root, cli, session, report, pointer, service, client } = await trackedWorkspace(t);
+  // Model service A's defaults using a temporary home and an ephemeral port.
+  // Only the port is configured, so inheriting B's data directory must fail.
+  const dataDir = join(root, '.local', 'share', 'sitrepd');
+  const a = await startService({ port: 0, dataDir });
+  try {
+    const task = 'shared';
+    const first = new SitrepClient({ port: a.port, dataDir });
+    const explicit = session(undefined, { port: a.port });
+    const pinned = session(task, { port: a.port });
+    await explicit('start', '服务 A', '--task', task, '--no-bind', '--next', '检查');
+    const start = await report('start', '服务 B', '--task', task, '--actor', 'owner', '--subtopic', 'B', '--next', '检查');
+    const binding = await pointer();
+    for (const output of [start, await cli('resume')]) {
+      assert.match(output, /SITREPD_PORT/);
+      assert.match(output, /SITREPD_DATA_DIR/);
+    }
+    await explicit('progress', '参数固定', '--task', task, '--next', '复核');
+    await pinned('progress', '环境固定', '--subtopic', 'A', '--next', '汇总');
+    assert.equal(JSON.parse(await pinned('resume', '--json')).goal, '服务 A');
+    const events = (await first.get(task)).events.slice(1);
+    assert.deepEqual(events.map(e => [e.actor, e.text, e.subtopic]), [
+      ['agent', '参数固定', undefined], ['agent', '环境固定', 'A'],
+    ]);
+    assert.equal((await client.get(task)).version, 1);
+    assert.deepEqual(await pointer(), binding);
+
+    // Explicit endpoint flags override the environment. An exact match
+    // allows stage synchronization but still doesn't supply a pinned actor.
+    await pinned('progress', '显式选 B', '--port', String(service.port), '--data-dir', binding.data_dir,
+      '--subtopic', '验收', '--next', '检查');
+    assert.deepEqual(await pointer(), { ...binding, subtopic: '验收' });
+    assert.equal((await client.get(task)).last_event.actor, 'agent');
+    await cli('progress', '按绑定续报', '--next', '汇总');
+    assert.equal((await client.get(task)).last_event.actor, 'owner');
+    assert.equal((await first.get(task)).version, 3);
+  } finally {
+    await Promise.all([a.close(), service.close()]);
+  }
+});
+
+test('event retries recover the original actor after rebinding even with a pinned version and stage', async t => {
+  const { report, service, client } = await trackedWorkspace(t);
+  try {
+    await report('start', '检查', '--task', 'retry', '--actor', 'codex', '--subtopic', '复核', '--next', '执行');
+    const event = ['progress', '验证通过', '--event-id', 'verified', '--next', '提交'];
+    await report(...event);
+    await report('use', 'retry', '--actor', 'claude-code');
+    await report('progress', '已交接', '--subtopic', '发布', '--next', '上线');
+    const before = await client.get('retry');
+    assert.deepEqual(before.events.map(e => e.actor), ['codex', 'codex', 'claude-code']);
+    const fixed = ['--base-version', '1', '--subtopic', '复核'];
+    for (const args of [[], fixed]) {
+      assert.partialDeepStrictEqual(JSON.parse(await report(...event, ...args)), { seq: 2, version: 3, duplicate: true });
+    }
+    await assert.rejects(report(...event, ...fixed, '--actor', 'claude-code'), /409 EVENT_ID_CONFLICT/);
+    assert.deepEqual(await client.get('retry'), before);
+  } finally {
+    await service.close();
+  }
+});
+
+test('a branch resolve without an explicit outcome is adopted and no longer active', async t => {
+  const { report, service } = await trackedWorkspace(t);
+  try {
+    await report('start', '检查链接', '--task', 'links', '--next', '核对');
+    const branch = ['--task', 'links', '--subagent', 'worker'];
+    await report('problem', '链接失效', '--event-id', 'broken', '--next', '修复', ...branch);
+    await report('resolve', '链接已恢复', '--event-id', 'fixed', '--ref', 'broken', '--evidence', 'HTTP 200',
+      '--next', '汇总', ...branch);
+    const brief = JSON.parse(await report('resume', '--json'));
+    assert.partialDeepStrictEqual(brief.adopted, [{ events: [{ event_id: 'fixed', subagent: 'worker' }] }]);
+    assert.deepEqual(brief.active_subagents, []);
+    const markdown = await report('resume');
+    assert.match(markdown, /Adopted[\s\S]*链接已恢复/);
+    assert.doesNotMatch(markdown, /Active Sub-Agents/);
   } finally {
     await service.close();
   }
@@ -496,8 +579,8 @@ test('resume selects an explicit ID, a binding or one active task and otherwise 
     await cli('use', 'first', ...endpoint, '--actor', 'reviewer');
     assert.deepEqual(await pointer(), { task_id: 'first', actor: 'reviewer', port, data_dir: dataDir, subtopic: '准备' });
     assert.match(await cli('resume'), /--ref ask1/);
-    assert.equal(JSON.parse(await cli('resume', 'second', '--json')).task_id, 'second');
-    assert.match(await cli('resume', 'second'), /--task=second.*--actor/);
+    assert.equal(JSON.parse(await cli('resume', 'second', '--json', ...endpoint)).task_id, 'second');
+    assert.match(await cli('resume', 'second', ...endpoint), /--task=second.*--actor/);
     assert.equal((await pointer()).task_id, 'first', 'a lookup must not rebind the workspace');
     assert.match(await cli('status'), /工作区任务 first · waiting/);
     await cli('use', 'second', '--workspace', dir);
