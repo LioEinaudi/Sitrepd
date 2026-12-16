@@ -70,6 +70,7 @@ export async function serve(args: string[]) {
     await run(args);
   } catch (err) {
     console.error((err as NodeJS.ErrnoException).code === 'EADDRINUSE' ? '端口已占用，请改用 --port 指定端口' :
+      (err as { errcode?: number }).errcode === 5 ? '数据目录已被其他服务占用，请复用已有服务或指定其他 --data-dir。' :
       '启动失败，请检查端口、数据目录、数据库版本及参数。--temp 与 --data-dir 互斥。');
     process.exitCode = 1;
   }

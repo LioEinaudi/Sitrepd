@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { SitrepClient } from '../src/client.js';
 import { readToken } from '../src/config.js';
 import { ensureDaemon, getHealth, stopDaemon } from '../src/daemon.js';
+import { startService } from '../src/server.js';
 
-const bin = resolve('dist/src/cli.js');
+const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
 async function fixture(t: TestContext, occupied = false) {
   const dir = await mkdtemp(join(tmpdir(), 'sitrepd daemon-'));
@@ -77,6 +80,35 @@ test('并发启动都复用同一实例，立即停止后不会被迟到的子�
   for (const info of starts) assert.deepEqual(info, starts[0]);
   await stopDaemon(target);
   assert.match(await cli('status'), /离线/);
+});
+
+test('前台和后台不能在不同端口共享数据目录，关闭后释放锁并能冷备份', async t => {
+  const { cli, dir, file, target } = await fixture(t);
+  const foreground = await startService({ dataDir: dir, port: 0 });
+  try {
+    await assert.rejects(cli('up'), /--data-dir/);
+    await assert.rejects(stat(file), { code: 'ENOENT' });
+    assert.equal((await getHealth({ ...target, port: foreground.port }))?.pid, process.pid);
+  } finally {
+    await foreground.close();
+  }
+  await cli('up');
+  await assert.rejects(startService({ dataDir: dir, port: 0 }), { errcode: 5 });
+  await new SitrepClient(target).report({
+    v: 1, task_id: 'backup', event_id: 'start', type: 'start', actor: 'test', base_version: 0,
+    text: '冷备份', next: '验证恢复',
+  });
+  await cli('down');
+  assert.deepEqual((await readdir(dir)).sort(), ['daemon.log', 'sitrepd.sqlite', 'write.token']);
+  const backup = await mkdtemp(join(dir, 'backup-'));
+  await copyFile(join(dir, 'sitrepd.sqlite'), join(backup, 'sitrepd.sqlite'));
+  const restored = await startService({ dataDir: backup, port: 0 });
+  try {
+    const client = new SitrepClient({ port: restored.port, dataDir: backup });
+    assert.equal((await client.get('backup')).goal, '冷备份');
+  } finally {
+    await restored.close();
+  }
 });
 
 test('健康检查限制 Host 与 Origin，关闭必须验证 PID、实例和凭据', async t => {

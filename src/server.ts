@@ -81,9 +81,9 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
   // A new server can point at a restored backup. Do not splice its tail into a cached history.
   const instance = randomUUID();
   const started_at = new Date().toISOString();
-  const token = initDataDir(dataDir);
-  const credential = Buffer.from('Bearer ' + token);
-  const store = new Store(join(dataDir, 'sitrepd.sqlite'));
+  let token: string;
+  let credential: Buffer;
+  let store: Store;
   const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
@@ -157,7 +157,17 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
       if (address && typeof address !== 'string') port = address.port;
       resolve();
     });
-  }).catch(error => { store.close(); throw error; });
+  });
+  // Only the port owner touches the token and database. Initialize both
+  // synchronously before the event loop can accept the first HTTP request.
+  try {
+    token = initDataDir(dataDir);
+    credential = Buffer.from('Bearer ' + token);
+    store = new Store(join(dataDir, 'sitrepd.sqlite'), { exclusive: true });
+  } catch (error) {
+    server.close();
+    throw error;
+  }
   return {
     port,
     started_at,

@@ -113,7 +113,8 @@ export async function ensureDaemon({ port, dataDir, staleSeconds }: Target & { s
     const exited = failed || child.exitCode !== null || child.signalCode !== null;
     if (info && (info.pid === child.pid || exited)) return info;
     if (exited) break;
-    await delay(60);
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await delay(Math.min(60, remaining));
   }
   throw new Error(`无法启动守护进程，请检查 --port、--data-dir 和 ${join(dataDir, 'daemon.log')}。`);
 }
