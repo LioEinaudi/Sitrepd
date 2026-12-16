@@ -117,7 +117,7 @@ export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
       '>', '> ```sh', '> ' + brief.follow_up_hint.command, '> ```', '>',
       '> 若本次工作不再需要持续追踪，请先运行 `sitrepd untrack`。', '');
   } else if (!brief.ended) {
-    lines.push('', '> **跨 Agent 接力** · 沿用当前任务，每次续报使用自己的 `--actor codex` 或 `--actor claude-code`。',
+    lines.push('', `> **跨 Agent 接力** · 在同一服务续报时指定 \`--task=${brief.task_id}\` 和自己的 \`--actor codex\` 或 \`--actor claude-code\`。`,
       brief.status === 'waiting'
         ? '> 等待原会话的真实答复，再用 `answer --ref` 记录后继续。'
         : '> 阶段性提交用 `progress` 记录验证结果和下一步，保留任务供后续迭代。', '');
