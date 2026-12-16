@@ -1,6 +1,7 @@
 import type { StoredEvent } from '../src/protocol.js';
 
-// Group by consecutive topics, independently of causal links and executor.
+// Consecutive spine topics form frames. Later branch reports stay with
+// their root without changing the active topic on the spine.
 export interface Segment {
   index: number;
   name: string;
@@ -28,11 +29,29 @@ export function buildTree(events: StoredEvent[], seen = 0) {
   const nodes = new Map<string, TreeNode>();
   const closed = new Set(events.filter(e => e.type === 'resolve').map(e => e.ref));
   const open = new Set<string>();
-  let segment: Segment | undefined;
   let previous: StoredEvent | undefined;
   for (const event of events) {
+    // Explicit ancestry governs placement. A ref independently closes its target.
+    let parent = 'parent_id' in event && event.parent_id ? nodes.get(event.parent_id) : undefined;
+    if (event.type === 'resolve' || event.type === 'answer') {
+      const target = nodes.get(event.ref);
+      if (target) target.closure = event;
+      parent ??= target;
+      if (event.type === 'resolve') open.delete(event.ref);
+    }
+    if (event.type === 'problem') open.add(event.event_id);
+    // The old format has no edges. Associate only an immediately adjacent
+    // decision with one unambiguous, subsequently resolved problem.
+    let related = false;
+    if (!parent && !event.subtopic && event.type === 'decision' && previous?.type === 'problem' &&
+        open.size === 1 && closed.has(previous.event_id)) {
+      parent = nodes.get(previous.event_id);
+      related = true;
+    }
+
     const name = event.subtopic ?? event.session ?? '默认主题';
-    if (!segment || name !== segment.name) {
+    let segment = parent?.segment ?? segments.at(-1);
+    if (!segment || (!parent && name !== segment.name)) {
       segment = {
         index: segments.length, name, nodes: [], roots: [],
         start: event.received_at, end: event.received_at,
@@ -41,27 +60,10 @@ export function buildTree(events: StoredEvent[], seen = 0) {
     }
     segment.end = event.received_at;
     const node: TreeNode = {
-      event, segment, children: [], latest: event, size: 1,
+      event, segment, parent, related, children: [], latest: event, size: 1,
       outcome: event.type === 'resolve' ? event.outcome ?? 'adopted' : 'outcome' in event ? event.outcome : undefined,
       unread: Number(event.seq > seen),
     };
-
-    // Explicit ancestry governs placement. A ref independently closes its target.
-    if ('parent_id' in event && event.parent_id) node.parent = nodes.get(event.parent_id);
-    if (event.type === 'resolve' || event.type === 'answer') {
-      const target = nodes.get(event.ref);
-      if (target) target.closure = event;
-      node.parent ??= target;
-      if (event.type === 'resolve') open.delete(event.ref);
-    }
-    if (event.type === 'problem') open.add(event.event_id);
-    // The old format has no edges. Associate only an immediately adjacent
-    // decision with one unambiguous, subsequently resolved problem.
-    if (!node.parent && !event.subtopic && event.type === 'decision' && previous?.type === 'problem' &&
-        open.size === 1 && closed.has(previous.event_id)) {
-      node.parent = nodes.get(previous.event_id);
-      node.related = true;
-    }
 
     (node.parent?.children ?? segment.roots).push(node);
     segment.nodes.push(node);

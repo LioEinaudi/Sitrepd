@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseEvent, type StoredEvent } from '../src/protocol.js';
 import { buildTree, parallel } from '../web/tree.js';
+import { interleaved } from './interleaved.js';
 
 function fixture(path: string) {
   return readFileSync(path, 'utf8').trim().split(/\r?\n/).map((line, i) => ({
@@ -15,7 +16,7 @@ const sample = fixture('demo/fusion.ndjson');
 const legacy = fixture('tests/fixtures/legacy.ndjson');
 const ids = (nodes: { event: StoredEvent }[]) => nodes.map(node => node.event.event_id);
 
-test('子主题分段和因果树相互独立，分叉按直接子节点计数，未读沿祖先汇总', () => {
+test('子主题按主干分段，分叉按直接子节点计数，未读沿祖先汇总', () => {
   const { segments, nodes } = buildTree(sample, 5);
   assert.deepEqual(segments.map(s => [s.name, s.nodes.length]), [['迁移准备', 2], ['修复失效链接', 5], ['并行验收与发布', 8]]);
   assert.equal(segments[1].start, sample[2].received_at);
@@ -35,6 +36,24 @@ test('子主题分段和因果树相互独立，分叉按直接子节点计数�
     ['dropped', 'adopted', 'adopted', 'adopted', 'dropped']);
   assert.equal(nodes.get('e07')!.parent, nodes.get('e06'));
   assert.equal(buildTree(sample.slice(0, 6)).nodes.get('e03')!.closure, undefined);
+});
+
+test('四路异步汇报跟随祖先，不中断当前主干主题，也不篡改原始主题', () => {
+  const reports = interleaved.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
+  const { segments, nodes } = buildTree(reports, 22);
+  assert.deepEqual(segments.map(s => s.roots.map(n => n.event.seq)),
+    [[1, 2], [3], [8, 11], [14], [16], [17], [19, 21], [22, 24, 25]]);
+  assert.deepEqual(segments.map(s => s.nodes.length), [2, 11, 2, 1, 1, 3, 2, 3]);
+  assert.deepEqual(ids(nodes.get('e03')!.children), ['e04', 'e05', 'e06', 'e07']);
+  for (const n of nodes.values()) if (n.parent) assert.equal(n.segment, n.parent.segment);
+  const late = nodes.get('e23')!;
+  assert.equal(late.event.subtopic, '全量验收');
+  assert.equal(late.segment.name, '并行开发');
+  assert.equal(late.segment.end, late.event.received_at);
+  assert.equal(nodes.get('e03')!.latest, late.event);
+  assert.equal(nodes.get('e03')!.unread, 1);
+  assert.equal(nodes.get('e17')!.closure, nodes.get('e20')!.event);
+  assert.equal(nodes.get('e20')!.parent, nodes.get('e18'));
 });
 
 test('上下键跨并列方案保持结果所在层，边界不跳到无关分支', () => {
@@ -59,7 +78,8 @@ test('按连续同名子主题聚合，优先于 session，旧事件只在显式
   assert.equal(ask.closure, answer.event);
   assert.equal(answer.parent, ask);
   assert.equal(ask.unread, 1);
-  assert.equal(answer.segment, segments[1]);
+  assert.equal(answer.segment, segments[0]);
+  assert.equal(answer.event.session, 's2');
   assert.deepEqual(ids(segments[1].roots), ['e08']);
   const switched = legacy.map((e, i) => i === 3 ? { ...e, actor: 'claude-code' } : e);
   assert.deepEqual(buildTree(switched).segments.map(s => s.name), ['默认主题']);

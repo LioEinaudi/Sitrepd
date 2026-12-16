@@ -3,18 +3,58 @@ import type { EventTree, Segment, TreeNode } from './tree.js';
 export type Box = { x: number; y: number; width: number; height: number };
 export type Tile = Box & { node: TreeNode };
 export type Frame = Box & { segment: Segment };
-export type Edge = { from: Tile; to: Tile; kind: 'spine' | 'fork' | 'step' | 'merge'; via?: number; inlet?: number };
+export type Edge = {
+  from: Tile; to: Tile; kind: 'spine' | 'fork' | 'step' | 'merge';
+  via?: number; exit?: number; inlet?: number;
+};
 
 const desktop = { width: 178, height: 152, gap: 34, fork: 62, rowGap: 64, pad: 26, head: 78, foot: 38, gutter: 20 };
 const compact = { width: 114, height: 114, gap: 14, fork: 28, rowGap: 40, pad: 10, head: 58, foot: 20, gutter: 10 };
 
-// A stage comprises a spine node and its visible descendants. Its lanes
-// survive topic boundaries; the frames determine horizontal placement only.
-type Stage = { tracks: Track[]; interleaved: boolean };
-type Track = { tile: Tile; parent?: Track; stage: Stage; lanes: number; cursor: number; merge?: Tile };
+// A stage owns one horizontal interval from its root to its widest branch.
+type Stage = { tracks: Track[]; index: number; right: number };
+type Track = { tile: Tile; parent?: Track; stage: Stage; lanes: number; cursor: number; merge?: Track };
+type Delayed = { edge: Edge; from: Stage; to: Stage };
 
 function fansOut(parent: Tile, child: Tile) {
   return parent.node.children.length > 1 || parent.y !== child.y;
+}
+
+// Only late merges span other stages. Route around intervening content and
+// reuse each lane as soon as its previous horizontal interval has ended.
+function routeDelayed(delayed: Delayed[], stages: Stage[], center: number, narrow: boolean) {
+  const { height, rowGap, head, foot } = narrow ? compact : desktop;
+  const laneEnds = new Map<number, number>();
+  const step = narrow ? 8 : 12;
+  let top = 0, bottom = 0;
+  for (const { edge, from, to } of delayed) {
+    let lanes = 1;
+    for (let j = from.index + 1; j < to.index; j++) lanes = Math.max(lanes, stages[j].tracks[0].lanes);
+    const side = edge.from.y <= center ? -1 : 1;
+    const clearance = (lanes - 1) * (height + rowGap) / 2 + (side < 0 ? head : height + foot);
+    let lane = side * (Math.ceil(clearance / step) + 1);
+    while ((laneEnds.get(lane) ?? 0) > from.right) lane += side;
+    laneEnds.set(lane, edge.to.x);
+    edge.exit = from.right;
+    edge.via = center + lane * step;
+    top = Math.min(top, edge.via - 4);
+    bottom = Math.max(bottom, edge.via + 4);
+  }
+  return { top, bottom };
+}
+
+// Reserve the middle arrowhead for a direct spine where one exists.
+function assignInlets(group: Edge[], center: number, spine: boolean) {
+  const y = (e: Edge) => e.via ?? e.from.y;
+  group.sort((a, b) => y(a) - y(b));
+  if (spine) {
+    const above = group.filter(e => y(e) < center).length;
+    group.forEach((edge, i) => {
+      edge.inlet = i < above ? .5 * (i + 1) / (above + 1) : .5 + .5 * (i - above + 1) / (group.length - above + 1);
+    });
+  } else if (group.length > 1) {
+    group.forEach((edge, i) => { edge.inlet = (i + 1) / (group.length + 1); });
+  }
 }
 
 export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Set(), narrow = false) {
@@ -30,7 +70,7 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
     const parent = node.parent && tracks.get(node.parent);
     if (node.parent && (!parent || folded.has(node.parent.event.event_id))) continue;
     const tile = { node, x: 0, y: 0, width, height };
-    const stage: Stage = parent?.stage ?? { tracks: [], interleaved: false };
+    const stage: Stage = parent?.stage ?? { tracks: [], index: stages.length, right: 0 };
     if (!parent) stages.push(stage);
     const track = { tile, parent, stage, lanes: 0, cursor: 0 };
     stage.tracks.push(track);
@@ -42,12 +82,14 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
   // Size subtrees bottom-up. Each visible leaf reserves one lane, so a
   // single-child chain stays horizontal regardless of its depth.
   const ordered = Array.from(tracks.values());
-  let downstream: Tile | undefined;
+  let rows = 1;
+  let downstream: Track | undefined;
   for (let i = ordered.length - 1; i >= 0; i--) {
     const t = ordered[i];
     t.lanes ||= 1;
     if (!t.parent) {
-      downstream = t.tile;
+      downstream = t;
+      rows = Math.max(rows, t.lanes);
       continue;
     }
     t.parent.lanes += t.lanes;
@@ -55,87 +97,77 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
     if (!node.children.length && node.outcome === 'adopted') t.merge = downstream;
   }
 
-  // Most stages reuse the same centered band. A late report on an older
-  // stage may span unrelated spine nodes. Give its lanes a separate band.
-  let rows = 1;
-  for (const [i, stage] of stages.entries()) {
-    const next = stages[i + 1]?.tracks[0].tile;
-    stage.interleaved = !!next && stage.tracks.at(-1)!.tile.node.event.seq > next.node.event.seq;
-    if (!stage.interleaved) rows = Math.max(rows, stage.tracks[0].lanes);
-  }
-
+  // Each stage starts beyond the previous interval and can reuse the full
+  // centered band, even when some of its descendants arrive much later.
   const center = head + (rows - 1) * pitch / 2;
-  const topics = new Map<Segment, Track[]>();
+  const delayed: Delayed[] = [];
   const incoming = new Map<Tile, Edge[]>();
+  const spineTargets = new Set<Tile>();
   for (const [i, stage] of stages.entries()) {
     const root = stage.tracks[0];
+    const { segment } = root.tile.node;
+    let frame = frames.at(-1);
+    if (frame?.segment !== segment) {
+      const x = bounds.width + (frames.length ? gutter : 0);
+      frame = { segment, x, y: center - head, width: 0, height: head + height + foot };
+      frames.push(frame);
+      root.tile.x = x + pad;
+    } else {
+      const previous = stages[i - 1];
+      root.tile.x = previous.right + (previous.tracks.length > 1 ? fork : gap);
+    }
     root.tile.y = center;
     root.cursor = center - (root.lanes - 1) * pitch / 2;
-    if (stage.interleaved) {
-      root.cursor = head + rows * pitch;
-      rows += root.lanes;
-    }
     for (const track of stage.tracks) {
       const { tile, parent, lanes, merge } = track;
-      const { segment } = tile.node;
-      if (!topics.has(segment)) topics.set(segment, []);
-      topics.get(segment)!.push(track);
       if (parent) {
         track.cursor = parent.cursor;
         parent.cursor += lanes * pitch;
         tile.y = track.cursor + (lanes - 1) * pitch / 2;
-        edges.push({ from: parent.tile, to: tile, kind: fansOut(parent.tile, tile) ? 'fork' : 'step' });
+        const branch = fansOut(parent.tile, tile);
+        tile.x = parent.tile.x + width + (branch ? fork : gap);
+        edges.push({ from: parent.tile, to: tile, kind: branch ? 'fork' : 'step' });
       }
+      stage.right = Math.max(stage.right, tile.x + width);
+      const bottom = Math.max(frame.y + frame.height, tile.y + height + foot);
+      frame.y = Math.min(frame.y, tile.y - head);
+      frame.height = bottom - frame.y;
       if (merge) {
-        const edge: Edge = { from: tile, to: merge, kind: 'merge' };
+        const edge: Edge = { from: tile, to: merge.tile, kind: 'merge' };
         edges.push(edge);
-        if (!incoming.has(merge)) incoming.set(merge, []);
-        incoming.get(merge)!.push(edge);
+        if (merge.stage.index > i + 1) delayed.push({ edge, from: stage, to: merge.stage });
+        if (!incoming.has(merge.tile)) incoming.set(merge.tile, []);
+        incoming.get(merge.tile)!.push(edge);
       }
     }
+    bounds.width = stage.right + pad;
+    frame.width = bounds.width - frame.x;
 
     // An unfinished or entirely dropped group still needs its main route.
     // Run it above the lanes to avoid crossing the middle child of an odd fan.
-    const next = stages[i + 1]?.tracks[0].tile;
+    const next = stages[i + 1]?.tracks[0];
     if (next && !stage.tracks.some(t => t.merge === next)) {
-      const edge: Edge = { from: root.tile, to: next, kind: 'spine' };
-      if (!stage.interleaved && stage.tracks.length > 1) {
+      const edge: Edge = { from: root.tile, to: next.tile, kind: 'spine' };
+      if (stage.tracks.length > 1) {
         edge.via = center - (root.lanes - 1) * pitch / 2 - rowGap / 4;
       }
       edges.push(edge);
+      spineTargets.add(next.tile);
     }
   }
 
-  // Leave each accepted path its own arrowhead on the left of the summary.
-  for (const group of incoming.values()) {
-    if (group.length < 2) continue;
-    group.sort((a, b) => a.from.y - b.from.y);
-    group.forEach((edge, i) => { edge.inlet = (i + 1) / (group.length + 1); });
-  }
-
-  // Within each topic place every stage after the widest preceding branch.
-  // Siblings in one topic share their parent's right edge as an origin.
-  bounds.height = head + (rows - 1) * pitch + height + foot;
-  for (const segment of tree.segments) {
-    const group = topics.get(segment);
-    if (!group) continue;
-    const x = bounds.width + (frames.length ? gutter : 0);
-    let start = x + pad;
-    let right = start;
-    let previous: Stage | undefined;
-    for (const { stage, parent, tile } of group) {
-      if (previous && previous !== stage) start = right + (previous.tracks.length > 1 ? fork : gap);
-      tile.x = parent ? Math.max(start, parent.tile.x + width + (fansOut(parent.tile, tile) ? fork : gap)) : start;
-      right = Math.max(right, tile.x + width);
-      previous = stage;
-    }
-    bounds.width = right + pad;
-    frames.push({ segment, x, y: 0, width: bounds.width - x, height: bounds.height });
+  const { top, bottom } = routeDelayed(delayed, stages, center, narrow);
+  for (const [target, group] of incoming) assignInlets(group, center, spineTargets.has(target));
+  bounds.height = Math.max(head + (rows - 1) * pitch + height + foot, bottom) - top;
+  if (top < 0) {
+    for (const tile of tiles.values()) tile.y -= top;
+    for (const frame of frames) frame.y -= top;
+    for (const edge of edges) if (edge.via !== undefined) edge.via -= top;
   }
   return { tiles, frames, edges, bounds };
 }
 
-export function curve({ from, to, kind, via, inlet = .5 }: Edge) {
+export function curve({ from, to, kind, via, inlet = .5, exit }: Edge) {
   const x = from.x + from.width, y = from.y + from.height / 2;
   const end = to.x, target = to.y + to.height * inlet;
   const path = `M ${x} ${y}`;
@@ -143,7 +175,9 @@ export function curve({ from, to, kind, via, inlet = .5 }: Edge) {
   if (via !== undefined) {
     // A single pending child starts just one step away.
     const bend = gap / 2;
-    return path + ` C ${x + bend} ${y}, ${x + bend} ${via}, ${x + gap} ${via} H ${end - gap}` +
+    const turn = exit ?? x;
+    return path + (turn > x ? ` H ${turn}` : '') +
+      ` C ${turn + bend} ${y}, ${turn + bend} ${via}, ${turn + gap} ${via} H ${end - gap}` +
       ` C ${end - bend} ${via}, ${end - bend} ${target}, ${end} ${target}`;
   }
   if (kind === 'step' || kind === 'spine') return path + ` H ${end}`;
