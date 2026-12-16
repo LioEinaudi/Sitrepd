@@ -76,7 +76,8 @@ export const subagentStateSchema = z.object({
 });
 
 export function subagentState(event: Extract<StoredEvent, { subagent?: string }>) {
-  const { event_id, seq, actor, text, next, outcome, received_at } = event;
+  const { event_id, seq, actor, text, next, received_at } = event;
+  const outcome = event.outcome ?? (event.type === 'resolve' ? 'adopted' : undefined);
   return { event_id, seq, actor, text, next, ...(outcome && { outcome }), updated_at: received_at };
 }
 

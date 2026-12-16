@@ -242,6 +242,31 @@ test('按全局顺序保留最近五条里程碑的完整详情，另列最近�
   assert.doesNotMatch(markdown, /e02 28\/28 tests passed/);
 });
 
+test('子代理 resolve 默认采纳，新旧快照的交接单都不再列为进行中', () => {
+  const rows = fixture('tests/fixtures/legacy.ndjson').slice(0, 5);
+  rows[4].subagent = '链接';
+  const task = projection(rows);
+  assert.equal(task.subagent_states!.链接.outcome, 'adopted');
+  assert.ok(!('outcome' in task.last_event), 'normalizing the snapshot must not change the event');
+
+  const old = structuredClone(task);
+  delete old.subagent_states!.链接.outcome;
+  for (const state of [task, old]) {
+    const brief = buildBrief(state, 'http://localhost/');
+    const fixes = brief.adopted.flatMap(group => group.events).filter(event => event.type === 'resolve');
+    assert.deepEqual(fixes.map(event => event.event_id), ['e05']);
+    assert.deepEqual(brief.active_subagents, []);
+    const markdown = formatBrief(brief);
+    assert.match(markdown, /e05.*链接.*离线打开目录/);
+    assert.doesNotMatch(markdown, /Active Sub-Agents/);
+  }
+
+  rows[4].outcome = 'dropped';
+  const dropped = projection(rows);
+  assert.equal(dropped.subagent_states!.链接.outcome, 'dropped');
+  assert.equal(buildBrief(dropped, 'http://localhost/').dropped[0].event_id, 'e05');
+});
+
 test('只列活跃分支最新状态，迟到的子代理不改变主干阶段、汇报者与下一步', () => {
   const rows = fixture('demo/fusion.ndjson').slice(0, 14);
   const main = rows[7];

@@ -3,10 +3,10 @@ import { basename, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { SitrepClient, type Endpoint, type Task } from './client.js';
-import { config } from './config.js';
+import { defaultConfig } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon, type Health } from './daemon.js';
 import { actorSchema, AppError, assertMainControl, idSchema, parseEvent, type ReportEvent } from './protocol.js';
-import { buildBrief, currentSubtopic, formatBrief } from './resume.js';
+import { buildBrief, currentSubtopic, formatBrief, serviceHint } from './resume.js';
 import { version } from './version.js';
 import { readPointer, syncSubtopic, writePointer, type Pointer } from './workspace.js';
 
@@ -20,7 +20,7 @@ function matchingPointer({ port, dataDir }: Endpoint, pointer?: Pointer) {
 }
 
 function connect(options: Location, pointer?: Pointer) {
-  const defaults = config();
+  const defaults = defaultConfig();
   const port = Number(options.port ?? process.env.SITREPD_PORT ?? pointer?.port ?? defaults.port);
   const dir = options['data-dir'] ?? (process.env.SITREPD_DATA_DIR || pointer?.data_dir || defaults.dataDir);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !dir || options.workspace === '') {
@@ -57,12 +57,12 @@ function bind(workspace: string, client: SitrepClient, task_id: string, actor: s
   writePointer(workspace, { task_id, port: client.endpoint.port, data_dir: client.endpoint.dataDir, actor, subtopic, project });
 }
 
-function startBinding(workspace: string, client: SitrepClient) {
+function localBinding(workspace: string, client: SitrepClient) {
   // A checkout may supply defaults only after the service is chosen.
   try {
     return matchingPointer(client.endpoint, readPointer(workspace));
   } catch {
-    // A fresh start may replace a malformed binding. writePointer still checks privacy.
+    // An invalid pointer cannot supply metadata. writePointer still checks privacy.
     return undefined;
   }
 }
@@ -145,30 +145,34 @@ export async function report(type: ReportEvent['type'], args: string[]) {
     throw new Error('子 Agent 上报必须明确传入 --task <id> 或设置 SITREPD_TASK，不能依赖工作区指针。');
   }
   assertMainControl({ type, subagent: fields.subagent });
-  const { client, binding } = connect({ port, 'data-dir': dataDir, workspace }, start ? undefined : readPointer(workspace));
+  // A task ID is unique only inside a service. Pinning an ID must never
+  // redirect the request to the endpoint or identity of another checkout user.
+  const { client, binding } = connect({ port, 'data-dir': dataDir, workspace },
+    !start && target === undefined ? readPointer(workspace) : undefined);
   const task_id = target ?? (start ? newTask(workspace) : binding?.task_id);
   if (task_id === undefined) throw new Error('请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。');
-  const defaults = binding?.task_id === task_id ? binding : undefined;
+  const sync = !start && !fields.subagent && subtopic !== undefined;
+  const phaseBinding = sync ? binding ?? localBinding(workspace, client) : undefined;
   if (type === 'finish') fields.result ??= 'done';
   if (!start && !await getHealth(client.endpoint)) throw new Error('服务离线，请先执行 sitrepd up。');
   const automatic = !start && pinned === undefined;
-  const state = !start && (automatic || subtopic === undefined)
-    ? await client.get(task_id, requestedId ? 0 : Number.MAX_SAFE_INTEGER) : undefined;
+  const state = !start && (requestedId !== undefined || automatic || subtopic === undefined)
+    ? await client.get(task_id, requestedId !== undefined ? 0 : Number.MAX_SAFE_INTEGER) : undefined;
   // An explicit event ID may recover a lost receipt after the main stage
   // changed. Keep the original defaults, including an absent subtopic.
   const original = state?.events.find(event => event.event_id === requestedId);
   const base_version = Number(pinned ?? original?.base_version ?? state?.version ?? 0);
   const phase = state && reportStage(state);
   const payload = {
-    v: 1, type, task_id, text: positionals[0], actor: actor ?? defaults?.actor ?? 'agent',
-    subtopic: subtopic ?? (original ? original.subtopic : phase ?? defaults?.subtopic),
+    v: 1, type, task_id, text: positionals[0], actor: actor ?? original?.actor ?? binding?.actor ?? 'agent',
+    subtopic: subtopic ?? (original ? original.subtopic : phase ?? binding?.subtopic),
     files: files?.split(',').map(name => name.trim()),
     ...(parent !== undefined && { parent_id: parent }),
     ...(parentTask !== undefined && { parent_task: parentTask }), ...fields,
   };
   const event_id = requestedId ?? 'e' + String(base_version + 1).padStart(2, '0') + '-' + randomBytes(5).toString('hex');
   let event = parseEvent({ ...payload, event_id, base_version });
-  const previous = start ? startBinding(workspace, client) : undefined;
+  const previous = start ? localBinding(workspace, client) : undefined;
   if (event.type === 'start') {
     await ensureDaemon(client.endpoint);
     if (!event.project) {
@@ -190,10 +194,12 @@ export async function report(type: ReportEvent['type'], args: string[]) {
       }
     }
     console.log(`跨 Agent 接力时每次上报请固定 --task=${task_id}，或在当前会话设置 SITREPD_TASK=${task_id}。`);
+    const hint = serviceHint(client.endpoint);
+    if (hint) console.log(hint);
     showDashboard(client.dashboard(task_id), !!open);
-  } else if (defaults && !fields.subagent && subtopic !== undefined && !ack.duplicate) {
+  } else if (phaseBinding?.task_id === task_id && subtopic !== undefined && !ack.duplicate) {
     try {
-      syncSubtopic(workspace, defaults, subtopic);
+      syncSubtopic(workspace, phaseBinding, subtopic);
     } catch (error) {
       console.error(`简报已送达，工作区阶段未同步。${(error as Error).message}`);
     }
@@ -217,7 +223,8 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   } catch (error) {
     if (!use) throw error; // Explicit use can repair an invalid binding.
   }
-  const { client, binding } = connect(values, pointer);
+  const { client } = connect(values, use || target === undefined ? pointer : undefined);
+  const binding = matchingPointer(client.endpoint, pointer);
   if ((use || binding || values['data-dir'] !== undefined) && !await getHealth(client.endpoint)) {
     throw new Error('服务离线，请先执行 sitrepd up。');
   }
