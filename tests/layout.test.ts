@@ -140,6 +140,19 @@ test('下游到达后才合流，分别折叠主节点恢复直连，重新展�
   assert.deepEqual(layoutTree(tree), full);
 });
 
+test('嵌套分支收起再展开时节点不跳动，阶段框与绕行线跟随布局原点', () => {
+  const tree = trace([0, 1, 1, 2, 2, 2, 0]);
+  for (const narrow of [false, true]) {
+    const full = layoutTree(tree, new Set(), narrow);
+    const anchor = full.tiles.get('2')!;
+    const folded = layoutTree(tree, new Set(['2']), narrow, anchor);
+    checkLayout(folded);
+    assert.deepEqual(folded.tiles.get('2'), anchor);
+    assert.ok(folded.bounds.y > 0);
+    assert.deepEqual(layoutTree(tree, new Set(), narrow, folded.tiles.get('2')), full);
+  }
+});
+
 test('未有胜出分支时保留主线，绕开中间车道；折叠后回到水平短箭头', () => {
   const tree = trace([0, 1, 1, 1, 3, 0]);
   for (const state of [undefined, 'dropped'] as const) {

@@ -15,6 +15,7 @@ const byId = (id: string) => document.getElementById(id)!;
 export class TreeCanvas {
   private tree = buildTree([]);
   private folded = new Set<string>();
+  private foldAnchor?: string;
   private scene = layoutTree(this.tree);
   private project?: { tasks: Summary[]; open: (id: string) => void; preview: (id: string) => void };
   private bounds = this.scene.bounds;
@@ -83,6 +84,7 @@ export class TreeCanvas {
     if (reset) {
       this.escapeArmed = false;
       this.folded.clear();
+      this.foldAnchor = undefined;
       this.target = 'all';
       this.closeInspector();
     }
@@ -120,7 +122,8 @@ export class TreeCanvas {
         projectTile(box, box.task.version - seen(box.task), open, preview)));
       return;
     }
-    this.scene = layoutTree(this.tree, this.folded, narrow.matches);
+    const anchor = this.foldAnchor ? this.scene.tiles.get(this.foldAnchor) : undefined;
+    this.scene = layoutTree(this.tree, this.folded, narrow.matches, anchor);
     const { frames, tiles, edges, bounds } = this.scene;
     this.minimap.draw(this.scene);
     byId('frames').replaceChildren(...frames.map(f => frame(f, this.year)));
@@ -162,11 +165,13 @@ export class TreeCanvas {
   }
 
   private toggle = (id: string) => {
+    this.camera.hold();
+    this.foldAnchor = id;
     if (this.folded.has(id)) this.folded.delete(id);
     else this.folded.add(id);
+    this.dismiss();
     this.closeInspector();
     this.draw();
-    this.fitTree();
   };
 
   private center(animate: boolean, entryScale?: number) {
