@@ -2,80 +2,118 @@ English | [简体中文](zh/hosts.md)
 
 # Integrating Claude Code and Codex
 
-Run the `sitrepd` service on your development machine (for example, a Linux dev host) and launch your host CLI on the same machine under the same local OS user. Each host spawns its own stdio MCP adapter, and all adapters submit events to the single local `sitrepd` HTTP service. Your browser connects to the read-only task canvas—see [README](../README.md) for SSH tunneling instructions.
+Run `sitrepd` on your development machine (such as a Linux dev host) and launch your host CLI on the same machine under the same local OS user. Both the main agent and sub-agents can report through either the `sitrepd` CLI or the stdio MCP adapter. Every client submits events to the single local `sitrepd` HTTP service authenticated via `write.token`, and only that service writes to SQLite. Your browser connects to the read-only task canvas. See [README](../README.md) for SSH tunneling instructions.
+
+## Build and Start on Demand
+
+Follow the [README](../README.md) to install dependencies with `npm ci` and build with `npm run build` on Node.js 22.19+ so `dist/src/cli.js` and `dist/src/mcp.js` exist. When running CLI commands from another repository without a global `sitrepd` binary on `PATH`, invoke it by absolute path: `node /path/to/sitrepd/dist/src/cli.js` (for example, `node /opt/sitrepd/dist/src/cli.js`). You can start or reuse the local service silently with `sitrepd up` (or let `sitrepd start <goal> --next <step>` start it automatically on demand), inspect active tasks with `sitrepd status`, and stop the managed instance cleanly with `sitrepd down`.
+
+Neither `up` nor `start` opens a browser window by default; pass `--open` to attempt opening the canvas on a desktop host. Inside SSH or a headless session without a desktop, `sitrepd` never pops up a browser window and always prints the tunnel command `ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`.
 
 ## Configure the MCP Adapter
 
-Follow the [README](../README.md) to install dependencies and run `npm run dev` so the TypeScript build succeeds (`dist/src/mcp.js` exists) and the service stays running. The examples below assume `sitrepd` is installed at `/opt/sitrepd`; replace that path with the absolute path on your machine. If your host cannot resolve `node` on `PATH`, set `command` to the absolute path of your Node.js binary.
+The examples below assume `sitrepd` is installed at `/opt/sitrepd`. Replace that path with the absolute path on your machine. If your host cannot resolve `node` on `PATH`, set `command` to the absolute path of your Node.js binary.
 
-Merge the sample configuration into the **target project being reported on**, preserving any existing entries if the config file already exists. Each example registers a single MCP server named `sitrepd` targeting port `4317` and the default data directory `~/.local/share/sitrepd`. The adapter reads `write.token` directly from that directory—never put the write token into config files, prompts, or tool arguments.
+Merge the sample configuration into the **target project being reported on**, preserving any existing entries if the config file already exists. Each example registers a single MCP server named `sitrepd` targeting port `4317` and the default data directory `~/.local/share/sitrepd`. The adapter reads `write.token` directly from that directory. Never put the write token into config files, prompts, or tool arguments.
 
 | Host | Config file in target project root | Copy [Skill](../skills/agent-report/SKILL.md) to | Invoke at session start |
 |---|---|---|---|
 | Claude Code | [`.mcp.json`](../examples/claude/.mcp.json) | `.claude/skills/agent-report/SKILL.md` | `/agent-report` |
 | Codex CLI | [`.codex/config.toml`](../examples/codex/.codex/config.toml) | `.agents/skills/agent-report/SKILL.md` | `$agent-report` |
 
-> **Note:** Both [`skills/agent-report/SKILL.md`](../skills/agent-report/SKILL.md) and [`examples/project-instructions.md`](../examples/project-instructions.md) are currently authored in Chinese. You can use them as-is or adapt their wording to match your team's reporting language while keeping the exact tool and field names intact.
+> Both [`skills/agent-report/SKILL.md`](../skills/agent-report/SKILL.md) and [`examples/project-instructions.md`](../examples/project-instructions.md) are currently authored in Chinese. You can use them as-is or adapt their wording to match your team's reporting language while keeping the exact CLI commands, tool names, and field names intact.
 
-When running with a custom `--data-dir` or `--temp`, pass the **absolute directory path** printed at service startup to the adapter environment, and keep the port in sync. Both values must be strings; do not rely on the host expanding `~`.
+When running with a custom `--data-dir` or `--temp`, pass the **absolute directory path** printed at service startup to the adapter environment, and keep the port in sync. Both values must be strings, and you should not rely on the host expanding `~`.
 
-For **Claude Code**, update `env` inside `mcpServers.sitrepd`:
+MCP auto-start is **disabled by default**. If you want the stdio adapter to bootstrap the local service automatically when `report_event` hits connection refused, pass `--auto-start` to `node /opt/sitrepd/dist/src/cli.js mcp` (or `sitrepd mcp`); when launching the direct `dist/src/mcp.js` entry point (as in the sample host configs), set `SITREPD_AUTO_START` to `"1"` instead.
+
+For **Claude Code**, update `env` inside `mcpServers.sitrepd`.
 
 ```json
 {
   "SITREPD_PORT": "4517",
-  "SITREPD_DATA_DIR": "/srv/sitrepd/data"
+  "SITREPD_DATA_DIR": "/srv/sitrepd/data",
+  "SITREPD_AUTO_START": "1"
 }
 ```
 
-For **Codex CLI**, set both keys under `[mcp_servers.sitrepd.env]`:
+For **Codex CLI**, set keys under `[mcp_servers.sitrepd.env]`.
 
 ```toml
 SITREPD_PORT = "4517"
 SITREPD_DATA_DIR = "/srv/sitrepd/data"
+SITREPD_AUTO_START = "1"
 ```
+
+Omit `SITREPD_AUTO_START` whenever you prefer starting and stopping the local service explicitly.
 
 ## Verify Project Configuration
 
 Open a fresh session from the root of the target project. Inspect config files, launch commands, and paths before approving any project-level MCP configuration. Tool execution remains governed by host approvals and organizational policies.
 
-- **Claude Code**: Review the workspace and project MCP server trust prompt in your interactive session. Run `/mcp` inside the session or `claude mcp get sitrepd` in your terminal to inspect the project source and connection state. If it reports `Pending approval`, switch back to the interactive session to approve it. See [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) and [Claude Code Skills](https://code.claude.com/docs/en/skills) for format and discovery details.
-- **Codex CLI**: Project-level config loads only for trusted projects. Run `codex mcp get sitrepd` to verify `stdio`, the adapter path, and enabled state; inside a session, run `/mcp` to inspect MCP servers and `/skills` to verify the Skill. See [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) and [Codex Skills](https://learn.chatgpt.com/docs/build-skills).
+- **Claude Code** — Review the workspace and project MCP server trust prompt in your interactive session. Run `/mcp` inside the session or `claude mcp get sitrepd` in your terminal to inspect the project source and connection state. If it reports `Pending approval`, switch back to the interactive session to approve it. See [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) and [Claude Code Skills](https://code.claude.com/docs/en/skills) for format and discovery details.
+- **Codex CLI** — Project-level config loads only for trusted projects. Run `codex mcp get sitrepd` to verify `stdio`, the adapter path, and enabled state. Inside a session, run `/mcp` to inspect MCP servers and `/skills` to verify the Skill. See [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) and [Codex Skills](https://learn.chatgpt.com/docs/build-skills).
 
-Both hosts should discover `report_event` and `get_task`. Tool discovery only confirms that the host can launch the stdio adapter—to confirm end-to-end persistence, submit an event and read it back. If the adapter reports an unconfirmed delivery (`DELIVERY_UNCONFIRMED` / `"未送达"`), verify that the local service is running, that the port and data directory match, and that the adapter has permission to read the data directory. Never print `write.token` while troubleshooting.
+Both hosts should discover `report_event` and `get_task`. Tool discovery only confirms that the host can launch the stdio adapter. To confirm end-to-end persistence, submit an event and read it back. If the adapter reports an unconfirmed delivery (`DELIVERY_UNCONFIRMED` or `"未送达"`), verify that the local service is running (or enable `SITREPD_AUTO_START=1` for `dist/src/mcp.js`, or `--auto-start` for `dist/src/cli.js mcp`), that the port and data directory match, and that the client has permission to read the data directory. Never print `write.token` while troubleshooting.
 
 ## Enable Reporting Explicitly
 
-Installing the Skill alone does not guarantee that a model will report proactively on every run. The live troubleshooting drill below uses a real model session—run it against an isolated demo data directory. For a deterministic replay without an LLM, see the [README](../README.md).
+Enable `sitrepd` only when you explicitly ask the agent to track a long task, or when an active `.sitrepd/current.json` pointer already exists in the workspace. Installing the Skill alone does not guarantee that a model will report proactively on every run.
 
-In Claude Code, submit the prompt below verbatim (in Codex CLI, replace `/agent-report` with `$agent-report`):
+In daily long tasks, both main agents and sub-agents can report via CLI (`sitrepd` or `node /path/to/sitrepd/dist/src/cli.js`) or MCP. `start` without `--task` creates a new task by default, writes `.sitrepd/current.json` at the repo root (or `--workspace`), and inside a Git repository appends `/.sitrepd/` to local `.git/info/exclude` (requiring `git` to be available to verify `.sitrepd/` is ignored). `up`, `down`, `start`, `mcp`, and `replay` never pick a service from the pointer; follow-up reporting commands select the task from a matching pointer when `--task` is omitted. On session handover, start by running `sitrepd resume` (resolving explicit `task_id`, then a matching pointer, then the sole active task, or listing candidates) or calling MCP `get_task`. Keep reports anchored on five mandatory checkpoints — kickoff, after tests or benchmarks, blockers or falsified approaches marked `dropped`, sub-agent dispatch and collection, and final handoff.
 
-```text
-/agent-report Enable reporting for this exercise using a fresh task_id and subtopic "Import Roster". Test the string ["Alice",] with a local strict JSON parser; the goal is to import only "Alice". When parsing fails, switch to subtopic "Fix Format": first try appending null after the trailing comma and check whether the result satisfies the goal, then try removing the trailing comma and re-test. Report both options, each outcome, and the final verification evidence. Do not modify any project files.
+The live troubleshooting drill below uses a real model session and runs against an isolated workspace, data directory, and port so it never alters your original repository's `.sitrepd/current.json` binding or production data. For a deterministic replay without an LLM, see the [README](../README.md).
+
+First, in a POSIX shell, create a unique temporary directory with a `ws` workspace subdirectory, print its actual path, and start the drill task with data stored under its `data` subdirectory (replace `/opt/sitrepd` with your local `sitrepd` path).
+
+```sh
+drill=$(mktemp -d) || exit 1
+mkdir "$drill/ws"
+printf '%s\n' "$drill"
+node /opt/sitrepd/dist/src/cli.js start \
+  'Import roster with only "Alice" using strict JSON parsing' \
+  --next 'Test strict JSON parsing on ["Alice",]' \
+  --subtopic "Import Roster" \
+  --workspace "$drill/ws" \
+  --data-dir "$drill/data" \
+  --port 4318 \
+  --open
 ```
 
-Inspect the canvas to verify the sub-topic frames and both branches:
+Then, in Claude Code, replace `<DRILL_DIR>` with the unique temporary path printed above without assuming another session has the same environment variable, and submit the prompt below verbatim (adjusting `/opt/sitrepd` if installed elsewhere). In Codex CLI, replace `/agent-report` with `$agent-report`.
+
+```text
+/agent-report Continue the isolated sitrepd drill already started in workspace <DRILL_DIR>/ws (data dir <DRILL_DIR>/data, port 4318) using node /opt/sitrepd/dist/src/cli.js with --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318 on every command. Do not modify any project files or the current repository's .sitrepd/current.json binding. First run resume against that isolated workspace, then test the string ["Alice",] with a local strict JSON parser where the goal is to import only "Alice". When parsing fails, switch to subtopic "Fix Format", first try appending null after the trailing comma and check whether the result satisfies the goal, then try removing the trailing comma and re-test. Report both options, each outcome, and the final verification evidence, then finish the task.
+```
+
+Inspect the canvas at [`http://127.0.0.1:4318/`](http://127.0.0.1:4318/) to verify the sub-topic frames and both branches.
 
 - Both troubleshooting options should branch from the same `problem` node via `parent_id`, and each result should point to its own option via `parent_id`.
 - Appending `null` introduces an extra array element, so that branch should be marked `outcome: "dropped"` and terminate cleanly with no outgoing edge.
-- Removing the trailing comma satisfies the goal, so it should submit `resolve` with `ref` closing the original `problem` and re-test `evidence`. Click the `resolve` node to inspect the evidence and confirm that only the adopted path merges into the final `finish` node.
+- Removing the trailing comma satisfies the goal, so it should submit `resolve` with `ref` closing the original `problem` and re-test `evidence`. Click the `resolve` node to inspect the evidence, any optional `detail` or `files`, and confirm that only the adopted path merges into the final `finish` node.
+
+When finished with the drill, run `down` in the original shell using the same `drill` variable to stop the isolated daemon, then keep or manually clean up that unique temporary path as needed.
+
+```sh
+node /opt/sitrepd/dist/src/cli.js down --data-dir "$drill/data" --port 4318
+```
 
 Use `ask` only when a human decision is genuinely required, and submit `answer` only after receiving a real reply in the **original host session**.
 
-To practice cross-session resumption, note the `task_id` of an unfinished task, open a new session, invoke the Skill explicitly, and instruct the agent: `"Resume task <task_id>: call get_task first to sync version, open_problems, and next, then continue reporting with the current subtopic."`
+To practice cross-session resumption, bind or note the `task_id` of an unfinished task, open a new session, invoke the Skill explicitly, and ask the agent to run `sitrepd resume` first (which returns `base_version`, grouped adopted stage outcomes, dropped paths, open problems, pending questions, and `next`)—or call `get_task` over MCP to read raw `version`, `status`, `open_problems`, `pending_ask`, `next`, and `events`—before continuing. When diagnosing `INVALID_PARENT_ID`, use `get_task` because `resume` omits undecided branches.
 
-For ongoing adoption, merge [`examples/project-instructions.md`](../examples/project-instructions.md) into your project's `CLAUDE.md` or `AGENTS.md`. To uninstall, remove only the added MCP entry, Skill file, and instruction section, then start a fresh session. Existing service data remains in your local data directory.
+For ongoing adoption, merge [`examples/project-instructions.md`](../examples/project-instructions.md) into your project's `CLAUDE.md` or `AGENTS.md`. To uninstall, remove only the added MCP entry, Skill file, instruction section, and `.sitrepd/current.json` pointer, then start a fresh session. Existing service data remains in your local data directory.
 
 ## Development Verification Scope
 
-The table below records initial host integration checks. The canvas upgrade preserved the original stdio entry point; see [Verification Record](verification.md) for the current automated test suite.
+The table below records initial host integration checks for the stdio MCP adapter. The current automated test record lives in [Verification Record](verification.md). Newly added CLI commands, daemon management, and opt-in MCP `--auto-start` were not part of this initial host verification pass.
 
 Both sample configs were checked against the official host documentation linked above and verified locally on Windows using an isolated project and temporary user configuration (replacing the adapter absolute path, port, and data directory without touching global user settings).
 
 | Check | Observation |
 |---|---|
-| Real MCP SDK client launching the adapter via both sample configs | Handshake and discovery of both tools succeeded; simulated first event returned `seq=1, duplicate=false`; `get_task` read back `running`, version `1`. |
-| Claude Code 2.1.348 | `claude plugin validate .claude/skills` passed; `claude mcp get sitrepd` recognized the project config; enabling the server with session-scoped test settings showed `Connected`. Tool calls were not executed from a live Claude model session. |
-| Codex CLI 0.178.0 | `codex mcp get sitrepd` recognized the project stdio config; [`app-server`](https://learn.chatgpt.com/docs/app-server) `skills/list` discovered the repo-level Skill; a temporary thread discovered and invoked both tools, writing and reading back version `1` without running an LLM turn. |
+| Real MCP SDK client launching the adapter via both sample configs | Handshake and discovery of both tools succeeded. Simulated first event returned `seq=1, duplicate=false`, and `get_task` read back `running`, version `1`. |
+| Claude Code 2.1.348 | `claude plugin validate .claude/skills` passed. `claude mcp get sitrepd` recognized the project config, and enabling the server with session-scoped test settings showed `Connected`. Tool calls were not executed from a live Claude model session. |
+| Codex CLI 0.178.0 | `codex mcp get sitrepd` recognized the project stdio config. [`app-server`](https://learn.chatgpt.com/docs/app-server) `skills/list` discovered the repo-level Skill. A temporary thread discovered and invoked both tools, writing and reading back version `1` without running an LLM turn. |
 
 Live execution on a Linux host, autonomous Skill adherence by models in either host, and full human Q&A end-to-end flows were not exercised in this pass.

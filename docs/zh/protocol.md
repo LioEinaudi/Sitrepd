@@ -2,7 +2,7 @@
 
 # Agent 自报协议 v1
 
-服务只接受 Agent 主动提交的事实。两个 MCP 工具的参数都是扁平 JSON 对象。成功时读取 `structuredContent`。失败时 `isError=true`，读取 `structuredContent.error`。`content` 同时携带文本 JSON，便于只支持文本的宿主使用。
+服务只接受 Agent 主动提交的结构化事实。`sitrepd` CLI 与 MCP stdio 适配器统一通过本机 HTTP 接口和 `write.token` 通信，共享同一套 v1 校验规则。两个 MCP 工具的参数都是扁平 JSON 对象，成功时读取 `structuredContent`，失败时 `isError=true` 并读取 `structuredContent.error`。`content` 同时携带文本 JSON，便于只支持文本的宿主使用。
 
 ## report_event
 
@@ -20,22 +20,25 @@
 }
 ```
 
-- `v`、`task_id`、`event_id`、`actor`、`base_version`、`type`、`text` 始终必填。只允许下面列出的附加字段。新任务选新 ID，重发时保留全部原参数。
+- `v`、`task_id`、`event_id`、`actor`、`base_version`、`type`、`text` 始终必填。延续 v1 严格白名单，只允许下面列出的附加字段，未知字段一律拒绝。新任务选新 ID，重发时保留全部原参数。
 - `v` 只能是数字 1。`base_version` 为上次已知版本，首报填 0。版本与游标均为非负安全整数。
 - `task_id`、`event_id`、`ref`、`session`、`parent_id` 为 1–128 位英文字母、数字或 `._:-`，不能单独使用 `.`、`..`。事件 ID 在任务内唯一。
-- `actor`、`subtopic`、`subagent` 最长 64 个 UTF-16 码元。`text`、`next`、`evidence` 分别最长 1000 个码元。以上文字均不可为空或全是空白，单次提交上限 16 KiB。服务不访问证据中提到的文件或链接。
+- `actor`、`subtopic`、`subagent` 最长 64 个 UTF-16 码元。`text`、`next`、`evidence` 分别最长 1000 个码元。`detail` 最长 4000 个 UTF-16 码元。`files` 最多 20 项，每项最长 256 个 UTF-16 码元。以上字符串均不可为空或纯空白。
+- 单条事件序列化上限仍为 16 KiB（`16,384` 字节）。`evidence` 与 `files` 仅按纯文本存储与展示，服务绝不探测、打开或执行磁盘路径与链接。
 
-### 子主题、路径和结局
+### 可选补充、路径和结局
 
-这些字段都可省略。已有 v1 事件无需补字段，SQLite 表结构无需迁移。
+下面七个字段都可省略。除旧版 `session` 仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 没有 `--session` 参数）外，其余字段在 CLI 与 MCP 中同步支持。已有 v1 事件无需补字段，SQLite 表结构无需迁移。
 
 | 字段 | 允许的事件 | 用法 |
 |---|---|---|
 | `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中文。画布把连续同名的简报归入一个子主题框 |
-| `session` | 全部 | 兼容旧标识。画布缺少 `subtopic` 时使用该值，两者都缺少时归入默认主题 |
-| `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID。并列方案挂到同一问题或派发节点，结果再挂到各自的方案 |
-| `subagent` | 除 `start` 外 | 执行这一分支的子智能体名称。在子任务和对应的结果上沿用同一名称 |
-| `outcome` | 仅 `progress`、`decision`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径。`resolve` 缺省视为采纳，显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
+| `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。画布缺少 `subtopic` 时回退使用该值，两者都缺少时归入默认主题 |
+| `detail` | 全部 | 较长的精简补充说明或复测要点（最长 4000 UTF-16，CLI 用 `--detail`），在详情卡内以纯文本展示 |
+| `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
+| `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案 |
+| `subagent` | 除 `start` 外 | 执行这一分支的子智能体名称（CLI 用 `--subagent`）。在子任务和对应的结果上沿用同一名称 |
+| `outcome` | 仅 `progress`、`decision`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径（CLI 用 `--outcome`）。`resolve` 缺省视为采纳，显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
 
 `actor` 与 `subagent` 仅为展示标签，不能授权。父事件决定挂载位置。`resolve` 和 `answer` 必须另带 `ref`，明确指向要关闭的问题或提问。缺少 `parent_id` 时，画布将修复放在原问题下，将答复放在原提问下。
 
@@ -67,7 +70,7 @@
 {"task_id":"docs-move","event_id":"e01","seq":1,"version":1,"duplicate":false}
 ```
 
-服务在 `BEGIN IMMEDIATE` 事务内先按 `(task_id, event_id)` 查重。字段顺序无关，内容相同返回原始 `seq` 和当前 `version`，`duplicate=true`。通过格式校验后，同一任务下沿用事件 ID 并改变任何字段（包括 `subtopic`、`session`、`parent_id`、`subagent` 或 `outcome`）都会触发 `EVENT_ID_CONFLICT`。新事件依次检查版本、父事件、状态和关联引用，提交成功后才确认序号。任务版本始终等于已提交的最大序号。重复或拒绝不会改写历史和更新时间。
+服务在 `BEGIN IMMEDIATE` 事务内先按 `(task_id, event_id)` 查重。字段顺序无关，内容相同返回原始 `seq` 和当前 `version`，`duplicate=true`。通过格式校验后，同一任务下沿用事件 ID 并改变任何字段（包括 `subtopic`、`session`、`detail`、`files`、`parent_id`、`subagent` 或 `outcome`）都会触发 `EVENT_ID_CONFLICT`。新事件依次检查版本、父事件、状态和关联引用，提交成功后才确认序号。任务版本始终等于已提交的最大序号。重复或拒绝不会改写历史和更新时间。
 
 ## get_task
 
@@ -75,7 +78,7 @@
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。
+`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`，只有 CLI `sitrepd resume` 会计算 `base_version` 与分阶段汇总（且会省略未定分支）。
 
 | 字段 | 含义 |
 |---|---|
@@ -95,11 +98,11 @@
 
 | 错误码 | 处理方式 |
 |---|---|
-| UNSUPPORTED_VERSION、INVALID_EVENT、INVALID_QUERY、PAYLOAD_TOO_LARGE | 核对协议、类型、白名单、长度和游标 |
+| UNSUPPORTED_VERSION、INVALID_EVENT、INVALID_QUERY、PAYLOAD_TOO_LARGE | 核对协议、类型、严格白名单、`detail`/`files` 与长度限制、16 KiB 上限和游标 |
 | TASK_NOT_FOUND、TASK_EXISTS | 检查 task_id 和首报，避免重复创建 |
-| VERSION_CONFLICT | 先同步 error.version 对应的当前状态和增量，再决定是否仍需新提交 |
+| VERSION_CONFLICT | 先通过 get_task 或 sitrepd resume 同步 error.version 对应的当前状态和增量，再决定是否仍需新提交。CLI 未显式固定 `--base-version` 时会自动有界重试 |
 | EVENT_ID_CONFLICT | 原 ID 已有不同内容，检查原回执及历史 |
-| INVALID_PARENT_ID | HTTP 409，父事件在本任务中不存在。先用 get_task 核实父事件的 ID 和送达情况。start 携带 parent_id、subagent、outcome 或使用格式错误的标识时返回 HTTP 400 INVALID_EVENT |
+| INVALID_PARENT_ID | HTTP 409，父事件在本任务中不存在。先用 `get_task` 核实父事件的 ID 和送达情况（不要只看 `sitrepd resume`，`resume` 会省略未定分支）。`start` 携带 `parent_id`、`subagent`、`outcome` 或使用格式错误的标识时返回 HTTP 400 `INVALID_EVENT` |
 | TASK_ENDED、WAITING_FOR_ANSWER、INVALID_REF、OPEN_PROBLEMS | 根据最新状态处理终态、等待或关联问题，不伪造事件 |
 | BAD_HOST、BAD_ORIGIN、READ_ONLY、UNAUTHORIZED | 检查端口、来源、目录和凭据。浏览器不可写入 |
 | INVALID_JSON、CONTENT_TYPE、INVALID_PATH、METHOD_NOT_ALLOWED、NOT_FOUND | 核对 HTTP 请求格式或路径 |
@@ -109,8 +112,10 @@
 
 ## 本机 HTTP 接口
 
+- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance` 和 `started_at`。`sitrepd up`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。
 - `GET /api/tasks` 返回任务摘要、服务时间、静默阈值、模拟标记和服务实例 ID。重启后页面重新读取当前任务的历史，避免拼接恢复前的旧记录。
-- `GET /api/tasks/{task_id}?after_seq=12` 对应 `get_task`。路径参数按 URL 编码。
-- `POST /api/events` 对应 `report_event`。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证。由适配器代为读取本机写入凭据。没有浏览器写入、授权、回调或远程执行接口。
+- `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version` 与 `events`，支持增量读取）、画布轮询以及 `sitrepd resume`（`resume` 不带 `after_seq`，获取全部历史）。路径参数按 URL 编码。
+- `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。
+- `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 从本机非浏览器客户端优雅停服；校验 `Authorization: Bearer <token>`（来自 `write.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
 
 完整回放见[模拟演练](./demo.md)。

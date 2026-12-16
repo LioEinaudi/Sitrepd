@@ -2,7 +2,7 @@
 
 # 帮助中心迁移演示
 
-在仓库根目录执行 `npm ci` 和 `npm run demo`。等全部 15 条简报回放完毕，打开[本机画布](http://127.0.0.1:4317/)。[亮色截图](../dashboard.png)与[暗夜截图](../dashboard-dark.png)都展示任务 `docs-move` 的完整全图。所有节点均为模拟自报，回放只提交 [NDJSON](../../demo/fusion.ndjson) 中的事件，无需模型或人工答复。
+在仓库根目录执行 `npm ci` 和 `npm run demo`（构建后也可用 `node dist/src/cli.js serve --temp --demo --seed`）。等全部 15 条简报回放完毕，打开[本机画布](http://127.0.0.1:4317/)，或通过深链接直接进入 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move)。[亮色截图](../dashboard.png)与[暗夜截图](../dashboard-dark.png)都展示任务 `docs-move` 的完整全图。所有节点均为模拟自报，回放只提交 [NDJSON](../../demo/fusion.ndjson) 中的事件，无需模型或人工答复。
 
 | 子主题 | 节点 | 如何核对 |
 |---|---|---|
@@ -14,7 +14,7 @@
 
 ## 从空库分批演练
 
-如需观察中间状态，在仓库根目录另开两个终端。终端一指定一个全新的演示目录，启动后打开[分批演练画布](http://127.0.0.1:4318/)。
+如需观察中间状态，在仓库根目录另开两个终端。终端一指定一个全新的演示目录，启动后打开[分批演练画布](http://127.0.0.1:4318/?task=docs-move)。
 
 ```sh
 npm run dev -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
@@ -39,7 +39,18 @@ npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough
 npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 15
 ```
 
-行号从 1 开始，包含两端。省略 `--from` 和 `--to` 即可全量回放。也可换成自己的 UTF-8 文件，每行一个 JSON 事件。原样重放会返回原始序号，沿用事件 ID 改动内容会产生冲突。回放遇错即停，已确认的行保留。
+行号从 1 开始，包含两端。省略 `--from` 和 `--to` 即可全量回放。也可换成自己的 UTF-8 文件，每行一个 JSON 事件（支持在 16 KiB 上限内附带可选的 `detail` 和 `files`）。原样重放会返回原始序号，沿用事件 ID 改动内容会产生冲突。回放遇错即停，已确认的行保留。
+
+## 查看状态与交接简报
+
+演练过程中或回放完成后，可在终端二使用统一 CLI 查看服务状态或输出结构化交接简报。
+
+```sh
+node dist/src/cli.js status --port 4318 --data-dir .sitrepd/walkthrough
+node dist/src/cli.js resume docs-move --port 4318 --data-dir .sitrepd/walkthrough
+```
+
+`resume`（别名 `brief`，可选 `--json`）会拉取全量历史，汇总 `base_version`、按阶段分组的采纳成果、已证伪路径（`#5`、`#14`）、未解问题、待回答及下一步（MCP `get_task` 则返回原始 `version` 和 `events`）。也可以配合独立的 `--workspace`、`--data-dir` 和 `--port` 直接试用 `start "<目标>" --next "<第一步>" --open`、`progress --detail ... --files ...` 与 `finish`，避免改动主仓库绑定或正式数据目录。
 
 ## 断线与恢复
 
