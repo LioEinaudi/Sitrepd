@@ -2,6 +2,8 @@
 
 Run from the repository root on an otherwise idle machine. The standalone driver uses Node, the SDK already in the lockfile, and Python with psutil for out-of-process memory and CPU sampling. These are measurement tools. The Rust server and CLI require none of them.
 
+> **Keep the published results intact.** Even with a custom run name, `build.mjs` and `summarize.mjs` overwrite the tracked `build.json`, `summary.json`, `details.md`, `comparison.svg`, and `concurrency.svg` files. Use a separate worktree. Summaries require paired runs of both backends without `--smoke` or `--only`.
+
 ```sh
 npm ci
 npm run build:rust
@@ -13,7 +15,7 @@ node benchmarks/scripts/build.mjs
 node benchmarks/scripts/summarize.mjs local
 ```
 
-Results go under `benchmarks/results/`. Use a fresh `--out` name to keep previous data. `--only ts` or `--only rust` runs one implementation. `--max 10000` omits the largest history. The default is 100,000. `PYTHON` may point to a Python executable. The sampler runs separately at 25 ms intervals. It tracks only the daemon PID, reports the Windows process high-water mark when available, and uses sampled RSS elsewhere. CPU percentages are relative to one logical CPU.
+Results go under `benchmarks/results/`. Use a fresh `--out` name to keep previous raw samples. `--only ts` or `--only rust` runs one implementation. `--max 10000` omits the largest history. The default is 100,000. `PYTHON` may point to a Python executable. The sampler runs separately at 25 ms intervals. It tracks only the daemon PID, reports the Windows process high-water mark when available, and uses sampled RSS elsewhere. CPU percentages are relative to one logical CPU.
 
 ## Experiment
 
