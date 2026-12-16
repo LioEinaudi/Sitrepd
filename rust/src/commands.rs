@@ -1,0 +1,659 @@
+//! Semantic reporting and handoff. A session pin identifies a task within an
+//! independently selected service. Only unpinned reports use pointer defaults.
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+use std::{
+    env,
+    io::{self, BufRead, IsTerminal},
+    path::Path,
+    time::Duration,
+};
+
+use crate::{
+    args::Args,
+    client::Client,
+    config::{Endpoint, absolute},
+    daemon,
+    protocol::{MAX_SAFE, assert_main_control, parse_event, valid_id, valid_text},
+    resume::{self, Mode},
+    skill, tracking,
+    workspace::{self, Pointer},
+};
+
+fn decode_options(args: &mut [String]) -> Result<()> {
+    for arg in args.iter_mut().take_while(|arg| arg.as_str() != "--") {
+        if let Some((name, token)) = arg.split_once("-b64=")
+            && matches!(name, "--data-dir" | "--workspace" | "--project")
+            && !token.is_empty()
+        {
+            let value = String::from_utf8(URL_SAFE_NO_PAD.decode(token)?)?;
+            *arg = format!("{name}={value}");
+        }
+    }
+    Ok(())
+}
+
+pub async fn run(command: &str, args: &[String]) -> Result<()> {
+    let mut args = args.to_owned();
+    if matches!(
+        command,
+        "resume" | "brief" | "untrack" | "start" | "progress" | "answer"
+    ) {
+        decode_options(&mut args)?;
+    }
+    match command {
+        "init" => tracking::init(&args),
+        "untrack" => tracking::untrack(&args),
+        "install-skill" => skill::install(&args),
+        "resume" | "brief" | "use" => handoff(command, &args).await,
+        "start" | "progress" | "decision" | "problem" | "resolve" | "ask" | "answer" | "finish" => {
+            report(command, &args).await
+        }
+        _ => bail!("未知命令。"),
+    }
+}
+
+pub fn task_list(tasks: &[Value]) {
+    for task in tasks {
+        let goal: String = task["goal"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let units: Vec<u16> = goal.encode_utf16().take(88).collect();
+        println!(
+            "{}  {}  v{}  {}",
+            task["task_id"].as_str().unwrap_or_default(),
+            task["status"].as_str().unwrap_or_default(),
+            task["version"],
+            String::from_utf16_lossy(&units)
+        );
+    }
+}
+
+fn connect(options: &Args, pointer: Option<&Pointer>) -> Result<Client> {
+    ensure!(
+        options.get("workspace") != Some(""),
+        "请指定有效的 --port、--data-dir 和 --workspace。"
+    );
+    let fallback = pointer.map(Pointer::endpoint);
+    let endpoint = Endpoint::resolve(
+        options.get("port"),
+        options.get("data-dir"),
+        fallback.as_ref(),
+    )?;
+    Ok(Client::new(endpoint, false))
+}
+
+async fn online(client: &Client) -> Result<()> {
+    ensure!(
+        daemon::get_health(&client.endpoint).await?.is_some(),
+        "服务离线，请先执行 sitrepd-rust up。"
+    );
+    Ok(())
+}
+
+fn pinned(explicit: Option<&str>, start: bool) -> Result<Option<String>> {
+    if let Some(id) = explicit {
+        ensure!(valid_id(id), "无效的 task_id。");
+        return Ok(Some(id.into()));
+    }
+    if start {
+        return Ok(None);
+    }
+    let pin = env::var("SITREPD_TASK").ok();
+    ensure!(
+        pin.as_deref().is_none_or(valid_id),
+        "SITREPD_TASK 不是有效的 task_id。"
+    );
+    Ok(pin)
+}
+
+fn bind(
+    root: &Path,
+    endpoint: &Endpoint,
+    id: &str,
+    actor: &str,
+    subtopic: Option<&str>,
+    project: Option<&str>,
+) -> Result<()> {
+    workspace::write(
+        root,
+        &Pointer {
+            task_id: id.into(),
+            actor: actor.into(),
+            port: endpoint.port,
+            data_dir: endpoint.data_dir.clone(),
+            subtopic: subtopic.map(str::to_owned),
+            project: project.map(str::to_owned),
+        },
+    )
+}
+
+fn task_name(dir: &Path) -> String {
+    let mut name = String::new();
+    let mut hyphen = false;
+    for c in dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+    {
+        if c.is_ascii_alphanumeric() || "._-".contains(c) {
+            name.push(c);
+            hyphen = false;
+        } else if !hyphen {
+            name.push('-');
+            hyphen = true;
+        }
+    }
+    let name = name.trim_matches(['.', '_', '-']);
+    let prefix = if name.is_empty() {
+        "task"
+    } else {
+        &name[..name.len().min(110)]
+    };
+    format!("{prefix}-{:06x}", rand::random::<u32>() & 0xffffff)
+}
+
+fn phase(task: &Value) -> Option<&str> {
+    resume::current_subtopic(task).filter(|s| valid_text(s, 64))
+}
+
+async fn submit(
+    client: &Client,
+    mut event: Value,
+    automatic: bool,
+    inherit: bool,
+) -> Result<Value> {
+    // The HTTP client handles ambiguous delivery without changing the body.
+    // Only a definitive VERSION_CONFLICT permits recomputing the payload.
+    for attempt in 0..=2 {
+        match client.report(&event).await {
+            Ok(ack) => return Ok(ack),
+            Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
+                bail!(
+                    "{} · {} --task {} --event-id {} --base-version {}",
+                    err.code,
+                    err.message,
+                    event["task_id"].as_str().unwrap_or_default(),
+                    event["event_id"].as_str().unwrap_or_default(),
+                    event["base_version"]
+                );
+            }
+            Err(err)
+                if automatic
+                    && attempt < 2
+                    && err.status == 409
+                    && err.code == "VERSION_CONFLICT" =>
+            {
+                let delay = rand::random_range(15..90) * (attempt + 1);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                let state = client
+                    .get(
+                        event["task_id"].as_str().unwrap_or_default(),
+                        Some(MAX_SAFE),
+                    )
+                    .await?;
+                event["base_version"] = state["version"].clone();
+                if inherit && let Some(stage) = phase(&state) {
+                    event["subtopic"] = stage.into();
+                }
+                event = parse_event(&event)?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!()
+}
+
+fn prompt(command: &str) -> Result<(String, String, String)> {
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut read = |label: &str| -> Result<String> {
+        if stdin.is_terminal() {
+            eprint!("{label} > ");
+        }
+        lines
+            .next()
+            .transpose()?
+            .filter(|s| valid_text(s, usize::MAX))
+            .with_context(|| format!("--prompt 缺少{label}，未提交。"))
+    };
+    let content = match command {
+        "answer" => "用户的真实答复",
+        "start" => "新目标",
+        _ => "阶段进展",
+    };
+    Ok((
+        read("上报者")?,
+        read(content)?,
+        read(if command == "start" {
+            "第一步"
+        } else {
+            "下一步"
+        })?,
+    ))
+}
+
+fn report_options(command: &str, args: &[String]) -> Result<Args> {
+    let mut strings = vec![
+        "port",
+        "data-dir",
+        "workspace",
+        "task",
+        "actor",
+        "subtopic",
+        "detail",
+        "files",
+        "base-version",
+        "event-id",
+        "parent",
+        "subagent",
+        "outcome",
+        "next",
+        "ref",
+        "evidence",
+        "result",
+    ];
+    let mut flags = vec![];
+    if matches!(command, "start" | "progress" | "answer") {
+        flags.push("prompt");
+    }
+    if command == "start" {
+        flags.extend(["open", "no-open", "no-bind"]);
+        strings.extend(["project", "parent-task"]);
+    }
+    let opts = Args::parse(args, &strings, &flags)?;
+    if opts.has("prompt") {
+        ensure!(
+            opts.pos.is_empty() && !opts.has("actor") && !opts.has("next"),
+            "--prompt 不能同时指定文本、--actor 或 --next。"
+        );
+    }
+    ensure!(
+        (opts.has("prompt") || opts.pos.len() == 1) && !(opts.has("open") && opts.has("no-open")),
+        "请提供一段文本，--open 与 --no-open 互斥。"
+    );
+    Ok(opts)
+}
+
+fn base_version(start: bool, value: Option<&str>) -> Result<Option<u64>> {
+    let Some(raw) = value else { return Ok(None) };
+    ensure!(
+        !raw.is_empty()
+            && raw.bytes().all(|b| b.is_ascii_digit())
+            && (!start || raw.bytes().all(|b| b == b'0')),
+        "--base-version 必须为非负整数，start 只能使用版本 0。"
+    );
+    // Out-of-range decimal strings still go through protocol field validation.
+    Ok(Some(raw.parse().unwrap_or(MAX_SAFE + 1)))
+}
+
+async fn report(command: &str, args: &[String]) -> Result<()> {
+    let start = command == "start";
+    let opts = report_options(command, args)?;
+    let prompted = opts.has("prompt").then(|| prompt(command)).transpose()?;
+    let fixed = base_version(start, opts.get("base-version"))?;
+    let target = pinned(opts.get("task"), start)?;
+    if let Some(agent) = opts.get("subagent") {
+        ensure!(
+            target.is_some(),
+            "子 Agent 上报必须明确传入 --task <id> 或设置 SITREPD_TASK，不能依赖工作区指针。"
+        );
+        assert_main_control(&json!({"type":command,"subagent":agent}))?;
+    }
+    let ws = opts.get("workspace");
+    let use_pointer = !start && target.is_none();
+    let previous = if use_pointer {
+        workspace::pointer(&workspace::root(ws)?)?
+    } else {
+        None
+    };
+    let client = connect(&opts, previous.as_ref())?;
+    let binding = previous.as_ref().filter(|p| p.matches(&client.endpoint));
+    let id = match target.as_deref() {
+        Some(id) => id.to_owned(),
+        None if start => task_name(&absolute(Path::new(ws.unwrap_or(".")))?),
+        None => binding
+            .context(
+                "请提供 --task、设置 SITREPD_TASK，或先用 sitrepd-rust use <task_id> 绑定工作区。",
+            )?
+            .task_id
+            .clone(),
+    };
+
+    let stage = opts.get("subtopic");
+    let sync = !start && !opts.has("subagent") && stage.is_some();
+    let local = || {
+        workspace::root(ws)
+            .and_then(|root| workspace::pointer(&root))
+            .ok()
+            .flatten()
+            .filter(|p| p.matches(&client.endpoint))
+    };
+    let expected = if sync {
+        binding.cloned().or_else(local)
+    } else {
+        None
+    };
+
+    let automatic = !start && fixed.is_none();
+    let requested = opts.get("event-id");
+    if !start {
+        online(&client).await?;
+    }
+    let state = if !start && (requested.is_some() || automatic || stage.is_none()) {
+        client
+            .get(&id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
+            .await?
+    } else {
+        Value::Null
+    };
+    // A retry after a rebind must restore even the absence of an old subtopic.
+    let original = requested.and_then(|key| {
+        state["events"]
+            .as_array()?
+            .iter()
+            .find(|e| e["event_id"] == key)
+    });
+    let base = fixed
+        .or_else(|| original?["base_version"].as_u64())
+        .or_else(|| state["version"].as_u64())
+        .unwrap_or(0);
+    let actor = opts
+        .get("actor")
+        .or_else(|| Some(prompted.as_ref()?.0.as_str()))
+        .or_else(|| original?["actor"].as_str())
+        .or_else(|| binding.map(|p| p.actor.as_str()))
+        .unwrap_or("agent");
+    let subtopic = stage.or_else(|| match original {
+        Some(event) => event["subtopic"].as_str(),
+        None => phase(&state).or_else(|| binding?.subtopic.as_deref()),
+    });
+    let text = prompted
+        .as_ref()
+        .map(|p| &p.1)
+        .or_else(|| opts.pos.first())
+        .context("请提供一段文本。")?;
+    let event_id = requested.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "e{:02}-{:010x}",
+            base.saturating_add(1),
+            rand::random::<u64>() & 0xffffffffff
+        )
+    });
+    let mut raw = json!({"v":1,"type":command,"task_id":id,"text":text,"actor":actor,"event_id":event_id,"base_version":base});
+    for key in [
+        "detail", "subagent", "outcome", "next", "ref", "evidence", "result", "project",
+    ] {
+        if let Some(value) = opts.get(key) {
+            raw[key] = value.into();
+        }
+    }
+    if let Some((_, _, next)) = &prompted {
+        raw["next"] = next.as_str().into();
+    }
+    if let Some(phase) = subtopic {
+        raw["subtopic"] = phase.into();
+    }
+    if let Some(parent) = opts.get("parent") {
+        raw["parent_id"] = parent.into();
+    }
+    if let Some(parent) = opts.get("parent-task") {
+        raw["parent_task"] = parent.into();
+    }
+    if let Some(files) = opts.get("files") {
+        raw["files"] = files
+            .split(',')
+            .map(|s| {
+                Value::from(s.trim_matches(|c: char| {
+                    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+                }))
+            })
+            .collect();
+    }
+    if command == "finish" && !opts.has("result") {
+        raw["result"] = "done".into();
+    }
+    let mut event = parse_event(&raw)?;
+    let previous = if start { local() } else { None };
+    if start {
+        daemon::ensure_daemon(&client.endpoint).await?;
+        if !opts.has("project") {
+            let mut project = previous.as_ref().and_then(|p| p.project.clone());
+            if requested.is_some() && target.is_some() {
+                match client.get(&id, Some(MAX_SAFE)).await {
+                    Ok(original) => project = original["project"].as_str().map(str::to_owned),
+                    Err(err) if err.code == "TASK_NOT_FOUND" => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            if let Some(name) = project {
+                event["project"] = name.into();
+                event = parse_event(&event)?;
+            }
+        }
+    }
+    let ack = submit(&client, event.clone(), automatic, stage.is_none()).await?;
+    println!("{ack}");
+    if start {
+        after_start(&opts, &client, &event, previous.as_ref()).await?;
+    } else if let (Some(expected), Some(stage)) = (expected, stage)
+        && expected.task_id == id
+        && ack["duplicate"] == false
+        && let Err(err) =
+            workspace::root(ws).and_then(|root| workspace::sync_subtopic(&root, &expected, stage))
+    {
+        eprintln!("简报已送达，工作区阶段未同步。{err}");
+    }
+    Ok(())
+}
+
+async fn after_start(
+    opts: &Args,
+    client: &Client,
+    event: &Value,
+    previous: Option<&Pointer>,
+) -> Result<()> {
+    let id = event["task_id"].as_str().context("无效的 task_id。")?;
+    if opts.has("no-bind") {
+        let sep = if id.starts_with('-') { "=" } else { " " };
+        println!("未修改工作区绑定，后续上报请使用 --task{sep}{id}。");
+    } else {
+        if let Some(old) = previous
+            .map(|p| p.task_id.as_str())
+            .filter(|&old| old != id)
+        {
+            match client.get(old, Some(MAX_SAFE)).await {
+                Ok(task) if matches!(task["status"].as_str(), Some("running" | "waiting")) => {
+                    println!(
+                        "⚠ 工作区原任务 {old} 仍为 {}，将更新绑定。并行启动请用 start --no-bind 保留原任务。",
+                        task["status"].as_str().unwrap_or_default()
+                    );
+                }
+                Err(err) if err.code != "TASK_NOT_FOUND" => println!(
+                    "⚠ 无法确认原任务 {old} 状态。并行启动请用 start --no-bind 保留原绑定。"
+                ),
+                _ => {}
+            }
+        }
+        if let Err(err) = workspace::root(opts.get("workspace")).and_then(|root| {
+            bind(
+                &root,
+                &client.endpoint,
+                id,
+                event["actor"].as_str().unwrap_or_default(),
+                event["subtopic"].as_str(),
+                event["project"].as_str(),
+            )
+        }) {
+            bail!("任务已创建，工作区绑定失败。{err} 请用 sitrepd-rust use {id} 重新绑定。");
+        }
+    }
+    if let Ok(pin) = env::var("SITREPD_TASK")
+        && pin != id
+    {
+        let old = if valid_id(&pin) {
+            pin.as_str()
+        } else {
+            "（无效值）"
+        };
+        println!(
+            "提示：当前环境变量 SITREPD_TASK={old} 仍指向旧任务，后续上报请更新为 SITREPD_TASK={id} 或显式传 --task={id}。"
+        );
+    } else {
+        println!("跨 Agent 接力时每次上报请固定 --task={id}，或在当前会话设置 SITREPD_TASK={id}。");
+    }
+    if let Some(hint) = resume::service_hint(&client.endpoint) {
+        println!("{hint}");
+    }
+    daemon::show_dashboard(&client.dashboard(id), opts.has("open"));
+    Ok(())
+}
+
+async fn select_active(client: &Client, as_json: bool) -> Result<Option<String>> {
+    let tasks = client.list().await?;
+    let all = tasks.as_array().context("任务列表无效。")?;
+    let active: Vec<_> = all
+        .iter()
+        .filter(|t| matches!(t["status"].as_str(), Some("running" | "waiting")))
+        .cloned()
+        .collect();
+    if active.len() == 1 {
+        return Ok(active[0]["task_id"].as_str().map(str::to_owned));
+    }
+    let choices = if active.is_empty() { all } else { &active };
+    if as_json {
+        println!("{}", json!({"tasks":choices}));
+    } else {
+        println!("请用 sitrepd-rust resume <task_id> 指定任务。");
+        task_list(choices);
+    }
+    Ok(None)
+}
+
+async fn handoff(command: &str, args: &[String]) -> Result<()> {
+    let rebind = command == "use";
+    let opts = Args::parse(
+        args,
+        &[
+            "workspace",
+            "port",
+            "data-dir",
+            "actor",
+            "subtopic",
+            "recent",
+        ],
+        &["compact", "json", "full"],
+    )?;
+    let mode = Mode::parse(opts.has("compact"), opts.has("full"), opts.get("recent"))?;
+    let compact = matches!(mode, Mode::Compact(_));
+    let as_json = opts.has("json");
+    ensure!(
+        opts.pos.len() <= 1
+            && if rebind {
+                !opts.pos.is_empty() && !as_json && mode == Mode::Default
+            } else {
+                !opts.has("actor") && !opts.has("subtopic")
+            },
+        "用法 sitrepd-rust use <task_id> 或 sitrepd-rust resume [task_id] [--compact [--recent N] | --full] [--json]"
+    );
+    let ws = opts.get("workspace");
+    let target = pinned(opts.pos.first().map(String::as_str), false)?;
+    let root = workspace::root(ws)?;
+    let pointer = match workspace::pointer(&root) {
+        Ok(p) => p,
+        Err(_) if rebind => None,
+        Err(err) => return Err(err),
+    };
+    let client = connect(
+        &opts,
+        if rebind || target.is_none() {
+            pointer.as_ref()
+        } else {
+            None
+        },
+    )?;
+    let binding = pointer.filter(|p| p.matches(&client.endpoint));
+    if compact || rebind || binding.is_some() || opts.has("data-dir") {
+        online(&client).await?;
+    }
+    let id = match target.or_else(|| binding.as_ref().map(|p| p.task_id.clone())) {
+        Some(id) => id,
+        None => match select_active(&client, as_json).await? {
+            Some(id) => id,
+            None => return Ok(()),
+        },
+    };
+    ensure!(valid_id(&id), "无效的 task_id。");
+    let task = client.get(&id, None).await?;
+    let url = client.dashboard(&id);
+    if rebind {
+        bind(
+            &root,
+            &client.endpoint,
+            &id,
+            opts.get("actor")
+                .or_else(|| task["actor"].as_str())
+                .unwrap_or_default(),
+            opts.get("subtopic").or_else(|| phase(&task)),
+            task["project"].as_str(),
+        )?;
+        println!(
+            "已绑定 {id} · {}\n{url}",
+            task["status"].as_str().unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let from_binding = opts.pos.is_empty() && binding.is_some_and(|p| p.task_id == id);
+    let workspace = ws
+        .or_else(|| (compact && from_binding).then_some("."))
+        .map(|p| absolute(Path::new(p)))
+        .transpose()?;
+    let brief = resume::build(
+        &task,
+        &url,
+        from_binding,
+        &client.endpoint,
+        workspace.as_deref(),
+        mode,
+    )?;
+    if as_json {
+        println!("{brief}");
+    } else {
+        println!("{}", resume::markdown(&brief));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_options_stay_in_one_argument() -> Result<()> {
+        let name = "-项目 \"$HOME\"\n";
+        let token = URL_SAFE_NO_PAD.encode(name);
+        let mut args = [
+            format!("--project-b64={token}"),
+            "--".into(),
+            "--workspace-b64=YQ".into(),
+        ];
+        decode_options(&mut args)?;
+        assert_eq!(args[0], format!("--project={name}"));
+        assert_eq!(args[2], "--workspace-b64=YQ");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_phase_does_not_violate_protocol() {
+        let session = "x".repeat(128);
+        let state = json!({"last_event":{"session":session}});
+        assert_eq!(resume::current_subtopic(&state), Some(session.as_str()));
+        assert!(phase(&state).is_none());
+    }
+}
