@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+  statSync, symlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+const begin = '<!-- sitrepd:begin -->';
+const end = '<!-- sitrepd:end -->';
+const read = (path: string) => readFileSync(path, 'utf8');
+
+function fixture(t: TestContext) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'sitrepd init-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cwd = join(home, 'workspace');
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const run = (...args: string[]) => execFileSync(process.execPath, [bin, 'init', ...args], {
+    cwd, encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000,
+    env: { HOME: home, USERPROFILE: home, TMP: home, TEMP: home, TMPDIR: home,
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+  });
+  return { home, cwd, run, agents: join(cwd, 'AGENTS.md'), claude: join(cwd, 'CLAUDE.md') };
+}
+
+test('init 预览不落盘，默认创建两份项目规则，重复执行跳过写入', t => {
+  const { cwd, run, agents, claude } = fixture(t);
+  const preview = run('--dry-run');
+  assert.deepEqual(readdirSync(cwd), ['.git']);
+  const created = run();
+  assert.match(created, /Git/i);
+  const block = read(agents);
+  assert.equal(read(claude), block);
+  assert.ok(preview.includes(block.trimEnd()));
+  for (const term of [begin, end, 'sitrepd Continuous Task Tracking', '.sitrepd/current.json',
+    'sitrepd resume', '--actor', '--parent-task', 'sitrepd untrack', '--outcome dropped', 'finish']) {
+    assert.ok(block.includes(term), term);
+  }
+  const stamp = new Date('2001-01-01T00:00:00Z');
+  for (const file of [agents, claude]) utimesSync(file, stamp, stamp);
+  const repeat = run('--agents', '--claude');
+  for (const file of [agents, claude]) {
+    assert.ok(preview.includes(file));
+    assert.ok(created.includes('created ' + file));
+    assert.ok(repeat.includes('up-to-date ' + file));
+    assert.equal(statSync(file).mtimeMs, stamp.getTime());
+    assert.equal(read(file), block);
+  }
+  assert.ok(!existsSync(join(cwd, '.sitrepd')));
+});
+
+test('init 从子目录选取最近的 Git 根，单选宿主时只追加指定文件', t => {
+  const { cwd, run } = fixture(t);
+  const repo = join(cwd, 'nested repo');
+  const child = join(repo, 'src');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  mkdirSync(child);
+  const header = '# 项目规则\n\n请保留此行';
+  const agents = join(repo, 'AGENTS.md'), claude = join(repo, 'CLAUDE.md');
+  for (const file of [agents, claude]) writeFileSync(file, header);
+  assert.ok(run('--workspace', child, '--agents').includes('updated ' + agents));
+  assert.equal(read(claude), header);
+  const appended = read(agents);
+  assert.ok(appended.startsWith(header + '\n'));
+  assert.ok(appended.includes(begin) && appended.trimEnd().endsWith(end));
+  assert.ok(run('--workspace', child, '--claude').includes('updated ' + claude));
+  assert.equal(read(claude), appended);
+  assert.equal(read(agents), appended);
+  assert.deepEqual(readdirSync(child), []);
+  assert.deepEqual(readdirSync(cwd).sort(), ['.git', 'nested repo']);
+});
+
+test('init 原地更新旧围栏，保留 BOM、CRLF、用户前后文及末尾空格', t => {
+  const { run, agents, claude } = fixture(t);
+  run('--claude');
+  const block = read(claude).trimEnd().replace(/\r?\n/g, '\r\n');
+  const prefix = '\uFEFF# 规则\r\n\r\n', suffix = '\r\n\r\n## 其他\r\n保留  ';
+  const old = prefix + begin + '\r\nold\r\n' + end + suffix;
+  writeFileSync(agents, old);
+  run('--agents', '--dry-run');
+  assert.equal(read(agents), old);
+  assert.ok(run('--agents').includes('updated ' + agents));
+  assert.equal(read(agents), prefix + block + suffix);
+  assert.ok(run('--agents').includes('up-to-date ' + agents));
+});
+
+test('init 拒绝缺失、倒置或重复的围栏，不覆盖原始规则', t => {
+  const { run, agents } = fixture(t);
+  for (const markers of [[begin], [end], [end, begin], [begin, end, begin, end]]) {
+    const original = markers.join('\n用户规则\n');
+    writeFileSync(agents, original);
+    assert.throws(() => run('--agents'));
+    assert.equal(read(agents), original);
+  }
+});
+
+test('init 拒绝符号链接，不写入外部目标或留下部分更新', t => {
+  const { home, run, agents, claude } = fixture(t);
+  const dir = join(home, 'outside');
+  mkdirSync(dir);
+  const outside = join(dir, 'rules.md');
+  writeFileSync(outside, 'private');
+  try {
+    symlinkSync(outside, claude, 'file');
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    // Directory junctions work on Windows without the file symlink privilege.
+    symlinkSync(dir, claude, 'junction');
+  }
+  assert.throws(() => run(), /符号链接|普通文件/);
+  assert.equal(read(outside), 'private');
+  assert.ok(!existsSync(agents));
+});

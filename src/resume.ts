@@ -37,7 +37,18 @@ function deadEnd(event: StoredEvent, index: Map<string, StoredEvent>) {
   return { ...item, subtopic: stage(event), context, detail: event.detail, files: [...files] };
 }
 
-export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: string) {
+function followUp(task: TaskState) {
+  const { task_id, project } = task;
+  // A project name is untrusted report text. Never interpolate shell syntax,
+  // terminal controls or Markdown delimiters into a copyable command.
+  const title = project && /^[\p{L}\p{M}\p{N} ._:+/-]+$/u.test(project) ? project : '<原项目名>';
+  const option = (name: string, value: string) => ` --${name}${value.startsWith('-') ? '=' : ' '}"${value}"`;
+  const command = 'sitrepd start "<新目标>"' + (project ? option('project', title) : '') +
+    option('parent-task', task_id) + ' --actor "<your-agent>" --next "<第一步>"';
+  return { parent_task: task_id, project: project ?? null, command };
+}
+
+export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: string, fromBinding = false) {
   const index = new Map(task.events.map(event => [event.event_id, event]));
   const groups = new Map<string, ReturnType<typeof entry>[]>();
   const dropped: ReturnType<typeof deadEnd>[] = [];
@@ -68,8 +79,10 @@ export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: str
   }
 
   const { task_id, project, parent_task, status, version, goal, updated_at, open_problems, pending_ask, next } = task;
+  const ended = status !== 'running' && status !== 'waiting';
   return {
     task_id, project, parent_task, status, version, base_version: version, goal, subtopic: stage(task.last_event), updated_at, url,
+    ended, follow_up_hint: ended && fromBinding ? followUp(task) : null,
     adopted: Array.from(groups, ([subtopic, events]) => ({ subtopic, events })),
     dropped,
     open_problems: open_problems.map(event => ({ ...entry(event, index), detail: event.detail })),
@@ -97,16 +110,26 @@ function line(item: ReturnType<typeof entry> & { detail?: string }) {
 }
 
 export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
-  const active = brief.status === 'running' || brief.status === 'waiting';
-  const lines = [
-    `# 交接简报 · ${brief.task_id} · ${brief.status}`,
+  const lines = [`# 交接简报 · ${brief.task_id} · ${brief.status}`];
+  if (brief.follow_up_hint) {
+    lines.push('', '> [!IMPORTANT]', '> **工作区绑定任务已结案。** 有新工作时，请在同一工作区和服务上续单。',
+      '> 替换占位符后执行。自定义服务请补上原来的 `--port` 和 `--data-dir`，必要时指定 `--workspace`。',
+      '>', '> ```sh', '> ' + brief.follow_up_hint.command, '> ```', '>',
+      '> 若本次工作不再需要持续追踪，请先运行 `sitrepd untrack`。', '');
+  } else if (!brief.ended) {
+    lines.push('', `> **跨 Agent 接力** · 在同一服务续报时指定 \`--task=${brief.task_id}\` 和自己的 \`--actor codex\` 或 \`--actor claude-code\`。`,
+      brief.status === 'waiting'
+        ? '> 等待原会话的真实答复，再用 `answer --ref` 记录后继续。'
+        : '> 阶段性提交用 `progress` 记录验证结果和下一步，保留任务供后续迭代。', '');
+  }
+  lines.push(
     ...(brief.project ? [`- 项目 · ${plain(brief.project)}`] : []),
     ...(brief.parent_task ? [`- 父任务 · ${plain(brief.parent_task)}`] : []),
-    `- version=${brief.version} · ${active ? '下一次提交使用' : '已结束，不再提交'} base_version=${brief.base_version}`,
+    `- version=${brief.version} · ${brief.ended ? '已结束，不再提交' : '下一次提交使用'} base_version=${brief.base_version}`,
     `- 目标 · ${plain(brief.goal)}`,
     `- 当前阶段 · ${plain(brief.subtopic)} · 最后汇报 ${brief.updated_at} · [执行画布](${brief.url})`,
     '', '## 阶段进展与已采纳结论（Adopted）',
-  ];
+  );
   for (const { subtopic, events } of brief.adopted) {
     lines.push(`### ${plain(subtopic)}`);
     for (const event of events) lines.push('- ' + line(event));
