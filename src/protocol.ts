@@ -34,6 +34,8 @@ const common = {
   subtopic: shortText(64).optional(),
   base_version: versionSchema,
   text: textSchema,
+  detail: shortText(4000).optional(),
+  files: z.array(shortText(256)).max(20).optional(),
 };
 // Preserve the original schema order for byte-identical legacy v1 retries.
 const followup = { ...common, parent_id: idSchema.optional(), subagent: shortText(64).optional() };

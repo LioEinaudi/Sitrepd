@@ -30,6 +30,8 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
     assert.partialDeepStrictEqual(schema.properties?.[field], { minLength: 1, maxLength: 64 });
   }
   assert.partialDeepStrictEqual(schema.properties?.outcome, { enum: ['adopted', 'dropped'] });
+  assert.partialDeepStrictEqual(schema.properties?.detail, { type: 'string', maxLength: 4000 });
+  assert.partialDeepStrictEqual(schema.properties?.files, { type: 'array', maxItems: 20, items: { maxLength: 256 } });
   const report = (event: Record<string, unknown>) => client.callTool({ name: 'report_event', arguments: event });
   async function deny(event: Record<string, unknown>, code: string) {
     const response = await report(event);
@@ -42,7 +44,10 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   await deny({ ...start, subagent: '翻译' }, 'INVALID_EVENT');
   await deny({ ...start, outcome: 'adopted' }, 'INVALID_EVENT');
   await deny({ ...start, session: 'invalid id' }, 'INVALID_EVENT');
-  assert.equal((await report({ ...start, session: 's1' })).isError, false);
+  await deny({ ...start, detail: ' ' }, 'INVALID_EVENT');
+  await deny({ ...start, files: ['x'.repeat(257)] }, 'INVALID_EVENT');
+  const metadata = { session: 's1', detail: '第一行\n第二行', files: ['docs/missing.md', '<em>text</em>'] };
+  assert.equal((await report({ ...start, ...metadata })).isError, false);
   assert.equal((await report({ ...start, task_id: 'other', event_id: 'remote' })).isError, false);
   const child = { ...start, type: 'progress', base_version: 1, event_id: 'child', session: 's2', parent_id: 'first' };
   await deny({ ...child, parent_id: 'remote' }, 'INVALID_PARENT_ID');
@@ -56,7 +61,7 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   await deny({ ...child, session: 's1' }, 'EVENT_ID_CONFLICT');
   const state = await readTask(client, start.task_id);
   assert.equal(state.version, 2);
-  assert.equal(state.events[0].session, 's1');
+  assert.partialDeepStrictEqual(state.events[0], metadata);
   assert.partialDeepStrictEqual(state.events[1], child);
 });
 

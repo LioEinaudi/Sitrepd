@@ -93,7 +93,10 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
       const { pathname, searchParams } = new URL(raw, 'http://127.0.0.1');
       if (req.method === 'POST' && raw === '/api/events') {
         const body = await eventBody(req);
-        if (body && typeof body === 'object' && Object.values(body).some(v => typeof v === 'string' && v.includes(token))) {
+        const containsToken = (v: unknown) => typeof v === 'string' && v.includes(token);
+        if (body && typeof body === 'object' && Object.values(body).some(
+          v => Array.isArray(v) ? v.some(containsToken) : containsToken(v),
+        )) {
           throw new AppError(400, 'INVALID_EVENT', '请勿在简报中包含写入凭据');
         }
         return json(res, 200, store.report(body));

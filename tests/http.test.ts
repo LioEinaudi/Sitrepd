@@ -71,9 +71,11 @@ async function serviceFor(t: TestContext) {
     const result = await json('/api/events', status, options);
     assert.equal(result.error.code, code);
   }
-  const rejectAccidentalSecret = () => denied(400, 'INVALID_EVENT', {
-    body: JSON.stringify({ ...first, text: '模拟误附服务凭据 ' + token }),
-  });
+  const rejectAccidentalSecret = async () => {
+    for (const fields of [{ text: '模拟误附服务凭据 ' + token }, { detail: token }, { files: ['src/a', 'x/' + token] }]) {
+      await denied(400, 'INVALID_EVENT', { body: JSON.stringify({ ...first, ...fields }) });
+    }
+  };
   return { port, send, json, denied, rejectAccidentalSecret };
 }
 

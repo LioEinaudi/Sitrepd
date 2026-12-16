@@ -36,6 +36,11 @@ const tools: Tool[] = [
         base_version: { ...sequence, description: '创建时为 0，后续使用上次已知版本' },
         type: { type: 'string', enum: ['start', 'progress', 'problem', 'resolve', 'decision', 'ask', 'answer', 'finish'] },
         text,
+        detail: { ...text, maxLength: 4000, pattern: '\\S', description: '补充技术说明、关键报错或指标，省略凭据和长日志' },
+        files: {
+          type: 'array', maxItems: 20, items: { ...text, maxLength: 256, pattern: '\\S' },
+          description: '相关文件的相对路径，按纯文本展示，不读取文件',
+        },
         next: { ...text, description: '除 finish 禁用外均必填' },
         ref: { ...id, description: '仅 resolve 和 answer 必填，分别指向本任务未解决的 problem 或当前 ask' },
         result: { type: 'string', enum: ['done', 'failed', 'cancelled'], description: '仅 finish 必填' },
