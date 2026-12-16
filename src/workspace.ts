@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { actorSchema, idSchema } from './protocol.js';
+import { actorSchema, idSchema, projectSchema } from './protocol.js';
 
 const pointerSchema = z.object({
   task_id: idSchema,
@@ -12,6 +12,7 @@ const pointerSchema = z.object({
     (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path))),
   actor: actorSchema,
   subtopic: actorSchema.optional(),
+  project: projectSchema.optional(),
 }).strict();
 export type Pointer = z.infer<typeof pointerSchema>;
 

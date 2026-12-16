@@ -1,6 +1,6 @@
 import type { StoredEvent, TaskState } from './protocol.js';
 
-const topic = (event: StoredEvent) => event.subtopic ?? event.session ?? '默认主题';
+const stage = (event: StoredEvent) => event.subtopic ?? event.session ?? '默认阶段';
 const summary = ({ event_id, type, text }: StoredEvent) => ({ event_id, type, text });
 
 // Keep the short report and proof. Long notes are useful for avoiding a failed
@@ -34,7 +34,7 @@ function deadEnd(event: StoredEvent, index: Map<string, StoredEvent>) {
   event.files?.forEach(file => files.add(file));
   const context = path.filter(step => step.event_id !== item.ref &&
     (step === path.at(-1) || step.type === 'decision' || step.type === 'problem')).map(summary);
-  return { ...item, subtopic: topic(event), context, detail: event.detail, files: [...files] };
+  return { ...item, subtopic: stage(event), context, detail: event.detail, files: [...files] };
 }
 
 export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: string) {
@@ -62,14 +62,14 @@ export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: str
     if (event.type === 'start' || event.type === 'problem' || event.type === 'ask') continue;
     if ((event.type === 'decision' || event.type === 'progress') && event.outcome !== 'adopted' &&
         (event.parent_id || event.subagent || (abandoned.has(event.event_id) && !continuing.has(event.event_id)))) continue;
-    const name = topic(event);
+    const name = stage(event);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name)!.push(entry(event, index));
   }
 
-  const { task_id, status, version, goal, updated_at, open_problems, pending_ask, next } = task;
+  const { task_id, project, parent_task, status, version, goal, updated_at, open_problems, pending_ask, next } = task;
   return {
-    task_id, status, version, base_version: version, goal, subtopic: topic(task.last_event), updated_at, url,
+    task_id, project, parent_task, status, version, base_version: version, goal, subtopic: stage(task.last_event), updated_at, url,
     adopted: Array.from(groups, ([subtopic, events]) => ({ subtopic, events })),
     dropped,
     open_problems: open_problems.map(event => ({ ...entry(event, index), detail: event.detail })),
@@ -100,9 +100,11 @@ export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
   const active = brief.status === 'running' || brief.status === 'waiting';
   const lines = [
     `# 交接简报 · ${brief.task_id} · ${brief.status}`,
+    ...(brief.project ? [`- 项目 · ${plain(brief.project)}`] : []),
+    ...(brief.parent_task ? [`- 父任务 · ${plain(brief.parent_task)}`] : []),
     `- version=${brief.version} · ${active ? '下一次提交使用' : '已结束，不再提交'} base_version=${brief.base_version}`,
     `- 目标 · ${plain(brief.goal)}`,
-    `- 当前主题 · ${plain(brief.subtopic)} · 最后汇报 ${brief.updated_at} · [画布](${brief.url})`,
+    `- 当前阶段 · ${plain(brief.subtopic)} · 最后汇报 ${brief.updated_at} · [执行画布](${brief.url})`,
     '', '## 阶段进展与已采纳结论（Adopted）',
   ];
   for (const { subtopic, events } of brief.adopted) {

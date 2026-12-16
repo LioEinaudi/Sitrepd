@@ -65,8 +65,8 @@ export function setupTopicRail() {
   }, true);
 
   return function refresh() {
-    prev.title = t('向左滚动子主题', 'Scroll topics left');
-    next.title = t('向右滚动子主题', 'Scroll topics right');
+    prev.title = t('向左滚动阶段', 'Scroll stages left');
+    next.title = t('向右滚动阶段', 'Scroll stages right');
     for (const b of [prev, next]) b.setAttribute('aria-label', b.title);
     update();
   };

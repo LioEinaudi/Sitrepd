@@ -1,12 +1,12 @@
 [English](../../README.md) | 简体中文
 
-# sitrepd · 任务画布
+# sitrepd · 项目任务树与执行画布
 
-用一张全屏画布追踪 Claude Code 和 Codex 的长任务。虚线框只按主干连续阶段划分，子节点跟随主干所属框并保留自身原始主题，非重叠分支复用横向泳道，框高按内容收紧。决策连到执行结果，舍弃的路径就此结束，采纳的路径汇入下一步。点击节点可查看总结、可选详细描述（`detail`）、自报 `files` 列表、分支耗时与验证依据。
+用三层视图追踪 Claude Code 和 Codex 的长任务：L1 **项目任务树**串联同项目的多个任务，L2 **任务执行画布**按**阶段**展开单个任务的执行过程，L3 **节点详情**展示完整上下文。阶段标题只显示名称和时间，SVG 虚线按节点紧致包边，只按主干连续阶段分组，子节点跟随所属主干阶段并保留自身原始 `subtopic`，非重叠分支复用横向泳道。决策连到执行结果，舍弃的路径就此结束，采纳的路径汇入下一步。点击节点可在节点详情中查看总结、可选详细描述（`detail`）、自报 `files` 列表、分支耗时与验证依据。
 
 所有内容均为 **Agent 自报**。服务只接收 CLI 或 MCP 主动提交的结构化事件，不读取会话、终端或工具日志，不扫描 Git 工作树或操作系统进程来推断进度（仅访问本地绑定 `.sitrepd/current.json`、本地 Git 排除元数据和托管守护进程自身 PID），不探测汇报中提到的磁盘路径，也不调用模型、安装 Hooks 或执行报告中的引用。
 
-[亮色画布](../dashboard.png) · [暗夜画布](../dashboard-dark.png) · [宿主配置与 Skill](./hosts.md) · [事件协议](./protocol.md) · [分批回放](./demo.md) · [验证记录](./verification.md)
+[项目任务树（亮色）](project-map.png) · [项目任务树（暗夜）](project-map-dark.png) · [执行画布（亮色）](dashboard.png) · [执行画布（暗夜）](dashboard-dark.png) · [宿主配置与 Skill](./hosts.md) · [事件协议](./protocol.md) · [分批回放](./demo.md) · [验证记录](./verification.md)
 
 ## 先看演示
 
@@ -17,21 +17,33 @@ npm ci
 npm run demo
 ```
 
-等终端显示“已回放全部 15 条模拟简报”，打开[本机画布](http://127.0.0.1:4317/)，或通过深链接直接进入 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move)。**默认演示直接展示 `docs-move` 的 15 个自报节点与 3 个子主题框，每个节点都包含简短总结（`text`）和 2–3 句详细描述（`detail`），无需额外操作。** 每次启动都会编译项目，创建独立临时目录，通过 MCP 回放[帮助中心迁移样例](../../demo/fusion.ndjson)，首次打开的未读数为 15。
+等终端显示 `已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。`，打开[本机项目树](http://127.0.0.1:4317/)。**打开根地址默认进入「帮助中心迁移」L1 项目任务树**，也可以通过 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move) 直达 `docs-move` 的 L2 任务执行画布。
+
+默认演示每次都会编译项目，创建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条共 24 条简报，包含 4 个任务：`docs-move`（3 个阶段、15 个节点，首次打开未读数为 15）→ `docs-index` → `docs-localize`，以及由 `docs-move` 分出的取消实验 `docs-suggest`。如需体验独立英文样例 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `npm run demo:en`（等价 `serve --temp --demo --seed --lang en`）。两套演示分别使用新的临时库，避免混合。样例语言与界面语言分开，界面默认跟随浏览器语言或已保存设置（`sitrepd:lang`），可通过右上角 `EN / 中` 切换。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../dashboard-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="../dashboard.png">
-  <img alt="中文界面下的 15 节点帮助中心迁移全图，包含 3 个子主题框、两个修复方案中采纳一个、三项并行验收中采纳两项" src="../dashboard.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="project-map-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="project-map.png">
+  <img alt="中文界面下的帮助中心迁移 L1 项目任务树，包含 docs-move、docs-index、docs-localize 与取消实验 docs-suggest" src="project-map.png" width="100%">
 </picture>
 
 <p align="center">
-  <em><code>docs-move</code> 演示的亮色与暗夜画布截图（中文界面）。点击 <code>#3</code>、<code>#8</code> 可查看排查与并行分支，右上角 <code>EN / 中</code> 可切换中英文界面，示例正文保持中文。</em>
+  <em><strong>L1 · 项目任务树</strong> —「帮助中心迁移」演示的亮色与暗夜截图。点击任务卡片进入执行画布，点击眼睛按钮或右键可预览任务摘要。</em>
 </p>
 
-1. 点 `#3` 查看“排障方案对比”。按标题匹配时，6 条同名链接跳错页面，路径止于 `#5`。改按文章编号跳转后，`#7` 修复了 36 条失效链接并连到 `#8`。
-2. 点 `#8` 查看“并行路径对比”。链接检查 `#10` 和图片核验 `#12` 共同汇入发布节点 `#15`。模糊搜索扩展词引入误匹配，路径止于 `#14`。
-3. 点 `#3` 的“2 个方案”或 `#8` 的“3 条路径”收起对应分支，主干恢复直连。再次展开，查看每条方案的去向。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="dashboard-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="dashboard.png">
+  <img alt="中文界面下的 docs-move L2 任务执行画布，包含 3 个阶段与 15 个节点、两个修复方案中采纳一个、三项并行验收中采纳两项" src="dashboard.png" width="100%">
+</picture>
+
+<p align="center">
+  <em><strong>L2 · 任务执行画布</strong> — <code>docs-move</code> 演示的亮色与暗夜截图。点击 <code>#3</code>、<code>#8</code> 打开 L3 节点详情，点左上角项目面包屑返回项目任务树，右上角 <code>EN / 中</code> 切换界面语言。</em>
+</p>
+
+1. **浏览项目任务树（L1）** — 查看 `docs-move` → `docs-index` → `docs-localize` 主线和取消实验 `docs-suggest`。点卡片上的眼睛按钮或右键预览任务摘要，再点 `docs-move` 卡片进入 L2 任务执行画布。
+2. **查看排障方案（`#3`）** — 点 `#3`（`36 条旧链接失效`）在 L3 **节点详情**查看“排障方案对比”。按标题匹配时 6 条同名链接跳错页面，路径止于 `#5`（`dropped`）。改按文章编号重建跳转表后，`#7` 修复全部 36 条失效链接并汇入 `#8`。
+3. **查看并行合流（`#8`）并返回项目树** — 点 `#8` 查看“并行路径对比”。`链接检查` `#10`（862 处站内引用可达）和 `图片核验` `#12`（518 张图片校验一致）共同汇入发布节点 `#15`，`搜索测试` `#14`（8 个关键词误匹配）止于 `dropped`。点 `#3` 的“2 个方案”或 `#8` 的“3 条路径”可收起或展开分支，点左上角“帮助中心迁移”面包屑或连续按 `Esc` 返回项目任务树。
 
 端口占用时可用 `npm run demo -- --port 4318`。旧标签页会继续轮询数据，请用 Ctrl+F5 刷新并核对启动地址。按 Ctrl+C 停服，临时目录会保留。若要观察逐批更新、静默和重连，参见[分批演练](./demo.md)。
 
@@ -51,7 +63,7 @@ node dist/src/cli.js down
 - **`sitrepd restart [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 离线时直接启动托管服务。在线时先核验身份，只重启对应的托管服务，不停止前台 `serve` 进程。
 - **`sitrepd status`** — 显示在线服务信息、当前工作区绑定任务以及近期任务。发现 `/api/health` 版本不同或缺失时提示执行 `sitrepd restart`。
 - **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 `sitrepd` 实例。
-- **前台运行** — 原有的 `npm run dev`、`npm start`、`npm run demo`、`sitrepd serve`（加 `--temp --demo --seed` 启动 15 节点演示）和 `sitrepd replay` 均继续保留。
+- **前台运行** — 原有的 `npm run dev`、`npm start`、`npm run demo`、`npm run demo:en`、`sitrepd serve`（加 `--temp --demo --seed` 及可选 `--lang en` 启动 24 条演示）和 `sitrepd replay` 均继续保留。
 
 服务固定监听 `127.0.0.1`。`up`、`restart` 与 `start` 默认不弹窗，显式加 `--open` 才尝试在桌面环境打开画布。在 SSH 或无桌面环境中始终不弹窗，并始终打印下面的端口转发命令。
 
@@ -69,7 +81,8 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 | `--stale-seconds` | — | 1800，正整数，只影响静默提示 |
 | `--open` / `--no-open` | — | 默认关闭（`up`、`restart` 与 `start` 默认不弹窗）。加 `--open` 才尝试在桌面环境打开画布（`--no-open` 强制关闭）。SSH 或无桌面环境始终打印端口转发提示且不弹窗 |
 | `--demo` | — | 给本次画布加“模拟数据”标记，手动回放时使用单独的演示目录 |
-| `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 15 条 |
+| `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报 |
+| `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关 |
 | `--auto-start`（`dist/src/cli.js mcp`） | `SITREPD_AUTO_START` | 默认关闭。使用 `sitrepd mcp` / `node dist/src/cli.js mcp` 时传 `--auto-start`，直接启动 `dist/src/mcp.js` 入口时设 `SITREPD_AUTO_START=1`，仅在 `report_event` 遇到连接拒绝时自举本地服务 |
 
 ### 统一 CLI
@@ -79,24 +92,25 @@ CLI 汇报命令和 MCP 适配器统一经由本机 HTTP 接口和 `write.token`
 | 命令 | 用途 |
 |---|---|
 | `sitrepd up` / `restart` / `down` / `status` | 按需启动或复用托管服务、离线直接启动或在线重启核验后的托管实例、查看状态与版本提示、核对身份后停止托管实例 |
-| `sitrepd install-skill [--all\|--claude\|--codex] [--project <目录>]` | 同步 `agent-report` `SKILL.md` 到 Claude Code 和 Codex 全局目录（默认 `--all`）或指定项目目录，不改动其他 Skill 和宿主配置 |
-| `sitrepd start <文本> --next <步骤> [--task <id>] [--actor <名>] [--subtopic <名>] [--open]` | 按需拉起服务，无 `--task` 默认新建任务并写入 `.sitrepd/current.json`，在 Git 仓库内自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`（需 `git` 可用验证已忽略） |
-| `sitrepd use <task_id>` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务 |
-| `sitrepd resume [task_id] [--json]`（别名 `brief`） | 输出结构化交接简报（含 `base_version`、按阶段分组的采纳成果、已证伪路径、未解问题、待回答与下一步，会省略未定分支）。按显式 ID、匹配服务的指针、唯一 `running`/`waiting` 任务的顺序定位，否则列出候选 |
+| `sitrepd install-skill [--all\|--claude\|--codex] [--project <目录>]` | 同步 `agent-report` `SKILL.md` 到 Claude Code 和 Codex 全局目录（默认 `--all`）或指定项目目录路径（注意区分 `start --project <项目名>`），不改动其他 Skill 和宿主配置 |
+| `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--open]` | 按需拉起服务，无 `--task` 默认新建任务，可选归入项目并关联已存在前置任务，写入 `.sitrepd/current.json`，在 Git 仓库内自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`（需 `git` 可用验证已忽略） |
+| `sitrepd use <task_id>` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
+| `sitrepd resume [task_id] [--json]`（别名 `brief`） | 输出结构化交接简报（含 `project`、`parent_task`、`base_version`、按阶段分组的采纳成果、已证伪路径、未解问题、待回答与下一步，会省略未定分支）。按显式 ID、匹配服务的指针、唯一 `running`/`waiting` 任务的顺序定位，否则列出候选 |
 | `sitrepd progress\|problem\|decision\|ask <文本> --next <步骤>` | 提交阶段成果、关键问题、关键决策或人工提问 |
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
 | `sitrepd finish <文本> [--result done\|failed\|cancelled]` | 结束任务（省略 `--next`，成功时必须提供 `--evidence`） |
-| `sitrepd serve` / `replay` / `mcp` | 前台启动服务（加 `--temp --demo --seed` 运行 15 节点演示，或直接执行 `npm run demo`）、通过 MCP stdio 逐行回放 NDJSON，或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
+| `sitrepd serve` / `replay` / `mcp` | 前台启动服务（加 `--temp --demo --seed [--lang zh\|en]`，或直接执行 `npm run demo` / `npm run demo:en`）、通过 MCP stdio 逐行回放 NDJSON，或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
 
-**工作区指针与自动版本管理**
+**工作区指针、项目建树与自动版本管理**
 
-- **工作区绑定** — `start` 省略 `--task` 时默认新建任务。`start` 与 `use` 在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（含 `task_id`、`port`、`data_dir`、`actor`、`subtopic`），在 Git 仓库中向本地 `.git/info/exclude` 追加 `/.sitrepd/` 而不改动 `.gitignore`，并要求 `git` 可用以验证已忽略。
-- **服务与任务解析** — `up`、`restart`、`down`、`start`、`mcp` 和 `replay` 不从指针选择端口或数据目录。后续上报命令支持 `--workspace`、`--data-dir` 与 `--port`，仅在省略 `--task` 且指针匹配目标服务时读取任务。`resume` 依次检查显式 `task_id`、匹配服务的指针、唯一 `running`/`waiting` 任务，否则列出候选。
+- **项目与前置任务** — `start` 可选传入 `--project <项目名>` 和 `--parent-task <任务ID>`（注意区分 `install-skill --project <目录>` 的目录参数）。`--parent-task` 必须指向已存在的前置任务，双方都指定项目时须属于同一项目，否则返回 `409 INVALID_PARENT_TASK`。未指定项目的任务归入**独立任务**。任务内事件分叉使用后续命令的 `--parent`（对应协议 `parent_id`），与任务级 `--parent-task` 区分。
+- **工作区绑定** — `start` 省略 `--task` 时默认新建任务。`start` 与 `use` 在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（含 `task_id`、`port`、`data_dir`、`actor`、`subtopic`、`project`），在 Git 仓库中向本地 `.git/info/exclude` 追加 `/.sitrepd/` 而不改动 `.gitignore`，并要求 `git` 可用以验证已忽略。
+- **服务与任务解析** — `up`、`restart`、`down`、`start`、`mcp` 和 `replay` 不从指针选择端口或数据目录。`start` 确定目标服务后，若指针同端口且同数据目录，可沿用其中的 `project`（显式 `--project` 优先），但父任务从不沿用。后续上报命令支持 `--workspace`、`--data-dir` 与 `--port`，仅在省略 `--task` 且指针匹配目标服务时读取任务。`resume` / `brief` 会展示项目和父任务，并依次检查显式 `task_id`、匹配服务的指针、唯一 `running`/`waiting` 任务，否则列出候选。
 - **事件参数** — 上报命令按 v1 类型规则支持 `--parent`、`--subagent`、`--outcome adopted|dropped`、`--detail`、`--files a,b`、`--event-id`、`--base-version`、`--task`、`--actor` 与 `--subtopic`。
 - **自动版本管理** — CLI 默认生成唯一事件 ID、跟踪当前版本并在 `VERSION_CONFLICT` 时有界重试，显式传入 `--base-version` 则固定版本且不自动换版本。
 
-**典型 CLI 命令链（隔离目录）**　在新建的唯一临时目录中运行这段 POSIX `sh` 示例，体验语义上报与 `resume` 交接，不改动原工作区与正式数据目录。最后一行会打印该临时目录路径，方便按需查看或自行处理。
+**CLI 项目建树简例（隔离目录）**　在新建的唯一临时目录中运行这段 POSIX `sh` 示例，体验语义上报、`resume` 交接与两任务项目树构建，不改动原工作区与正式数据目录。第二次 `start` 通过 `--parent-task` 衔接前置任务 `csv-fix`，并沿用同服务指针里的项目名。
 
 ```sh
 tmp=$(mktemp -d) || exit 1
@@ -104,12 +118,14 @@ mkdir "$tmp/ws" || exit 1
 run_cli() {
   node dist/src/cli.js "$@" --workspace "$tmp/ws" --data-dir "$tmp/data" --port 4318
 }
-run_cli start "修复 CSV 引号解析" --next "运行解析测试" --subtopic "排查"
+run_cli start "修复 CSV 引号解析" --task csv-fix --project "CSV 导入" --next "运行解析测试" --subtopic "排查"
 run_cli problem "引号内逗号被错误拆列" --next "改用 RFC 4180 解析" --event-id p1
 run_cli resolve "已切换 RFC 4180 解析" --ref p1 --evidence "12/12 项解析测试通过" \
   --next "复核边界用例" --detail "兼容双引号转义" --files src/csv.ts,test/csv.test.ts
 run_cli resume
 run_cli finish "CSV 引号解析已修复并验收" --result done --evidence "12/12 项解析测试通过"
+run_cli start "核验 CSV 导出回环" --task csv-verify --parent-task csv-fix --next "运行往返导出测试" --subtopic "验收"
+run_cli finish "CSV 导出往返校验通过" --result done --evidence "20/20 项导出测试通过"
 node dist/src/cli.js down --data-dir "$tmp/data" --port 4318
 printf '%s\n' "$tmp"
 ```
@@ -128,7 +144,7 @@ sitrepd install-skill
 重启完成后刷新浏览器页面，加载最新的画布资源。在源码目录操作且未将 `sitrepd` 加入 `PATH` 时，用 `node dist/src/cli.js` 替代 `sitrepd`，依次执行 `node dist/src/cli.js restart` 和 `node dist/src/cli.js install-skill`。
 
 - **`sitrepd restart`** — 离线时直接启动托管服务。在线时先核验托管实例身份，只重启对应的托管服务，不停止前台 `serve` 进程。支持 `--port`、`--data-dir`、`--stale-seconds` 以及 `--open` 或 `--no-open`。
-- **健康检查版本校验** — `GET /api/health` 新增 `version` 字段，兼容省略 `version` 的旧响应。`sitrepd up` 和 `sitrepd status` 发现版本不同或缺失时，会提示执行 `sitrepd restart`。
+- **健康检查版本校验** — `GET /api/health` 包含 `version` 字段，兼容省略 `version` 的旧响应。`sitrepd up` 和 `sitrepd status` 发现版本不同或缺失时，会提示执行 `sitrepd restart`。
 
 ## 接入主 Agent 与子 Agent
 
@@ -136,11 +152,11 @@ sitrepd install-skill
 
 **启用条件**　仅在用户明确要求使用 `sitrepd` 记录长任务，或工作区已存在活跃指针 `.sitrepd/current.json` 时启用，不对普通短任务擅自开启。
 
-**双通道与接力**　主 Agent 和子 Agent 既可用 CLI，也可用 MCP（`report_event` 与 `get_task`）。开工优先执行 `sitrepd start <目标> --next <第一步> --open`，跨会话或子代理接力前先运行 `sitrepd resume`（返回 `base_version` 与分组简报）或 MCP `get_task`（返回原始 `version` 与 `events`）。
+**双通道与接力**　主 Agent 和子 Agent 既可用 CLI，也可用 MCP（`report_event` 与 `get_task`）。开工优先执行 `sitrepd start <目标> --next <第一步> --open`，跨会话或子代理接力前先运行 `sitrepd resume`（返回项目、父任务、`base_version` 与分组简报）或 MCP `get_task`（返回原始 `version` 与 `events`）。
 
 **五个刚性汇报节点**　跳过逐文件、逐工具刷屏，稳定覆盖以下五个关键节点。
 
-1. **开工** — 提交 `start`，写清目标、验收条件与第一步。
+1. **开工** — 提交 `start`，写清目标、验收条件与第一步（需要建树时附 `--project` 与 `--parent-task`）。
 2. **测试或基准后** — 汇报实测增量与验证结论，未验证不得宣称通过。
 3. **遇坑或推翻方案** — 报告 `problem`，按 `parent_id` 分叉排查，被证伪的路径标 `outcome="dropped"`，修复后用 `resolve`、`ref` 和复测 `evidence` 关闭原问题。
 4. **派发或回收子代理** — 并行分支的起点和结果填写统一的 `subagent`，回收时标 `adopted` 或 `dropped`，主干汇总省略 `parent_id`。
@@ -152,27 +168,28 @@ sitrepd install-skill
 
 | 位置 | 操作 |
 |---|---|
-| 画布 | 拖动平移，滚轮围绕光标缩放，触屏支持双指缩放，范围为 22% 至 220%。双击空白回到全图 |
-| 节点与详情卡 | 点击查看总结（Summary）、可选详细描述（Description）、自报 `files`（纯文本展示）、耗时和下一步，可复制验证依据。主节点的对比清单中，点方案或子任务名称跳到起点，点结果跳到终点 |
-| 深链接与独立窗口 | 访问 `/?task=<id>` 可直接定位对应任务。页面提供本地 manifest，支持在 Chrome 或 Edge 中安装为独立窗口，不承诺离线缓存 |
-| 方向键 | 详情打开时按 ← / → 沿简报序号逐条查看，↑ / ↓ 切换相邻并行路径。按 Esc 关闭浮窗，再按一次回到全图 |
-| 左上角 | 点击菜单或按 Ctrl+B / ⌘B 打开任务抽屉。点任务名看完整目标和最后汇报时间，点“+N 新节点 ✓”标为已读 |
-| 右上角 | 点 `EN / 中` 切换界面语言，首次打开按浏览器语言自动选择，偏好保存在 `sitrepd:lang`，Agent 汇报正文不翻译。点“问题”或“决策记录”，再点记录定位节点。齿轮可调整模块顺序、显隐或启用“问答”。亮暗模式默认跟随系统，浏览器记住手动选择 |
+| 项目任务树（L1） | 点击任务卡片进入 L2 **任务执行画布**。点击卡片上的眼睛按钮或右键可预览任务摘要（目标、父任务、阶段与节点数、问题统计、下一步或验证依据） |
+| 任务执行画布（L2） | 拖动平移，滚轮围绕光标缩放，触屏支持双指缩放，范围为 22% 至 220%。双击空白回到全图 |
+| 节点与节点详情（L3） | 点击节点查看总结（Summary）、可选详细描述（Description）、自报 `files`（纯文本展示）、耗时和下一步，可复制验证依据。主节点的对比清单中，点方案或子任务名称跳到起点，点结果跳到终点 |
+| 深链接与独立窗口 | 支持 `/?project=<名称>` 打开项目任务树、`/?project=<名称>&task=<id>` 直达任务画布，旧版 `/?task=<id>` 依然有效，同时传入时任务优先。未指定项目的任务归入**独立任务**。页面提供本地 manifest，支持在 Chrome 或 Edge 中安装为独立窗口，不承诺离线缓存 |
+| 键盘与方向键 | 节点详情打开时按 ← / → 沿简报序号逐条查看，↑ / ↓ 切换相邻并行路径。按 Esc 优先关闭浮窗、抽屉或节点详情，再按一次适配全图，再按一次返回项目任务树 |
+| 左上角 | 点击菜单或按 Ctrl+B / ⌘B 打开**项目与任务**抽屉（按项目展开与折叠，点项目标题进入项目任务树，点任务行直接进入执行画布，旧任务与未分组任务归入**独立任务**）。在 L2 点击左上角项目面包屑返回项目任务树。点标题看总览，点“+N 新节点 ✓”标为已读 |
+| 右上角 | 点 `EN / 中` 切换界面语言，首次打开按浏览器语言自动选择，偏好保存在 `sitrepd:lang`，Agent 汇报正文不翻译。在 L2 点“问题”或“决策记录”，再点记录定位节点。齿轮可调整模块顺序、显隐或启用“问答”。亮暗模式默认跟随系统，浏览器记住手动选择 |
 | 左下角 | 点击 sitrepd 查看操作指南 |
-| 右下角 | 子主题导航条溢出时支持滚轮、水平拖动与两端箭头，点击名称定位虚线框。用“排障与决策”突出重点。点百分比恢复 100%，点“全图”返回总览，点最右侧箭头收起镜头控件 |
+| 右下角 | 阶段导航条溢出时支持滚轮、水平拖动与两端箭头，点击阶段名称定位虚线框。用“排障与决策”突出重点。点百分比恢复 100%，点“全图”返回总览，点最右侧箭头收起镜头控件 |
 | 小地图 | 点击定位或拖动取景框平移。用地图按钮切换显隐，视口宽度小于 640 px 时默认收起 |
 
-**子主题与耗时**　子主题框只按主干连续阶段分组，缺省时回退旧版 `session` 或默认主题。子节点跟随所属主干框，同时保留自身原始主题。并行分支复用横向泳道，框高按内容收紧。节点与框按浏览器时区显示服务端接收时间，跨年补年份，详情精确到秒。⏱ 从问题或派发节点计至修复或分支内最新简报，快速回放可能不足一秒。
+**阶段与耗时**　阶段框只按主干连续 `subtopic` 分组，缺省时回退旧版 `session` 或默认阶段。阶段标题只显示名称和时间，SVG 虚线按节点紧致包边。子节点跟随所属主干阶段，同时保留自身原始 `subtopic`，非重叠并行分支复用横向泳道。节点与阶段按浏览器时区显示服务端接收时间，跨年补年份，节点详情精确到秒。⏱ 从问题或派发节点计至修复或分支内最新简报，快速回放可能不足一秒。
 
 **已读与更新**　点击未读数只标记当前画布已呈现的版本，传输中的新简报到达后仍为未读。浏览器按来源、任务 ID 和首报时间保存游标，恢复旧备份后会重新核对。查看详情、切换任务和刷新不会改变游标。
 
-画布约每 2 秒轮询列表，按 `after_seq` 补齐当前任务。断线保留最后画面并尝试重连。进行中或待答任务超过静默阈值时提示“状态未知”，保留最后自报状态。
+页面约每 2 秒轮询列表，按 `after_seq` 补齐当前任务。断线保留最后画面并尝试重连。进行中或待答任务超过静默阈值时提示“状态未知”，保留最后自报状态。
 
 **新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，用 `defineModule` 声明 `id`、`title`、`icon`、`select` 和 `render`，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性 `visible`。使用文本节点渲染简报，执行 `npm run build` 并刷新。隐藏模块不删除历史。
 
 ## 接口与故障处理
 
-[协议 v1](./protocol.md) 列出字段、严格白名单（含可选 `detail`、`files` 与 16 KiB 上限）、错误码、重试和 HTTP 对应关系（含 `GET /api/health` 与仅适用于托管进程的 `POST /api/shutdown`）。两个 MCP 工具均返回文本 JSON 和 `structuredContent`，stdio 的 stdout 只传协议。
+[协议 v1](./protocol.md) 列出字段、严格白名单（含可选 `project`、`parent_task`、`detail`、`files` 与 16 KiB 上限）、错误码（含 `409 INVALID_PARENT_TASK`）、重试和 HTTP 对应关系（含 `GET /api/health` 与仅适用于托管进程的 `POST /api/shutdown`）。两个 MCP 工具均返回文本 JSON 和 `structuredContent`，stdio 的 stdout 只传协议。
 
 - `report_event` 只追加。ID 由调用方生成，`actor` 和 `subagent` 仅用于展示。服务先检查同一任务内的事件 ID，再检查版本和状态，相同内容可安全重试。
 - `get_task` 按 `task_id` 返回当前状态、原始 `version` 及原始 `events`，可传 `after_seq` 仅请求后续事件（核查 `INVALID_PARENT_ID` 时应使用 `get_task`，因 `sitrepd resume` 会省略未定分支）。版本冲突时先读后写，禁止直接覆盖。

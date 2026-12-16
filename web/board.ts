@@ -1,7 +1,7 @@
 import { TreeCanvas } from './canvas.js';
 import { t } from './i18n.js';
 import { markRead, modules, seen, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
-import { el, icon, button, statuses, time, type Detail } from './ui.js';
+import { el, icon, button, statuses, time, type Detail, type Summary } from './ui.js';
 
 const byId = (id: string) => document.getElementById(id)!;
 const drawer = byId('sidebar');
@@ -10,6 +10,7 @@ const taskInfo = byId('task-popover');
 const guide = byId('guide');
 const empty = byId('empty');
 const unread = byId('unread');
+const back = byId('project-back');
 const canvas = new TreeCanvas(dismiss);
 let loading = true;
 
@@ -19,6 +20,7 @@ function closePopups() {
     document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(b => b.setAttribute('aria-expanded', 'false'));
   }
   delete modulePanel.dataset.active;
+  delete modulePanel.dataset.preview;
   modulePanel.replaceChildren();
 }
 
@@ -78,6 +80,7 @@ export function showEmpty(isLoading: boolean) {
   closePopups();
   canvas.show(undefined, 0, true);
   loading = isLoading;
+  back.hidden = true;
   emptyLabels();
   unread.hidden = true;
   unread.onclick = null;
@@ -87,7 +90,53 @@ export function showEmpty(isLoading: boolean) {
   empty.hidden = false;
 }
 
+export function renderProject(tasks: Summary[], open: (id: string) => void) {
+  const name = tasks[0].project!;
+  const stage = byId('canvas-stage');
+  if (stage.dataset.level !== 'project') closePopups();
+  stage.setAttribute('aria-label', t('项目任务树', 'Project Task Map'));
+  byId('modules').replaceChildren();
+  byId('silent').hidden = back.hidden = empty.hidden = unread.hidden = true;
+  unread.onclick = null;
+  const title = t('任务树', 'Task Map');
+  byId('task-summary').title = t('项目总览', 'Project overview');
+  byId('task-name').replaceChildren(icon('branch'), el('b', '', name), el('span', 'map-label', title + ' · ' + tasks.length));
+  const done = tasks.filter(task => task.status === 'done').length;
+  taskInfo.replaceChildren(el('b', '', name), el('p', '', t('已完成 ', 'Completed ') + done + ' / ' + tasks.length),
+    el('p', 'muted', t('点击任务进入执行画布，右键或点预览查看摘要。', 'Click a task to open its execution canvas. Right-click or use the eye to preview it.')));
+
+  function preview(id: string) {
+    const task = tasks.find(row => row.task_id === id);
+    if (!task) return closePopups();
+    modulePanel.dataset.preview = id;
+    modulePanel.hidden = false;
+    modulePanel.replaceChildren(
+      el('div', 'panel-title line', el('h2', 'mono', id), el('span', task.status, statuses[task.status]),
+        button('dismiss', t('关闭预览', 'Close preview'), closePopups, icon('close'))),
+      el('p', 'original', task.goal),
+      task.parent_task ? el('p', 'muted', t('父任务 · ', 'Parent task · ') + task.parent_task) : '',
+      el('p', 'muted', t('阶段 ', 'Stages ') + task.stage_count + t(' · 节点 ', ' · Nodes ') + task.version),
+      el('p', 'muted', t('未解决 ', 'Open issues ') + task.open_problems + t(' · 已解决 ', ' · Resolved ') + task.closed_problems),
+      task.next ? el('p', 'next-step', el('b', '', t('下一步', 'Next')), task.next) : '',
+      task.evidence ? el('p', 'evidence', task.evidence) : '',
+      button('primary', t('进入画布', 'Open canvas'), () => open(id), t('进入画布', 'Open canvas'), icon('next')));
+  }
+  canvas.showProject(tasks, open, id => {
+    dismiss();
+    preview(id);
+  });
+  if (modulePanel.dataset.preview) preview(modulePanel.dataset.preview);
+}
+
 function taskLabels(task: Detail, read: number) {
+  byId('task-summary').title = t('任务详情', 'Task details');
+  byId('canvas-stage').setAttribute('aria-label', t('任务执行画布', 'Execution Canvas'));
+  back.hidden = !task.project;
+  if (task.project) {
+    back.title = t('返回项目任务树 · ', 'Back to task map · ') + task.project;
+    back.setAttribute('aria-label', back.title);
+    back.replaceChildren(icon('back'), el('span', '', task.project));
+  }
   const count = task.version - read;
   unread.textContent = `+${count} ${t('新节点', 'new')} ✓`;
   unread.setAttribute('aria-label', t(`标为已读，${count} 个新节点`, `Mark as read, ${count} new`));
@@ -115,7 +164,8 @@ export function renderBoard(task: Detail, update: () => void, reset = false) {
   taskLabels(task, read);
 }
 
-export function setupBoard(update: () => void) {
+export function setupBoard(update: () => void, toProject: () => void) {
+  back.onclick = toProject;
   for (const [toggle, panel] of [[byId('help'), guide], [byId('task-summary'), taskInfo]]) {
     toggle.onclick = () => {
       if (!panel.hidden) closePopups();
@@ -160,14 +210,15 @@ export function setupBoard(update: () => void) {
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.isComposing || e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
     if (!modulePanel.hidden || !taskInfo.hidden || !guide.hidden || !drawer.inert) dismiss();
-    else if (!canvas.closeInspector()) canvas.fitTree();
+    else canvas.escape(toProject);
   });
-  return (task?: Detail) => {
+  return (task?: Detail, map = false) => {
     theme();
     sidebar();
     preferences();
     cameraLabels();
     focusLabels();
+    if (map) return; // The project map is rendered from the list without fetching details.
     if (task) taskLabels(task, seen(task));
     else emptyLabels();
     canvas.relocalize();

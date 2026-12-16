@@ -1,10 +1,33 @@
 import { DatabaseSync } from 'node:sqlite';
-import { advance, AppError, parseEvent, type Receipt, type StoredEvent, type TaskState } from './protocol.js';
+import { advance, AppError, parseEvent, type Receipt, type ReportEvent, type StoredEvent, type TaskState } from './protocol.js';
+
+// last_stage is a private cursor. Branch events may report different stages
+// and should never split a run of equal stages on the execution canvas.
+type Counts = { last_stage: string | null; stage_count: number; problem_counts: { open: number; closed: number } };
+type Snapshot = TaskState & Counts;
+
+function tally(previous: Counts | undefined, event: ReportEvent): Counts {
+  const branch = ('parent_id' in event && event.parent_id) || 'ref' in event;
+  const stage = branch ? previous?.last_stage ?? null : event.subtopic ?? event.session ?? null;
+  const { open, closed } = previous?.problem_counts ?? { open: 0, closed: 0 };
+  const resolved = Number(event.type === 'resolve');
+  return {
+    last_stage: stage,
+    stage_count: (previous?.stage_count ?? 0) + Number(stage !== previous?.last_stage),
+    problem_counts: { open: open + Number(event.type === 'problem') - resolved, closed: closed + resolved },
+  };
+}
+
+function publicState({ last_stage, problem_counts, ...state }: Snapshot) {
+  // Never expose a mutable reference to the legacy counter cache.
+  return { ...state, problem_counts: { ...problem_counts } };
+}
 
 // Only the HTTP service opens this database. Events and the current snapshot
 // share a transaction, so reads don't need to replay older events.
 export class Store {
   private readonly db: DatabaseSync;
+  private readonly legacyCounts = new Map<string, { version: number; counts: Counts }>();
 
   constructor(dbPath: string, { exclusive = false } = {}) {
     this.db = new DatabaseSync(dbPath);
@@ -58,9 +81,30 @@ export class Store {
     }
   }
 
-  private snapshot(taskId: string): TaskState | undefined {
+  private decode(value: string): Snapshot {
+    const state = JSON.parse(value) as Snapshot;
+    if (state.stage_count !== undefined && state.problem_counts && state.last_stage !== undefined) return state;
+
+    // Version 1 snapshots written before project maps have no counters.
+    // Recover once per version without rewriting any historical data on read.
+    const cached = this.legacyCounts.get(state.task_id);
+    if (cached?.version === state.version) return { ...state, ...cached.counts };
+    let counts: Counts | undefined;
+    const history = this.db.prepare('SELECT payload FROM events WHERE task_id = ? AND seq <= ? ORDER BY seq');
+    for (const row of history.iterate(state.task_id, state.version)) {
+      counts = tally(counts, JSON.parse(String(row.payload)));
+    }
+    // A surviving snapshot still has a last event and its full list of
+    // open problems even if an old export did not include every payload.
+    counts ??= tally(undefined, state.last_event);
+    counts.problem_counts.open = state.open_problems.length;
+    this.legacyCounts.set(state.task_id, { version: state.version, counts });
+    return { ...state, ...counts };
+  }
+
+  private snapshot(taskId: string): Snapshot | undefined {
     const row = this.db.prepare('SELECT snapshot FROM tasks WHERE task_id = ?').get(taskId);
-    return row ? JSON.parse(String(row.snapshot)) : undefined;
+    return row ? this.decode(String(row.snapshot)) : undefined;
   }
 
   report(input: unknown): Receipt {
@@ -83,6 +127,14 @@ export class Store {
       if (event.base_version !== version) {
         throw new AppError(409, 'VERSION_CONFLICT', '请用 get_task 同步版本后再提交', version);
       }
+      if (event.type === 'start' && event.parent_task !== undefined) {
+        const parent = this.db.prepare(
+          "SELECT json_extract(snapshot, '$.project') AS project FROM tasks WHERE task_id = ?",
+        ).get(event.parent_task);
+        if (!parent || (event.project && parent.project && event.project !== parent.project)) {
+          throw new AppError(409, 'INVALID_PARENT_TASK', 'parent_task 必须指向已有任务，双方指定项目时须属于同一项目');
+        }
+      }
       if (event.type !== 'start' && event.parent_id !== undefined) {
         const parent = this.db.prepare(
           'SELECT 1 FROM events WHERE task_id = ? AND event_id = ?',
@@ -92,7 +144,7 @@ export class Store {
 
       const seq = version + 1;
       const received_at = new Date().toISOString();
-      const state = advance(previous, { ...event, seq, received_at });
+      const state = { ...advance(previous, { ...event, seq, received_at }), ...tally(previous, event) };
       this.db.prepare(`
         INSERT INTO events(task_id, seq, event_id, received_at, payload) VALUES(?, ?, ?, ?, ?)
       `).run(task_id, seq, event_id, received_at, payload);
@@ -115,13 +167,13 @@ export class Store {
       const events = rows.map((row) => ({
         ...JSON.parse(String(row.payload)), seq: row.seq, received_at: row.received_at,
       }));
-      return { ...state, events };
+      return { ...publicState(state), events };
     });
   }
 
-  list(): TaskState[] {
+  list() {
     return this.db.prepare('SELECT snapshot FROM tasks ORDER BY updated_at DESC, task_id')
-      .all().map((row) => JSON.parse(String(row.snapshot)));
+      .all().map((row) => publicState(this.decode(String(row.snapshot))));
   }
 
   close(): void {

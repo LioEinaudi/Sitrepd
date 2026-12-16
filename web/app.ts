@@ -1,4 +1,4 @@
-import { dismiss, renderBoard, setupBoard, showEmpty } from './board.js';
+import { dismiss, renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
 import { t } from './i18n.js';
 import { seen, setupLanguage } from './preferences.js';
 import { el, icon, button, time, statuses, type Detail, type Summary } from './ui.js';
@@ -8,14 +8,11 @@ const nav = document.querySelector('nav')!;
 const query = document.querySelector<HTMLInputElement>('#query')!;
 const offline = document.getElementById('offline')!;
 const connection = document.getElementById('connection')!;
-const groups = [
-  { title: () => t('待处理', 'Waiting'), id: 'waiting', statuses: ['waiting'] },
-  { title: () => statuses.running, id: 'running', statuses: ['running'] },
-  { title: () => t('已结束', 'Ended'), id: 'ended', statuses: ['done', 'failed', 'cancelled'] },
-];
-
+const collapsed = new Set<string>();
+const url = new URL(location.href);
 let tasks: Summary[] = [];
-let selected = new URL(location.href).searchParams.get('task') ?? '';
+let selected = url.searchParams.get('task') ?? '';
+let project = url.searchParams.get('project') ?? '';
 let current: Detail | undefined;
 let instance = '';
 let staleMs = Infinity;
@@ -23,42 +20,91 @@ let clockOffset = 0;
 let requestId = 0;
 let timer: number;
 
-function selectTask(taskId: string) {
-  selected = taskId;
+function select(name = '', id = '') {
+  project = name;
+  selected = id;
+  const address = new URL(location.href);
+  for (const [key, value] of [['project', name], ['task', id]]) {
+    if (value) address.searchParams.set(key, value);
+    else address.searchParams.delete(key);
+  }
+  if (address.href !== location.href) history.replaceState(history.state, '', address);
+}
+
+function openTask(id: string) {
+  dismiss();
+  if (selected === id && current) return;
+  const task = tasks.find(row => row.task_id === id);
+  if (!task) return;
+  if (current) showEmpty(true);
   current = undefined;
-  const url = new URL(location.href);
-  url.searchParams.set('task', taskId);
-  history.replaceState(history.state, '', url);
+  select(task.project, id);
+  renderNav();
+  void poll();
+}
+
+function openProject(name: string) {
+  if (!name) return;
+  dismiss();
+  // Ignore a detail response already in flight when returning to the map.
+  requestId++;
+  window.clearTimeout(timer);
+  current = undefined;
+  select(name);
+  render();
+  timer = window.setTimeout(poll, 2000);
+}
+
+function taskRow(row: Summary) {
+  const count = row.version - seen(current?.task_id === row.task_id ? current : row);
+  const status = row.status === 'waiting' ? t('待处理', 'Waiting') : statuses[row.status];
+  const task = button('task', row.task_id + ' ' + row.goal, () => openTask(row.task_id),
+    el('span', 'goal', row.goal),
+    el('span', 'line task-info', el('span', 'mono', row.task_id), el('span', row.status, status),
+      time(row.updated_at), count > 0 && el('span', 'unread', String(count))));
+  task.dataset.taskId = row.task_id;
+  task.setAttribute('aria-current', String(row.task_id === selected));
+  task.title = row.goal;
+  return task;
 }
 
 function renderNav() {
   const scroll = nav.scrollTop;
   const term = query.value.toLowerCase().trim();
-  const visible = tasks.filter(row => [row.task_id, row.actor, row.goal].some(s => s.toLowerCase().includes(term)));
-  nav.replaceChildren(...groups.filter(g => g.id !== 'waiting' || tasks.some(row => row.status === 'waiting')).map(group => {
-    const rows = visible.filter(row => group.statuses.includes(row.status));
-    const title = el('h2', 'line', el('i', 'dot ' + group.id), group.title(), el('span', 'count', String(rows.length)));
-    const list = el('div', 'task-list');
-    for (const row of rows) {
-      const count = row.version - seen(current?.task_id === row.task_id ? current : row);
-      const task = button('task', row.task_id + ' ' + row.goal, () => {
-        dismiss();
-        if (selected === row.task_id) return;
-        selectTask(row.task_id);
-        showEmpty(true);
-        renderNav();
-        void poll();
-      }, el('span', 'goal', row.goal),
-      el('span', 'line task-info', el('span', 'mono', row.task_id),
-        group.id === 'ended' && statuses[row.status], time(row.updated_at),
-        count > 0 && el('span', 'unread', String(count))));
-      task.setAttribute('aria-current', String(row.task_id === selected));
-      task.title = row.goal;
-      list.append(task);
+  const groups = new Map<string, Summary[]>();
+  const standalone: Summary[] = [];
+  for (const row of tasks) {
+    const name = row.project ?? '';
+    if (![name, row.task_id, row.actor, row.goal].some(s => s.toLowerCase().includes(term))) continue;
+    if (!name) standalone.push(row);
+    else {
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name)!.push(row);
     }
-    if (!rows.length) list.append(el('p', 'empty-group', term ? t('没有匹配任务', 'No matching tasks') : t('暂无任务', 'No tasks')));
-    return el('div', 'group', title, list);
-  }));
+  }
+  const content = document.createDocumentFragment();
+  for (const [name, rows] of groups) {
+    const list = el('div', 'task-list', ...rows.map(taskRow));
+    list.hidden = collapsed.has(name) && !term;
+    const toggle = button('project-toggle', t('展开或收起 ', 'Expand or collapse ') + name, () => {
+      list.hidden = !list.hidden;
+      if (list.hidden) collapsed.add(name);
+      else collapsed.delete(name);
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+    }, icon('down'));
+    toggle.setAttribute('aria-expanded', String(!list.hidden));
+    const title = button('project-title', name, () => openProject(name), icon('branch'),
+      el('b', '', name), el('span', 'count', String(rows.length)));
+    title.title = t('打开任务树 · ', 'Open task map · ') + name;
+    title.dataset.project = name;
+    title.setAttribute('aria-current', String(name === project && !selected));
+    content.append(el('section', 'group', el('div', 'line project-row', toggle, title), list));
+  }
+  if (standalone.length) content.append(el('section', 'group standalone',
+    el('h2', 'line', t('独立任务', 'Standalone'), el('span', 'count', String(standalone.length))),
+    ...standalone.map(taskRow)));
+  if (!content.childNodes.length) content.append(el('p', 'empty-group', term ? t('没有匹配任务', 'No matching tasks') : t('暂无任务', 'No tasks')));
+  nav.replaceChildren(content);
   nav.scrollTop = scroll;
 }
 
@@ -73,6 +119,10 @@ function checkSilence() {
 function render() {
   renderNav();
   if (current) renderBoard(current, render);
+  else if (project && !selected) {
+    const rows = tasks.filter(row => row.project === project);
+    if (rows.length) renderProject(rows, openTask);
+  }
   checkSilence();
 }
 
@@ -111,10 +161,23 @@ async function poll() {
       return;
     }
     let summary = tasks.find(row => row.task_id === selected);
-    if (!summary) {
-      summary = tasks.find(row => row.status === 'waiting') ?? tasks.find(row => row.status === 'running') ?? tasks[0];
-      selectTask(summary.task_id);
+    const fallback = tasks.find(row => row.status === 'waiting') ?? tasks.find(row => row.status === 'running') ?? tasks[0];
+    // The project view is served entirely from the task index. A task deep
+    // link always wins, including a standalone one with a stale project name.
+    if (!project && !selected && fallback.project && tasks.filter(row => row.project === fallback.project).length > 1) {
+      select(fallback.project);
     }
+    if (project && !selected && tasks.some(row => row.project === project)) {
+      if (changed || instance !== index.instance) render();
+      instance = index.instance;
+      connected(true);
+      return;
+    }
+    if (!summary) {
+      summary = fallback;
+      current = undefined;
+    }
+    if (selected !== summary.task_id || project !== (summary.project ?? '')) select(summary.project, summary.task_id);
     if (!current || instance !== index.instance || current.version !== summary.version || current.started_at !== summary.started_at ||
         current.updated_at !== summary.updated_at || !offline.hidden) {
       const previous = current && instance === index.instance && current.started_at === summary.started_at &&
@@ -145,13 +208,15 @@ async function poll() {
   }
 }
 
-const relocalize = setupBoard(render);
+const relocalize = setupBoard(render, () => openProject(project));
 setupLanguage(() => {
-  query.placeholder = t('搜索任务、目标或 Agent', 'Search tasks, goals or agents');
+  query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');
   if (connection.className) connected(offline.hidden);
   else connection.setAttribute('aria-label', t('连接中', 'Connecting'));
   renderNav();
-  relocalize(current);
+  const map = !!project && !selected && tasks.some(row => row.project === project);
+  relocalize(current, map);
+  if (map) renderProject(tasks.filter(row => row.project === project), openTask);
 });
 query.before(icon('search'));
 query.oninput = renderNav;

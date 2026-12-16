@@ -49,7 +49,7 @@ export function buildTree(events: StoredEvent[], seen = 0) {
       related = true;
     }
 
-    const name = event.subtopic ?? event.session ?? '默认主题';
+    const name = event.subtopic ?? event.session ?? '默认阶段';
     let segment = parent?.segment ?? segments.at(-1);
     if (!segment || (!parent && name !== segment.name)) {
       segment = {

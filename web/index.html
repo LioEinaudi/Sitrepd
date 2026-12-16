@@ -8,10 +8,11 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/project.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <main id="canvas-stage" data-lod="mid" aria-label="任务轨迹画布" data-label-en="Task canvas">
+  <main id="canvas-stage" data-lod="mid" aria-label="任务执行画布" data-label-en="Execution Canvas">
     <div id="canvas-world">
       <div id="frames"></div>
       <svg id="canvas-edges" aria-hidden="true">
@@ -31,8 +32,10 @@
   </main>
 
   <div id="hud-top-left" class="dock">
-    <button id="sidebar-toggle" class="pill square" aria-controls="sidebar" aria-keyshortcuts="Control+B Meta+B" title="切换主题栏 (Ctrl / ⌘ B)"></button>
+    <button id="sidebar-toggle" class="pill square" aria-controls="sidebar" aria-keyshortcuts="Control+B Meta+B" title="切换项目与任务栏 (Ctrl / ⌘ B)"></button>
     <div class="pill task-pill">
+      <button id="project-back" hidden></button>
+      <span class="crumb-slash" aria-hidden="true">/</span>
       <button id="task-summary" aria-controls="task-popover" aria-expanded="false" title="任务详情" data-label-en="Task details">
         <span id="task-name" class="line">暂无任务</span>
       </button>
@@ -41,8 +44,8 @@
       <span id="connection" role="status" aria-label="连接中"></span>
     </div>
   </div>
-  <aside id="sidebar" class="floating" aria-label="任务主题" data-label-en="Tasks" inert>
-    <div class="line sidebar-title"><span data-en="Tasks">任务主题</span> <kbd>Ctrl B</kbd></div>
+  <aside id="sidebar" class="floating" aria-label="项目与任务" data-label-en="Projects &amp; tasks" inert>
+    <div class="line sidebar-title"><span data-en="Projects &amp; tasks">项目与任务</span> <kbd>Ctrl B</kbd></div>
     <div class="search"><input id="query" type="search" placeholder="搜索任务、目标或 Agent" aria-label="搜索任务" data-label-en="Search tasks"></div>
     <nav aria-label="任务列表" data-label-en="Task list"></nav>
   </aside>
@@ -55,7 +58,7 @@
     <button id="settings" class="pill square" aria-label="模块设置" title="模块设置" data-label-en="Module settings"></button>
   </div>
   <section id="hud-panel" class="floating" hidden></section>
-  <aside id="node-inspector" class="floating" aria-label="节点详情" data-label-en="Node details" hidden></aside>
+  <aside id="node-inspector" class="floating" aria-label="节点详情" data-label-en="Node Inspector" hidden></aside>
   <div class="notices">
     <div id="offline" class="pill" role="alert" data-en="Connection lost. Reconnecting…" hidden>服务连接中断，正在重连</div>
     <div id="silent" class="pill" role="status" hidden></div>
@@ -79,8 +82,8 @@
       <dt data-en="Mark as read">标为已读</dt><dd data-en="Click the new count at top left">点击左上角新增数</dd>
       <dt data-en="Navigate">定位</dt><dd data-en="Click or drag the minimap">点击或拖动小地图</dd>
       <dt data-en="Fit">全图</dt><dd data-en="Double-click empty space">双击空白处</dd>
-      <dt data-en="Close panel / fit">关闭浮窗 / 返回全图</dt><dd><kbd>Esc</kbd></dd>
-      <dt data-en="Tasks">主题抽屉</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
+      <dt data-en="Close panel / fit / task map">关闭浮窗 / 全图 / 任务树</dt><dd><kbd>Esc</kbd></dd>
+      <dt data-en="Projects &amp; tasks">项目与任务</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
     </dl>
     <p data-en="Only agent reports are shown. Times indicate when the server received them.">仅展示 Agent 自报，时间为服务端接收时间。</p>
   </section>
@@ -94,7 +97,7 @@
     </button>
     <div id="topic-rail" class="pill">
       <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
-      <div id="subtopics" aria-label="子主题跳转" data-label-en="Jump to topic" hidden></div>
+      <div id="subtopics" aria-label="阶段跳转" data-label-en="Jump to stage" hidden></div>
       <button id="topic-next" aria-controls="subtopics" hidden>›</button>
     </div>
     <div class="pill zoom-controls">
