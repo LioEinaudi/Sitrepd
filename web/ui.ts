@@ -3,7 +3,7 @@ import { t } from './i18n.js';
 import { stamp } from './timing.js';
 
 export type Detail = TaskState & { events: StoredEvent[]; instance: string };
-export type Summary = Pick<TaskState, 'actor' | 'goal' | 'task_id' | 'status' | 'version' | 'updated_at' | 'started_at'>;
+export type { TaskSummary as Summary } from '../src/protocol.js';
 type Child = string | Node | undefined | null | false;
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, css = '', ...children: Child[]) {

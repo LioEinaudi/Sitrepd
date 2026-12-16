@@ -2,10 +2,12 @@ import { archive } from './archive.js';
 import { Camera } from './camera.js';
 import { layoutTree, type Box } from './layout.js';
 import { Minimap } from './minimap.js';
+import { seen } from './preferences.js';
+import { layoutProject, projectEdge, projectTile } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
 import { buildTree, parallel } from './tree.js';
-import { button, type Detail } from './ui.js';
+import { button, type Detail, type Summary } from './ui.js';
 
 const narrow = matchMedia('(max-width: 560px)');
 const byId = (id: string) => document.getElementById(id)!;
@@ -14,6 +16,9 @@ export class TreeCanvas {
   private tree = buildTree([]);
   private folded = new Set<string>();
   private scene = layoutTree(this.tree);
+  private project?: { tasks: Summary[]; open: (id: string) => void; preview: (id: string) => void };
+  private bounds = this.scene.bounds;
+  private escapeArmed = false;
   private elements = new Map<string, HTMLElement>();
   private read = 0;
   private year = false;
@@ -30,6 +35,7 @@ export class TreeCanvas {
       this.camera.centerAt(x, y, animate);
     });
     this.camera = new Camera(() => {
+      this.escapeArmed = false;
       if (this.target !== 'manual') {
         this.target = 'manual';
         byId('subtopics').querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
@@ -55,8 +61,27 @@ export class TreeCanvas {
     });
   }
 
+  showProject(tasks: Summary[], open: (id: string) => void, preview: (id: string) => void) {
+    const entering = !this.project && this.events.length > 0;
+    if (this.project?.tasks[0]?.project !== tasks[0].project) {
+      this.closeInspector();
+      this.target = 'all';
+      this.escapeArmed = false;
+      this.elements.clear();
+      this.events = [];
+      this.tree = buildTree([]);
+      this.scene = layoutTree(this.tree);
+    }
+    this.project = { tasks, open, preview };
+    this.draw();
+    this.center(entering, entering ? 1.2 : undefined);
+  }
+
   show(task: Detail | undefined, read: number, reset = false) {
+    const entering = !!this.project && !!task;
+    this.project = undefined;
     if (reset) {
+      this.escapeArmed = false;
       this.folded.clear();
       this.target = 'all';
       this.closeInspector();
@@ -70,7 +95,7 @@ export class TreeCanvas {
     this.read = read;
     this.draw();
     if (selected && changed) this.renderInspector(selected, this.inspector.scrollTop);
-    this.center(false);
+    this.center(entering, entering ? .78 : undefined);
   }
 
   relocalize() {
@@ -80,14 +105,26 @@ export class TreeCanvas {
   }
 
   private draw() {
+    const stage = byId('canvas-stage');
+    stage.dataset.level = this.project ? 'project' : 'task';
+    byId('spotlight').hidden = !!this.project;
+    if (this.project) {
+      const { tasks, open, preview } = this.project;
+      const map = layoutProject(tasks, narrow.matches);
+      this.minimap.draw(map);
+      this.drawEdges(map.bounds, map.edges.map(projectEdge));
+      byId('frames').replaceChildren();
+      byId('subtopics').hidden = true;
+      byId('subtopics').replaceChildren();
+      byId('tiles').replaceChildren(...Array.from(map.tiles.values(), box =>
+        projectTile(box, box.task.version - seen(box.task), open, preview)));
+      return;
+    }
     this.scene = layoutTree(this.tree, this.folded, narrow.matches);
     const { frames, tiles, edges, bounds } = this.scene;
     this.minimap.draw(this.scene);
     byId('frames').replaceChildren(...frames.map(f => frame(f, this.year)));
-    const svg = byId('canvas-edges');
-    svg.setAttribute('width', String(bounds.width));
-    svg.setAttribute('height', String(bounds.height));
-    byId('links').replaceChildren(...edges.map(edge));
+    this.drawEdges(bounds, edges.map(edge));
     this.elements.clear();
     const nodes = document.createDocumentFragment();
     for (const [id, box] of tiles) {
@@ -102,6 +139,7 @@ export class TreeCanvas {
     subtopics.replaceChildren(...frames.map(({ segment }) => {
       const label = topicLabel(segment);
       const control = button('subtopic-go', label, () => {
+        this.escapeArmed = false;
         this.dismiss();
         this.closeInspector();
         this.target = segment.index;
@@ -115,6 +153,14 @@ export class TreeCanvas {
     this.refreshRail();
   }
 
+  private drawEdges(bounds: Box, edges: SVGPathElement[]) {
+    this.bounds = bounds;
+    const svg = byId('canvas-edges');
+    svg.setAttribute('width', String(bounds.width));
+    svg.setAttribute('height', String(bounds.height));
+    byId('links').replaceChildren(...edges);
+  }
+
   private toggle = (id: string) => {
     if (this.folded.has(id)) this.folded.delete(id);
     else this.folded.add(id);
@@ -123,9 +169,9 @@ export class TreeCanvas {
     this.fitTree();
   };
 
-  private center(animate: boolean) {
-    const { bounds, frames, tiles } = this.scene;
-    if (!tiles.size) return;
+  private center(animate: boolean, entryScale?: number) {
+    const { frames, tiles } = this.scene;
+    if (!this.bounds.width) return;
     const selected = tiles.get(this.inspector.dataset.eventId ?? '');
     const viewport: Box = {
       x: innerWidth < 640 ? 8 : 44, y: innerWidth < 760 ? 110 : 82, width: 0, height: 0,
@@ -142,11 +188,19 @@ export class TreeCanvas {
       this.camera.fit(selected, viewport, 1.56, animate);
     } else if (this.target !== 'manual') {
       const frame = frames.find(f => f.segment.index === this.target);
-      this.camera.fit(frame ?? bounds, viewport, frame ? 1.65 : 1, animate);
+      this.camera.fit(frame ?? this.bounds, viewport, frame ? 1.65 : 1, animate, entryScale);
     }
   }
 
+  escape(back: () => void) {
+    if (this.closeInspector()) return;
+    if (this.escapeArmed && !byId('project-back').hidden) return back();
+    this.fitTree();
+    this.escapeArmed = true;
+  }
+
   fitTree() {
+    this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
     this.target = 'all';
@@ -166,6 +220,7 @@ export class TreeCanvas {
   inspect = (id: string) => {
     const node = this.tree.nodes.get(id);
     if (!node) return;
+    this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
     if (!this.elements.has(id)) {

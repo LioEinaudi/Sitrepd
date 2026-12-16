@@ -1,5 +1,6 @@
 import type { View } from './camera.js';
 import type { Box, layoutTree } from './layout.js';
+import { deadEnd, projectTone, type layoutProject } from './project.js';
 import { tone } from './tiles.js';
 import { icon } from './ui.js';
 
@@ -47,7 +48,8 @@ export class Minimap {
     this.update(this.view);
   }
 
-  draw({ frames, tiles, bounds }: ReturnType<typeof layoutTree>) {
+  draw(scene: ReturnType<typeof layoutTree | typeof layoutProject>) {
+    const { tiles, bounds } = scene;
     this.scene.replaceChildren();
     if (!tiles.size) return this.sync();
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
@@ -62,11 +64,16 @@ export class Minimap {
       this.scene.append(rect);
       return rect;
     };
-    for (const frame of frames) drawRect(frame, 'map-frame');
-    for (const { node, ...box } of tiles.values()) {
+    if ('frames' in scene) for (const frame of scene.frames) drawRect(frame, 'map-frame');
+    for (const box of tiles.values()) {
       const rect = drawRect(box, 'map-node');
-      rect.dataset.tone = tone(node);
-      if (node.outcome) rect.dataset.outcome = node.outcome;
+      if ('node' in box) {
+        rect.dataset.tone = tone(box.node);
+        if (box.node.outcome) rect.dataset.outcome = box.node.outcome;
+      } else {
+        rect.dataset.tone = projectTone(box.task.status);
+        if (deadEnd(box)) rect.dataset.outcome = 'dropped';
+      }
     }
     this.sync();
   }
