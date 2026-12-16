@@ -10,12 +10,53 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { startService } from '../src/server.js';
+import { getHealth, stopDaemon } from '../src/daemon.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 
 const start = {
   v: 1, task_id: 'retry:01', event_id: 'first', actor: 'test', type: 'start',
   base_version: 0, text: '模拟回执丢失，只应落库一条', next: '读回版本',
 };
+
+test('MCP only bootstraps on opted-in writes, including the first run without a token', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd bootstrap-'));
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const addr = probe.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const target = { port: addr.port, dataDir };
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  t.after(async () => {
+    if (await getHealth(target)) await stopDaemon(target);
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  for (const option of ['off', 'flag', 'env']) {
+    const client = new Client({ name: 'bootstrap-' + option, version: '1' });
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'mcp',
+          '--port', String(addr.port), '--data-dir', dataDir, ...(option === 'flag' ? ['--auto-start'] : [])],
+        env: { SITREPD_AUTO_START: option === 'env' ? '1' : '0' },
+      }));
+      const args = { ...start, task_id: 'bootstrap-' + option };
+      const read = await client.callTool({ name: 'get_task', arguments: { task_id: args.task_id } });
+      assert.equal(read.isError, true);
+      assert.equal(await getHealth(target), null);
+      const result = await client.callTool({ name: 'report_event', arguments: args });
+      if (option === 'off') {
+        assert.partialDeepStrictEqual(result.structuredContent, { error: { code: 'DELIVERY_UNCONFIRMED' } });
+        assert.equal(await getHealth(target), null);
+      } else {
+        assert.partialDeepStrictEqual(result.structuredContent, { seq: 1, duplicate: false });
+        assert.equal((await readTask(client, args.task_id)).version, 1);
+        await stopDaemon(target);
+      }
+    } finally {
+      await client.close();
+    }
+  }
+});
 
 test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能替代关联引用', async t => {
   const { clients: [client] } = await mcpFixture(t, 1);

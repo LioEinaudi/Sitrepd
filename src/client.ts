@@ -27,7 +27,7 @@ const task = summary.extend({
 export class SitrepClient {
   readonly url: string;
 
-  constructor(readonly endpoint: Endpoint) {
+  constructor(readonly endpoint: Endpoint, private readonly autoStart = false) {
     this.url = 'http://127.0.0.1:' + endpoint.port + '/';
   }
 
@@ -60,7 +60,9 @@ export class SitrepClient {
     // Recover from lost responses by resending exactly the same bytes. A 4xx
     // is definitive and must reach the caller before considering a new version.
     const body = event && JSON.stringify(event);
-    for (const wait of [0, 150, 450]) {
+    let canBootstrap = this.autoStart && !!event;
+    const delays = [0, 150, 450];
+    for (const [attempt, wait] of delays.entries()) {
       if (wait) await delay(wait);
       try {
         const response = await fetch(this.url + path, {
@@ -81,6 +83,19 @@ export class SitrepClient {
         if (result !== undefined) return result;
       } catch (error) {
         if (error instanceof AppError) throw error;
+        const err = error as NodeJS.ErrnoException;
+        // A brand-new data directory has no token yet. In both cases the
+        // daemon helper probes health and only starts on ECONNREFUSED.
+        if (canBootstrap && attempt < delays.length - 1 &&
+            (err.code === 'ENOENT' || (err.cause as NodeJS.ErrnoException)?.code === 'ECONNREFUSED')) {
+          canBootstrap = false;
+          const { ensureDaemon } = await import('./daemon.js');
+          try {
+            await ensureDaemon(this.endpoint);
+          } catch {
+            break;
+          }
+        }
       }
     }
     if (event) throw new AppError(503, 'DELIVERY_UNCONFIRMED', '未送达或未能确认回执。请检查服务与数据目录，恢复后用原 ID 和内容重试。');

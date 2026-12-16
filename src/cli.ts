@@ -5,7 +5,7 @@ const usage = `sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--sta
 sitrepd serve --temp --demo --seed [--port 4317] [--stale-seconds 1800]
 sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd down | status [--port 4317] [--data-dir 目录]
-sitrepd mcp [--port 4317] [--data-dir 目录]
+sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
 sitrepd replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]`;
 
 async function main(args: string[]) {
@@ -27,10 +27,12 @@ async function main(args: string[]) {
       const { values } = parseArgs({ args, options: {
         port: { type: 'string' },
         'data-dir': { type: 'string' },
+        'auto-start': { type: 'boolean' },
       } });
       if (values['data-dir'] === '') throw new Error('请指定非空数据目录。');
       if (values.port !== undefined) process.env.SITREPD_PORT = values.port;
       if (values['data-dir']) process.env.SITREPD_DATA_DIR = values['data-dir'];
+      if (values['auto-start']) process.env.SITREPD_AUTO_START = '1';
       await import('./mcp.js');
       break;
     }

@@ -6,7 +6,7 @@ import { SitrepClient } from './client.js';
 import { config } from './config.js';
 import { AppError, getTaskSchema, parseEvent } from './protocol.js';
 
-const client = new SitrepClient(config());
+const client = new SitrepClient(config(), process.env.SITREPD_AUTO_START === '1');
 const id = { type: 'string', pattern: '^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$' };
 const text = { type: 'string', minLength: 1, maxLength: 1000 };
 const shortName = { type: 'string', minLength: 1, maxLength: 64, pattern: '\\S' };
