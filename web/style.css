@@ -335,10 +335,12 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #node-inspector { width: 400px; padding: 0 20px 17px }
 .archive-head { margin: 0 -20px; padding: 13px 18px; font-size: 13px; gap: 10px }
 .archive-head .elapsed { font-size: 12px; padding: 2px 7px; white-space: normal }
-.original { margin: 10px 0 16px; font-size: 16px; line-height: 1.65; font-weight: 550; white-space: pre-wrap }
-.technical, .files { margin-bottom: 14px; font-size: 13px }
-.technical b, .files b { color: var(--sub); gap: 5px }
-.detail { margin-top: 5px; white-space: pre-wrap; line-height: 1.75; tab-size: 2 }
+.summary, .description { margin: 14px 0 16px }
+.summary h2, .description h2 { margin: 0 0 5px; font-size: 13px; color: var(--sub); font-weight: 600 }
+.original { margin: 0; font-size: 16px; line-height: 1.6; font-weight: 650; white-space: pre-wrap }
+.detail { margin: 0; font-size: 14px; line-height: 1.8; white-space: pre-wrap; tab-size: 2 }
+.files { margin-bottom: 14px; font-size: 13px }
+.files b { color: var(--sub); gap: 5px }
 .file-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px }
 .file-chip {
   max-width: 100%; padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px;
