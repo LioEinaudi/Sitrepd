@@ -1,0 +1,15 @@
+{
+  "name": "sitrepd · 任务画布",
+  "short_name": "sitrepd",
+  "description": "通过本机画布查看 Agent 自报的进展、排障路径与验证依据。",
+  "lang": "zh-CN",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f6f8",
+  "theme_color": "#f4f6f8",
+  "icons": [
+    { "src": "/icon.svg", "type": "image/svg+xml", "sizes": "any" }
+  ]
+}

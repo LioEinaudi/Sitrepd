@@ -1,0 +1,110 @@
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { actorSchema, idSchema } from './protocol.js';
+
+const pointerSchema = z.object({
+  task_id: idSchema,
+  port: z.number().int().min(1).max(65535),
+  data_dir: z.string().refine(path => isAbsolute(path) && !path.includes('\0') &&
+    (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path))),
+  actor: actorSchema,
+  subtopic: actorSchema.optional(),
+}).strict();
+export type Pointer = z.infer<typeof pointerSchema>;
+
+// Do not follow a checkout's symlink to a different pointer or exclude file.
+function entry(path: string) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info?.isSymbolicLink()) throw new Error(`不允许使用符号链接 ${path}`);
+  return info;
+}
+
+function workspaceRoot(workspace: string) {
+  const start = resolve(workspace);
+  for (let root = start; ; root = dirname(root)) {
+    const marker = entry(join(root, '.git'));
+    if (marker) return { root, marker };
+    if (root === dirname(root)) return { root: start, marker: undefined };
+  }
+}
+
+function gitMetadata(root: string, ...args: string[]) {
+  // Drop repository overrides, but retain user configuration (including the
+  // safe.directory entries provided by isolated development environments).
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete env[key];
+  return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
+    cwd: root, encoding: 'utf8', env, windowsHide: true, stdio: 'pipe',
+  }).trimEnd();
+}
+
+// A tracked file or an explicit unignore takes priority over info/exclude.
+// Do not trust a pointer shipped by a checkout, or replace such a file.
+function checkPrivate({ root, marker }: ReturnType<typeof workspaceRoot>) {
+  if (!marker || (marker.isDirectory() && !entry(join(root, '.git', 'HEAD')))) return;
+  try {
+    gitMetadata(root, 'check-ignore', '-q', '--', '.sitrepd/current.json');
+  } catch {
+    throw new Error('Git 未确认 .sitrepd/current.json 已忽略，请检查 Git 命令、已跟踪文件和忽略规则。');
+  }
+}
+
+// A linked worktree's .git is a file. Let Git locate its shared info directory.
+function excludePointer({ root, marker }: ReturnType<typeof workspaceRoot>) {
+  if (!marker) return;
+  const git = join(root, '.git');
+  const common = marker.isDirectory() ? git : gitMetadata(root, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  const info = join(common, 'info');
+  if (!entry(info)) mkdirSync(info, { recursive: true });
+  const exclude = join(info, 'exclude');
+  const existing = entry(exclude);
+  if (existing && (!existing.isFile() || existing.nlink > 1)) throw new Error('Git info/exclude 必须是普通文件');
+  const rules = existing ? readFileSync(exclude, 'utf8') : '';
+  const rule = '/.sitrepd/';
+  if (!rules.split(/\r?\n/).includes(rule)) {
+    const newline = rules.includes('\r\n') ? '\r\n' : '\n';
+    appendFileSync(exclude, (rules && !rules.endsWith('\n') ? newline : '') + rule + newline);
+  }
+}
+
+export function readPointer(workspace: string): Pointer | undefined {
+  const project = workspaceRoot(workspace);
+  const dir = join(project.root, '.sitrepd');
+  if (!entry(dir)) return;
+  const file = join(dir, 'current.json');
+  const info = entry(file);
+  if (!info) return;
+  checkPrivate(project);
+  if (info.isFile() && info.size <= 64 * 1024) {
+    const raw = readFileSync(file, 'utf8');
+    try {
+      return pointerSchema.parse(JSON.parse(raw));
+    } catch {
+      // Keep malformed JSON and any unexpected sensitive fields out of stderr.
+    }
+  }
+  throw new Error('工作区 .sitrepd/current.json 无效，请用 sitrepd use <task_id> 重新绑定。');
+}
+
+export function writePointer(workspace: string, pointer: Pointer) {
+  const data = pointerSchema.parse(pointer);
+  const project = workspaceRoot(workspace);
+  const dir = join(project.root, '.sitrepd');
+  const file = join(dir, 'current.json');
+  if (!entry(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  entry(file);
+  excludePointer(project);
+  checkPrivate(project);
+  // Readers see either the old complete binding or the new one.
+  const temporary = join(dir, randomUUID() + '.tmp');
+  writeFileSync(temporary, JSON.stringify(data) + '\n', { mode: 0o600, flag: 'wx' });
+  try {
+    renameSync(temporary, file);
+  } catch (error) {
+    unlinkSync(temporary);
+    throw error;
+  }
+}

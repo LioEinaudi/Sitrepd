@@ -44,7 +44,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
   const browser = await launch();
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
-  async function newPage(width = 1440, hasTouch = false) {
+  async function newPage(width = 1440, hasTouch = false, path = '/') {
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch });
     page.setDefaultTimeout(8500);
     page.on('pageerror', error => errors.push(error.message));
@@ -54,7 +54,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
         errors.push('浏览器请求超出只读范围或尝试加载报告中的路径');
       }
     });
-    await page.goto(url);
+    await page.goto(url + path);
     return page;
   }
   async function submit(...events: ReportEvent[]) {
@@ -253,6 +253,69 @@ function openProblem() {
   ];
 }
 
+test('同源健康检查与独立窗口清单可从浏览器读取，安装图标可解码', async t => {
+  const { newPage, dataDir } = await setup(t);
+  const page = await newPage();
+  const { health, instance, manifest, mime, icon } = await page.evaluate(async () => {
+    const health = await (await fetch('/api/health')).json();
+    const { instance } = await (await fetch('/api/tasks')).json();
+    const link = document.querySelector<HTMLLinkElement>('link[rel=manifest]')!;
+    const response = await fetch(link.href);
+    const manifest = await response.json();
+    const image = new Image();
+    image.src = new URL(manifest.icons[0].src, link.href).href;
+    await image.decode();
+    return { health, instance, manifest, mime: response.headers.get('content-type'),
+      icon: { src: image.src, width: image.naturalWidth, height: image.naturalHeight } };
+  });
+  const url = new URL(page.url());
+  assert.equal(health.ok, true);
+  assert.equal(health.pid, process.pid);
+  assert.equal(health.port, Number(url.port));
+  assert.equal(health.data_dir, dataDir);
+  assert.ok(health.instance && health.instance === instance);
+  assert.ok(Number.isFinite(Date.parse(health.started_at)));
+  assert.equal(await page.locator('link[rel=manifest]').getAttribute('href'), '/manifest.webmanifest');
+  assert.match(mime ?? '', /^application\/manifest\+json/);
+  assert.equal(manifest.short_name, 'sitrepd');
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(icon.src, url.origin + '/icon.svg');
+  assert.equal(icon.width, icon.height);
+  assert.ok(icon.width >= 192);
+});
+
+test('深链接优先选中指定任务并展示全图，切换任务替换 URL 且不重载', async t => {
+  const { newPage, submit } = await setup(t);
+  const active = 'docs:active';
+  await submit(...sample, { ...sample[0], task_id: active });
+  const page = await newPage(1440, false, '/?source=cli&task=' + taskId + '#canvas');
+  const task = page.locator('#task-name .mono');
+  await unread(page, 15);
+  assert.equal(await task.innerText(), taskId);
+  const initial = await camera(page);
+  await page.locator('#fit').click();
+  assert.deepEqual(await camera(page), initial);
+  const documentState = () => page.evaluate(() => [performance.timeOrigin, history.length]);
+  const before = await documentState();
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#sidebar .task').filter({ hasText: active }).click();
+  await unread(page, 1);
+  assert.equal(await task.innerText(), active);
+  assert.deepEqual(await documentState(), before);
+  const switched = new URL(page.url());
+  assert.equal(switched.searchParams.get('task'), active);
+  assert.equal(switched.searchParams.get('source'), 'cli');
+  assert.equal(switched.hash, '#canvas');
+  await page.reload();
+  await unread(page, 1);
+  assert.equal(await task.innerText(), active);
+  await page.goto(switched.origin + '/?task=unknown');
+  await unread(page, 1);
+  assert.equal(new URL(page.url()).searchParams.get('task'), active);
+});
+
 test('CLI 续播 v14 → v15，子主题内并列试错与派发，舍弃断头、采纳合流，无捷径或重叠', async t => {
   const { newPage, replay } = await setup(t);
   await replay('--to', 14);
@@ -349,10 +412,12 @@ test('亮暗主题先跟随系统，手动选择后持久化，节点图标和�
   const saved = () => page.evaluate(() => localStorage.getItem('sitrepd:theme'));
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await themed('dark');
+  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'), '#0d1117');
   assert.equal(await saved(), null);
   const sun = await toggle.locator('svg').innerHTML();
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
   await themed('light');
+  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'), '#f4f6f8');
   assert.notEqual(await toggle.locator('svg').innerHTML(), sun);
   await page.evaluate(() => Promise.all(document.getAnimations()
     .filter(animation => animation instanceof CSSTransition)
@@ -535,6 +600,10 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   const panel = await inspector(page, 'e07');
   const event = (await readTask(client, taskId)).events[6];
   assert.ok(event.type === 'resolve');
+  assert.ok(event.detail && event.files?.length);
+  assert.equal(await panel.locator('.detail').textContent(), event.detail);
+  assert.deepEqual(await panel.locator('.file-chip').allTextContents(), event.files);
+  assert.ok(!(await node(page, 'e07').textContent())!.includes(event.detail));
   const text = await panel.innerText();
   for (const field of [event.text, event.next, '#7', '所属问题', '#3', '距上一步']) {
     assert.ok(text.includes(field), field);
@@ -854,7 +923,8 @@ test('基础 v1 使用默认主题，ask/answer 单独展示于可选问答模�
   await requests.click();
   assert.ok((await panel.innerText()).includes(legacy[6].text));
   await panel.locator('[data-jump="e07"]').click();
-  await inspector(page, 'e07');
+  const legacyPanel = await inspector(page, 'e07');
+  assert.equal(await legacyPanel.locator('.technical, .files').count(), 0);
 });
 
 test('嵌套方案按父节点分叉，跨层修复按原问题闭环，设置同步后仍保留选择', async t => {
@@ -997,10 +1067,12 @@ test('冷备回退后可重新标为已读，同序号的新分支不会混入�
 test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML 原样展示', async t => {
   const { newPage, submit } = await setup(t);
   const html = '<img src="/no-such-file" onerror="throw 1"> /missing/not-a-file';
+  const detail = (html + '\n' + 'a'.repeat(4000)).slice(0, 4000);
+  const files = [html, '/missing/not-a-file', 'x'.repeat(256)];
   const task_id = 'x'.repeat(128);
   await submit({ ...sample[0], type: 'start', next: html },
     { ...sample[0], type: 'start', task_id, actor: 'z'.repeat(64), text: '中'.repeat(990), next: 'a'.repeat(990) },
-    { ...sample[14], task_id, subtopic: html, subagent: html, base_version: 1, type: 'finish', result: 'done', text: html, evidence: html });
+    { ...sample[14], task_id, subtopic: html, subagent: html, base_version: 1, type: 'finish', result: 'done', text: html, evidence: html, detail, files });
   const page = await newPage(320, true);
   await unread(page, 1);
   const original = await camera(page);
@@ -1031,6 +1103,10 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   const panel = await inspector(page, 'e15');
   assert.equal(await panel.locator('.original').innerText(), html);
   assert.equal(await panel.locator('.evidence').innerText(), html);
+  assert.equal(await panel.locator('.detail').textContent(), detail);
+  assert.deepEqual(await panel.locator('.file-chip').allTextContents(), files);
+  assert.equal(await panel.locator('.detail *, .file-chip *, .files a').count(), 0);
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.ok((await page.locator('.subtopic-frame').last().textContent())!.includes(html));
   assert.ok((await panel.locator('.signature').textContent())!.includes(html));
   assert.equal(await page.locator('img').count(), 0);

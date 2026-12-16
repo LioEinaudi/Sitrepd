@@ -6,7 +6,7 @@ import { initDataDir } from './config.js';
 import { AppError, idSchema, MAX_BYTES } from './protocol.js';
 import { Store } from './store.js';
 
-type Options = { dataDir: string; port: number; staleSeconds?: number; demo?: boolean };
+type Options = { dataDir: string; port: number; staleSeconds?: number; demo?: boolean; onShutdown?: () => void };
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -54,13 +54,18 @@ async function eventBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-// Only serve the entry page, stylesheet and compiled browser modules.
+const assets = new Map([
+  ['/', 'text/html'],
+  ['/style.css', 'text/css'],
+  ['/manifest.webmanifest', 'application/manifest+json'],
+  ['/icon.svg', 'image/svg+xml'],
+]);
+
 async function asset(path: string, res: ServerResponse) {
   let file: URL;
-  let type: string;
-  if (path === '/' || path === '/style.css') {
-    file = new URL('../../web/' + (path === '/' ? 'index.html' : 'style.css'), import.meta.url);
-    type = path === '/' ? 'text/html' : 'text/css';
+  let type = assets.get(path);
+  if (type) {
+    file = new URL('../../web' + (path === '/' ? '/index.html' : path), import.meta.url);
   } else if (/^\/[a-z0-9-]+\.js$/.test(path)) {
     file = new URL('../web' + path, import.meta.url);
     type = 'text/javascript';
@@ -72,12 +77,13 @@ async function asset(path: string, res: ServerResponse) {
   res.end(data);
 }
 
-export async function startService({ dataDir, port, staleSeconds = 1800, demo = false }: Options) {
+export async function startService({ dataDir, port, staleSeconds = 1800, demo = false, onShutdown }: Options) {
   // A new server can point at a restored backup. Do not splice its tail into a cached history.
   const instance = randomUUID();
-  const token = initDataDir(dataDir);
-  const credential = Buffer.from('Bearer ' + token);
-  const store = new Store(join(dataDir, 'sitrepd.sqlite'));
+  const started_at = new Date().toISOString();
+  let token: string;
+  let credential: Buffer;
+  let store: Store;
   const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
@@ -93,12 +99,28 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
       const { pathname, searchParams } = new URL(raw, 'http://127.0.0.1');
       if (req.method === 'POST' && raw === '/api/events') {
         const body = await eventBody(req);
-        if (body && typeof body === 'object' && Object.values(body).some(v => typeof v === 'string' && v.includes(token))) {
+        const containsToken = (v: unknown) => typeof v === 'string' && v.includes(token);
+        if (body && typeof body === 'object' && Object.values(body).some(
+          v => Array.isArray(v) ? v.some(containsToken) : containsToken(v),
+        )) {
           throw new AppError(400, 'INVALID_EVENT', '请勿在简报中包含写入凭据');
         }
         return json(res, 200, store.report(body));
       }
+      // Only a managed daemon accepts shutdown. A new service could have
+      // reused the same port and token between the health check and this POST.
+      if (req.method === 'POST' && raw === '/api/shutdown' && onShutdown) {
+        if (req.headers['x-sitrepd-instance'] !== instance) {
+          throw new AppError(409, 'INSTANCE_CHANGED', '服务实例已变更，请重新核对状态');
+        }
+        res.setHeader('Connection', 'close');
+        res.once('finish', onShutdown);
+        return json(res, 200, { ok: true, instance });
+      }
       if (req.method !== 'GET') throw new AppError(405, 'METHOD_NOT_ALLOWED', '请求方法无效');
+      if (raw === '/api/health') {
+        return json(res, 200, { ok: true, pid: process.pid, port, data_dir: dataDir, instance, started_at });
+      }
       if (raw === '/api/tasks') {
         const tasks = store.list().map(({ task_id, goal, actor, version, status, updated_at, started_at }) =>
           ({ task_id, goal, actor, version, status, updated_at, started_at }));
@@ -135,9 +157,20 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
       if (address && typeof address !== 'string') port = address.port;
       resolve();
     });
-  }).catch(error => { store.close(); throw error; });
+  });
+  // Only the port owner touches the token and database. Initialize both
+  // synchronously before the event loop can accept the first HTTP request.
+  try {
+    token = initDataDir(dataDir);
+    credential = Buffer.from('Bearer ' + token);
+    store = new Store(join(dataDir, 'sitrepd.sqlite'), { exclusive: true });
+  } catch (error) {
+    server.close();
+    throw error;
+  }
   return {
     port,
+    started_at,
     close: () => new Promise<void>((resolve, reject) => {
       server.close(error => {
         store.close();

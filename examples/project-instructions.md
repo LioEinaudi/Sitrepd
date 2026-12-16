@@ -1,11 +1,11 @@
 ## 长任务汇报
 
-本项目的长任务使用 `agent-report` Skill。主 Agent 负责自主推进与汇报，通过 `sitrepd` 的 `report_event` 提交短句，覆盖目标与验收、阶段成果、关键失败、排障尝试、决策、修复与复测和结案。可汇总子 Agent 交付的结果。不要为每次读文件或工具调用发简报。
+仅在用户明确要求使用 `sitrepd` 记录长任务，或当前工作区存在活跃指针 `.sitrepd/current.json` 时启用 `agent-report` 技能。主 Agent 与子 Agent 都可通过 `sitrepd` CLI（在其他仓库运行时使用绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）以及 MCP 工具汇报，两者统一走本机 HTTP 与 `write.token`。
 
-一次任务沿用同一个 `task_id`。每条简报用 `subtopic` 写明当前工作阶段，如“修复失效链接”。阶段变化时更新标题。跨会话续接时先用 `get_task` 同步版本、未解决事项和下一步。
+开工优先使用 `sitrepd start <目标> --next <第一步>`（无 `--task` 默认新建任务；`up`/`start` 默认不弹窗，加 `--open` 才尝试在桌面打开，SSH/无桌面始终打印转发命令），按需启动服务并写入 `.sitrepd/current.json`；在 Git 仓库绑定会向本地 `.git/info/exclude` 追加 `/.sitrepd/`，需 `git` 可用验证已忽略。`up`、`down`、`start`、MCP、`replay` 均不从指针选服务；需要切换绑定任务时执行 `sitrepd use <task_id>`，后续上报省略 `--task` 时仅从匹配服务的指针选任务。跨会话续接或交接前，CLI 通道先运行 `sitrepd resume`（别名 `brief`，优先显式 ID、再指针、再唯一活跃任务，否则列候选，返回 `base_version`、按阶段分组的采纳成果、已证伪路径、未解问题、待回答与下一步），MCP 通道调用 `get_task`（返回原始 `version` 与 `events`），核对后再继续推进。
 
-遇到关键失败先报 `problem`，原因不明写“原因待确认”，随后在授权范围内自主排查和验证。每个方案的 `parent_id` 指向原问题，执行结果的 `parent_id` 指向对应方案。放弃的结果写 `outcome="dropped"`。修复后用 `resolve` 连接成功方案，带 `ref` 指向原问题并提交复测 `evidence`。每个问题都需分别关闭。
+必须汇报五个刚性节点，即开工、测试或基准后、遇坑或推翻方案并标 `dropped`、派发或回收子代理、最终交卷。不要为逐次读文件或单次工具调用刷屏。按工作阶段填写 `subtopic`，可用 `--detail` / `detail`（上限 4000 UTF-16）补充精简说明，用 `--files` / `files`（最多 20 个、每个最长 256 UTF-16 的自报路径，纯文本不探测磁盘）标注关联文件，单条事件总计不超过 16 KiB。
 
-派发并行子任务时，各路径起点指向同一派发节点，结果再指向各自起点。两处都填执行者名称 `subagent`。被采纳的结果标记 `outcome="adopted"`，舍弃的标记 `outcome="dropped"`。主 Agent 回到主干汇总时省略 `parent_id`。只有整项任务确定失败时才用 `finish` 的 `failed` 结果。
+遇到关键失败先报 `problem`，原因不明写“原因待确认”，在授权范围内自主排查。排障方案用 `parent_id`（CLI `--parent`）指向原问题，结果指向对应方案，被证伪或放弃的路径标记 `outcome="dropped"`；遇 `INVALID_PARENT_ID` 时用 `get_task` 核对原始事件（`resume` 会省略未定分支）。修复后用 `resolve` 连接成功方案，带 `ref` 关闭原问题并提交复测 `evidence`。派发并行子代理时起点和结果均带同一 `subagent`，采纳标 `adopted`，舍弃标 `dropped`，主干汇总省略 `parent_id`。整项任务结束提交 `finish`，选 `done` 必须附 `evidence`，仅在整项任务确定失败时选 `failed`。
 
-只报告可公开的事实，不上传内部推理、日志、代码、凭据或个人信息。仅在确需用户决定时提交 `ask` 并在原会话提问，收到真实答复后再用 `answer` 和 `ref` 登记。未经验证不得宣称通过。汇报失败按原 ID 有界重试，仍失败则在原会话明确告知“未送达”，继续能独立完成的工作。
+只汇报可公开的事实，严禁扫描宿主会话、终端、工具日志、Git 工作树或进程推断进度（`sitrepd` 仅访问本地绑定、Git 排除元数据和守护自身 PID），也不用钩子或额外模型推断进度，不上传内部推理、长日志、代码正文、凭据或个人信息。画布只读，仅在确需用户决定时提交 `ask` 并在原会话提问，收到真实答复后再用 `answer` 与 `ref` 登记。未经验证不得宣称通过。汇报失败按原 ID 有界重试，仍失败则在原会话明确说明“未送达”，继续可独立推进的工作。
