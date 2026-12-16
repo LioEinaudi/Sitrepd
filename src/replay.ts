@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { config } from './config.js';
 import { MAX_BYTES } from './protocol.js';
+import { version } from './version.js';
 
 function positive(value: string): number {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -42,7 +43,7 @@ export async function replay(args: string[]) {
       SITREPD_DATA_DIR: values['data-dir'] ?? defaults.dataDir,
     },
   });
-  const client = new Client({ name: 'sitrepd-replay', version: '0.1.0' });
+  const client = new Client({ name: 'sitrepd-replay', version });
   async function call(name: string, args: Record<string, unknown>) {
     const result = await client.callTool({ name, arguments: args });
     const payload = result.structuredContent as Record<string, unknown> | undefined;
