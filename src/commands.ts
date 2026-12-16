@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { SitrepClient, type Endpoint } from './client.js';
 import { config } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon, type Health } from './daemon.js';
-import { actorSchema, AppError, idSchema, parseEvent, type ReportEvent } from './protocol.js';
+import { actorSchema, AppError, assertMainControl, idSchema, parseEvent, type ReportEvent } from './protocol.js';
 import { buildBrief, formatBrief } from './resume.js';
 import { version } from './version.js';
 import { readPointer, writePointer, type Pointer } from './workspace.js';
@@ -43,6 +43,13 @@ function validId(id: string) {
   return id;
 }
 
+function pinnedTask(explicit?: string) {
+  if (explicit !== undefined) return validId(explicit);
+  const id = process.env.SITREPD_TASK;
+  if (id !== undefined && !idSchema.safeParse(id).success) throw new Error('SITREPD_TASK 不是有效的 task_id。');
+  return id;
+}
+
 function bind(workspace: string, client: SitrepClient, task_id: string, actor: string, subtopic?: string, project?: string) {
   if (!actorSchema.safeParse(actor).success || !actorSchema.optional().safeParse(subtopic).success) {
     throw new Error('--actor 和 --subtopic 须为非空短文本，最多 64 个字符。');
@@ -50,7 +57,17 @@ function bind(workspace: string, client: SitrepClient, task_id: string, actor: s
   writePointer(workspace, { task_id, port: client.endpoint.port, data_dir: client.endpoint.dataDir, actor, subtopic, project });
 }
 
-async function defaultProject(workspace: string, client: SitrepClient, retryTask?: string) {
+function startBinding(workspace: string, client: SitrepClient) {
+  // A checkout may supply defaults only after the service is chosen.
+  try {
+    return matchingPointer(client.endpoint, readPointer(workspace));
+  } catch {
+    // A fresh start may replace a malformed binding. writePointer still checks privacy.
+    return undefined;
+  }
+}
+
+async function defaultProject(binding: Pointer | undefined, client: SitrepClient, retryTask?: string) {
   // Retrying an explicit start can happen after the workspace was rebound.
   // Use its original project (including no project) without loading its history.
   if (retryTask) {
@@ -60,12 +77,20 @@ async function defaultProject(workspace: string, client: SitrepClient, retryTask
       if (!(error instanceof AppError) || error.code !== 'TASK_NOT_FOUND') throw error;
     }
   }
-  // A checkout can supply a default project only after the service is chosen.
+  return binding?.project;
+}
+
+async function warnRebind(client: SitrepClient, oldId: string) {
   try {
-    return matchingPointer(client.endpoint, readPointer(workspace))?.project;
-  } catch {
-    // A fresh start may replace a malformed binding. writePointer still checks privacy.
-    return undefined;
+    const { status } = await client.get(oldId, Number.MAX_SAFE_INTEGER);
+    if (status === 'running' || status === 'waiting') {
+      console.log(`⚠ 工作区原任务 ${oldId} 仍为 ${status}，将更新绑定。并行启动请用 start --no-bind 保留原任务。`);
+    }
+  } catch (error) {
+    // A missing task (e.g. after restore) must not block a successful start.
+    if (!(error instanceof AppError && error.code === 'TASK_NOT_FOUND')) {
+      console.log(`⚠ 无法确认原任务 ${oldId} 状态。并行启动请用 start --no-bind 保留原绑定。`);
+    }
   }
 }
 
@@ -106,22 +131,27 @@ export async function report(type: ReportEvent['type'], args: string[]) {
     ...location, task: string, actor: string, subtopic: string, detail: string, files: string,
     'base-version': string, 'event-id': string, parent: string, subagent: string, outcome: string,
     next: string, ref: string, evidence: string, result: string,
-    ...(start && { open: flag, 'no-open': flag, project: string, 'parent-task': string }),
+    ...(start && { open: flag, 'no-open': flag, 'no-bind': flag, project: string, 'parent-task': string }),
   } });
   const { workspace = process.cwd(), task, actor, subtopic, files, parent,
     'event-id': requestedId, 'base-version': pinned, port, 'data-dir': dataDir,
-    open, 'no-open': noOpen, 'parent-task': parentTask, ...fields } = values;
+    open, 'no-open': noOpen, 'no-bind': noBind, 'parent-task': parentTask, ...fields } = values;
   if (positionals.length !== 1 || (open && noOpen)) throw new Error('请提供一段文本，--open 与 --no-open 互斥。');
   if (pinned !== undefined && (!/^\d+$/.test(pinned) || (start && Number(pinned) !== 0))) {
     throw new Error('--base-version 必须为非负整数，start 只能使用版本 0。');
   }
+  const target = pinnedTask(task);
+  if (fields.subagent !== undefined && target === undefined) {
+    throw new Error('子 Agent 上报必须明确传入 --task <id> 或设置 SITREPD_TASK，不能依赖工作区指针。');
+  }
+  assertMainControl({ type, subagent: fields.subagent });
   const { client, binding } = connect({ port, 'data-dir': dataDir, workspace }, start ? undefined : readPointer(workspace));
-  const task_id = task ?? (start ? newTask(workspace) : binding?.task_id);
-  if (task_id === undefined) throw new Error('请提供 --task，或先用 sitrepd use <task_id> 绑定工作区。');
+  const task_id = target ?? (start ? newTask(workspace) : binding?.task_id);
+  if (task_id === undefined) throw new Error('请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。');
   const defaults = binding?.task_id === task_id ? binding : undefined;
   if (type === 'finish') fields.result ??= 'done';
   const payload = {
-    v: 1, type, task_id: validId(task_id), text: positionals[0], actor: actor ?? defaults?.actor ?? 'agent',
+    v: 1, type, task_id, text: positionals[0], actor: actor ?? defaults?.actor ?? 'agent',
     subtopic: subtopic ?? defaults?.subtopic, files: files?.split(',').map(name => name.trim()),
     ...(parent !== undefined && { parent_id: parent }),
     ...(parentTask !== undefined && { parent_task: parentTask }), ...fields,
@@ -131,21 +161,28 @@ export async function report(type: ReportEvent['type'], args: string[]) {
   const base_version = automatic ? await currentVersion(client, task_id, requestedId) : Number(pinned ?? 0);
   const event_id = requestedId ?? 'e' + String(base_version + 1).padStart(2, '0') + '-' + randomBytes(5).toString('hex');
   let event = parseEvent({ ...payload, event_id, base_version });
+  const previous = start ? startBinding(workspace, client) : undefined;
   if (event.type === 'start') {
     await ensureDaemon(client.endpoint);
     if (!event.project) {
-      const project = await defaultProject(workspace, client, requestedId && task);
+      const project = await defaultProject(previous, client, requestedId && target);
       if (project) event = parseEvent({ ...event, project });
     }
   }
   const ack = await submit(client, event, automatic);
   console.log(JSON.stringify(ack));
   if (event.type === 'start') {
-    try {
-      bind(workspace, client, task_id, event.actor, event.subtopic, event.project);
-    } catch (error) {
-      throw new Error(`任务已创建，工作区绑定失败。${(error as Error).message} 请用 sitrepd use ${task_id} 重新绑定。`);
+    if (noBind) {
+      console.log(`未修改工作区绑定，后续上报请使用 --task${task_id.startsWith('-') ? '=' : ' '}${task_id}。`);
+    } else {
+      if (previous && previous.task_id !== task_id) await warnRebind(client, previous.task_id);
+      try {
+        bind(workspace, client, task_id, event.actor, event.subtopic, event.project);
+      } catch (error) {
+        throw new Error(`任务已创建，工作区绑定失败。${(error as Error).message} 请用 sitrepd use ${task_id} 重新绑定。`);
+      }
     }
+    console.log(`跨 Agent 接力时每次上报请固定 --task=${task_id}，或在当前会话设置 SITREPD_TASK=${task_id}。`);
     showDashboard(client.dashboard(task_id), !!open);
   }
 }
@@ -160,6 +197,7 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
     throw new Error('用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--json]');
   }
   const workspace = values.workspace ?? process.cwd();
+  const target = pinnedTask(positionals[0]);
   let pointer: Pointer | undefined;
   try {
     pointer = readPointer(workspace);
@@ -170,7 +208,7 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   if ((use || binding || values['data-dir'] !== undefined) && !await getHealth(client.endpoint)) {
     throw new Error('服务离线，请先执行 sitrepd up。');
   }
-  let id = positionals[0] ?? binding?.task_id;
+  let id = target ?? binding?.task_id;
   if (id === undefined) {
     const tasks = await client.list();
     const active = tasks.filter(t => t.status === 'running' || t.status === 'waiting');
