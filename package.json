@@ -1,6 +1,6 @@
 {
   "name": "sitrepd",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Agent 自报的本地任务简报看板",
   "type": "module",

@@ -5,6 +5,7 @@ import { z } from 'zod/v4';
 import { SitrepClient } from './client.js';
 import { config } from './config.js';
 import { AppError, getTaskSchema, parseEvent } from './protocol.js';
+import { version } from './version.js';
 
 const client = new SitrepClient(config(), process.env.SITREPD_AUTO_START === '1');
 const id = { type: 'string', pattern: '^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$' };
@@ -66,7 +67,7 @@ function reply(payload: Record<string, unknown>, isError = false): CallToolResul
   return { isError, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };
 }
 
-const server = new Server({ name: 'sitrepd', version: '0.1.0' }, { capabilities: { tools: {} } });
+const server = new Server({ name: 'sitrepd', version }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
 // Keep the raw object until the strict application schema can reject every
 // extra key. The SDK's default record parser removes '__proto__' silently.
