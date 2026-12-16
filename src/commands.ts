@@ -7,7 +7,7 @@ import { defaultConfig } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon, type Health } from './daemon.js';
 import { actorSchema, AppError, assertMainControl, idSchema, parseEvent, type ReportEvent } from './protocol.js';
 import { buildBrief, currentSubtopic, formatBrief, serviceHint } from './resume.js';
-import { version } from './version.js';
+import { build, version } from './version.js';
 import { readPointer, syncSubtopic, writePointer, type Pointer } from './workspace.js';
 
 const string = { type: 'string' } as const;
@@ -140,7 +140,8 @@ export async function report(type: ReportEvent['type'], args: string[]) {
   if (pinned !== undefined && (!/^\d+$/.test(pinned) || (start && Number(pinned) !== 0))) {
     throw new Error('--base-version 必须为非负整数，start 只能使用版本 0。');
   }
-  const target = pinnedTask(task);
+  // A session pin identifies existing work, never a new task or a retry of start.
+  const target = start && task === undefined ? undefined : pinnedTask(task);
   if (fields.subagent !== undefined && target === undefined) {
     throw new Error('子 Agent 上报必须明确传入 --task <id> 或设置 SITREPD_TASK，不能依赖工作区指针。');
   }
@@ -193,7 +194,13 @@ export async function report(type: ReportEvent['type'], args: string[]) {
         throw new Error(`任务已创建，工作区绑定失败。${(error as Error).message} 请用 sitrepd use ${task_id} 重新绑定。`);
       }
     }
-    console.log(`跨 Agent 接力时每次上报请固定 --task=${task_id}，或在当前会话设置 SITREPD_TASK=${task_id}。`);
+    const pin = process.env.SITREPD_TASK;
+    if (pin !== undefined && pin !== task_id) {
+      const old = idSchema.safeParse(pin).success ? pin : '（无效值）';
+      console.log(`提示：当前环境变量 SITREPD_TASK=${old} 仍指向旧任务，后续上报请更新为 SITREPD_TASK=${task_id} 或显式传 --task=${task_id}。`);
+    } else {
+      console.log(`跨 Agent 接力时每次上报请固定 --task=${task_id}，或在当前会话设置 SITREPD_TASK=${task_id}。`);
+    }
     const hint = serviceHint(client.endpoint);
     if (hint) console.log(hint);
     showDashboard(client.dashboard(task_id), !!open);
@@ -252,10 +259,10 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
 }
 
 function printHealth(info: Health) {
-  const running = info.version?.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 128) || '未知';
-  console.log(`sitrepd 在线 · PID ${info.pid} · 版本 ${running}`);
-  if (info.version !== version) {
-    console.log(`⚠ 守护进程版本与 CLI ${version} 不一致，请使用相同的端口和数据目录执行 sitrepd restart。`);
+  const label = (value?: string) => value?.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 128) || '未知';
+  console.log(`sitrepd 在线 · PID ${info.pid} · 版本 ${label(info.version)} (${label(info.build)})`);
+  if (info.version !== version || info.build !== build) {
+    console.log(`⚠ 守护进程版本或构建指纹与 CLI ${version} (${build}) 不一致，请使用相同的端口和数据目录执行 sitrepd restart。`);
   }
 }
 

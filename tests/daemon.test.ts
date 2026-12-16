@@ -2,17 +2,18 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, get, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { SitrepClient } from '../src/client.js';
 import { readToken } from '../src/config.js';
 import { ensureDaemon, getHealth, stopDaemon } from '../src/daemon.js';
 import { startService } from '../src/server.js';
+import { build } from '../src/version.js';
 
 const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -79,16 +80,39 @@ test('后台启动、SSH 转发提示、复用、状态、关闭与重启', asyn
   await cli('down');
 });
 
+test('相同构建在不同目录指纹一致，升级文件后仅新实例读取新指纹', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sitrepd build-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const compiled = join(root, 'dist', 'src');
+  await copyFile(new URL('../../package.json', import.meta.url), join(root, 'package.json'));
+  await cp(new URL('../src/', import.meta.url), compiled, { recursive: true });
+  const moduleUrl = pathToFileURL(join(compiled, 'version.js')).href;
+  const running = await import(moduleUrl);
+  assert.equal(running.build, build);
+  await appendFile(join(compiled, 'protocol.js'), '\n// new build\n');
+  const upgraded = await import(moduleUrl + '?upgrade');
+  assert.equal(upgraded.version, version);
+  assert.notEqual(upgraded.build, build);
+  assert.equal(running.build, build);
+});
+
 test('restart 离线时启动，在线时优雅更换实例并保留任务和凭据', async t => {
   const { cli, dir, target, url } = await fixture(t);
   const output = await cli('restart', '--no-open');
   const info = await getHealth(target);
   assert.ok(info);
   assert.equal(info.version, version);
-  assert.equal((await (await fetch(url + 'api/health')).json()).version, version);
-  assert.ok(output.includes(version));
-  assert.doesNotMatch(await cli('up'), /sitrepd restart/);
-  assert.doesNotMatch(await cli('status'), /sitrepd restart/);
+  const raw = await (await fetch(url + 'api/health')).json();
+  assert.equal(raw.version, version);
+  assert.match(raw.build, /^[a-f0-9]{12}$/);
+  assert.equal(raw.build, build);
+  assert.equal(info.build, build);
+  assert.ok(output.includes(`${version} (${build})`));
+  for (const command of ['up', 'status']) {
+    const health = await cli(command);
+    assert.ok(health.includes(`${version} (${build})`));
+    assert.doesNotMatch(health, /sitrepd restart/);
+  }
   const token = readToken(dir);
   const client = new SitrepClient(target);
   await client.report({
@@ -103,28 +127,32 @@ test('restart 离线时启动，在线时优雅更换实例并保留任务和凭
   assert.ok(current);
   assert.notEqual(current.instance, info.instance);
   assert.equal(current.version, version);
+  assert.equal(current.build, build);
   assert.equal((await (await fetch(url + 'api/tasks')).json()).stale_seconds, 19);
   assert.equal(readToken(dir), token);
   assert.equal((await client.get('upgrade')).goal, '升级前写入');
 });
 
-test('up 和 status 兼容无版本与旧版服务并提示重启，拒绝停止非托管服务', async t => {
+test('up 和 status 对版本或指纹缺失和不匹配提示重启，拒绝停止非托管服务', async t => {
   const instance = randomUUID();
   const started_at = new Date().toISOString();
-  let running: string | undefined;
+  let running: { version?: string; build?: string };
   const requests: string[] = [];
   const { cli, file, target } = await fixture(t, (req, res) => {
     requests.push(req.method!);
     res.end(JSON.stringify(req.url === '/api/health' ? {
       ok: true, pid: process.pid, instance, started_at, port: target.port,
-      data_dir: target.dataDir, version: running,
+      data_dir: target.dataDir, ...running,
     } : { tasks: [] }));
   });
-  for (running of [undefined, '0.0.0-legacy']) {
+  const previousBuild = build === '000000000000' ? '111111111111' : '000000000000';
+  for (running of [{}, { version: '0.0.0-legacy' }, { version: '0.0.0-legacy', build },
+    { version }, { version, build: previousBuild }]) {
     for (const command of ['up', 'status']) {
       const output = await cli(command);
       assert.match(output, /sitrepd restart/);
-      assert.ok(output.includes(running ?? '未知') && output.includes(version));
+      assert.ok(output.includes(running.version ?? '未知') && output.includes(version));
+      if (running.build) assert.ok(output.includes(`(${running.build})`));
     }
   }
   await assert.rejects(cli('restart'), /拒绝停止/);
