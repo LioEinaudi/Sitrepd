@@ -6,7 +6,7 @@ import { join, parse } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { advance, parseEvent, type StoredEvent, type TaskState } from '../src/protocol.js';
 import { buildBrief, formatBrief } from '../src/resume.js';
-import { readPointer, removePointer, writePointer } from '../src/workspace.js';
+import { readPointer, removePointer, syncSubtopic, writePointer } from '../src/workspace.js';
 
 function workspace(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'sitrepd workspace-'));
@@ -40,6 +40,26 @@ test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitign
   writePointer(subdir, data);
   assert.deepEqual(readPointer(root), other);
   assert.deepEqual(readPointer(subdir), data);
+});
+
+test('阶段回执抵达前已改绑、取消或损坏的指针不会被覆盖或重建', t => {
+  const { root, data } = workspace(t);
+  const file = join(root, '.sitrepd', 'current.json');
+  for (const change of [{ task_id: 'another' }, { port: 5181 }, { data_dir: join(root, 'other') }]) {
+    const changed = { ...data, ...change };
+    writePointer(root, changed);
+    syncSubtopic(root, data, '验收');
+    assert.deepEqual(readPointer(root), changed);
+  }
+  removePointer(root);
+  syncSubtopic(root, data, '验收');
+  assert.equal(readPointer(root), undefined);
+  writeFileSync(file, '{bad');
+  assert.throws(() => syncSubtopic(root, data, '验收'), /无效/);
+  assert.equal(readFileSync(file, 'utf8'), '{bad');
+  writePointer(root, data);
+  syncSubtopic(root, data, '验收');
+  assert.deepEqual(readPointer(root), { ...data, subtopic: '验收' });
 });
 
 test('Git 工作树使用共享 info/exclude，各自保留独立绑定', t => {

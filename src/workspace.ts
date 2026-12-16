@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { actorSchema, idSchema, projectSchema } from './protocol.js';
 
@@ -101,25 +101,64 @@ export function readPointer(workspace: string): Pointer | undefined {
   throw new Error('工作区 .sitrepd/current.json 无效，请用 sitrepd use <task_id> 重新绑定。');
 }
 
+// Serialize the read/check/rename with other CLI writers. No network access
+// is allowed inside this critical section. Readers only see complete files.
+function mutatePointer<T>(root: string, change: (file: string) => T): T {
+  const file = join(root, '.sitrepd', 'current.json');
+  const lock = file + '.lock';
+  for (let retry = 0; ; retry++) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || retry === 100) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    return change(file);
+  } finally {
+    unlinkSync(lock);
+  }
+}
+
+export function syncSubtopic(workspace: string, expected: Pointer, subtopic: string) {
+  // Another process may have run use, start or untrack during the request.
+  const { root } = workspaceRoot(workspace);
+  if (!entry(join(root, '.sitrepd'))) return;
+  mutatePointer(root, file => {
+    const current = readPointer(root);
+    if (!current || current.task_id !== expected.task_id || current.port !== expected.port ||
+        relative(current.data_dir, expected.data_dir) || current.subtopic === subtopic) return;
+    const data = pointerSchema.parse({ ...current, subtopic });
+    replaceFile(file, JSON.stringify(data) + '\n', 0o600);
+  });
+}
+
 export function removePointer(workspace: string): boolean {
   const root = trackingRoot(workspace);
   // Refuse malformed, version-controlled or redirected bindings just as
   // resume would. The service and its data directory are never opened.
-  if (!readPointer(root)) return false;
-  unlinkSync(join(root, '.sitrepd', 'current.json'));
-  return true;
+  if (!entry(join(root, '.sitrepd'))) return false;
+  return mutatePointer(root, file => {
+    const current = readPointer(root);
+    if (!current) return false;
+    unlinkSync(file);
+    return true;
+  });
 }
 
 export function writePointer(workspace: string, pointer: Pointer) {
   const data = pointerSchema.parse(pointer);
   const project = workspaceRoot(workspace);
   const dir = join(project.root, '.sitrepd');
-  const file = join(dir, 'current.json');
   if (!entry(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  entry(file);
-  excludePointer(project);
-  checkPrivate(project);
-  replaceFile(file, JSON.stringify(data) + '\n', 0o600);
+  mutatePointer(project.root, file => {
+    entry(file);
+    excludePointer(project);
+    checkPrivate(project);
+    replaceFile(file, JSON.stringify(data) + '\n', 0o600);
+  });
 }
 
 // Readers see either the old complete file or the new one.
