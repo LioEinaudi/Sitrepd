@@ -240,7 +240,7 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   }
   // An explicit ID is a historical lookup, even when it matches the binding.
   const fromBinding = !positionals.length && binding?.task_id === id;
-  const brief = buildBrief(task, client.dashboard(id), fromBinding);
+  const brief = buildBrief(task, client.dashboard(id), fromBinding, { ...client.endpoint, workspace: values.workspace });
   console.log(values.json ? JSON.stringify(brief) : formatBrief(brief));
 }
 

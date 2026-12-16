@@ -135,7 +135,7 @@ export function syncSubtopic(workspace: string, expected: Pointer, subtopic: str
   });
 }
 
-export function removePointer(workspace: string): boolean {
+export function removePointer(workspace: string, endpoint: { port?: number; dataDir?: string } = {}): boolean {
   const root = trackingRoot(workspace);
   // Refuse malformed, version-controlled or redirected bindings just as
   // resume would. The service and its data directory are never opened.
@@ -143,6 +143,10 @@ export function removePointer(workspace: string): boolean {
   return mutatePointer(root, file => {
     const current = readPointer(root);
     if (!current) return false;
+    if ((endpoint.port !== undefined && endpoint.port !== current.port) ||
+        (endpoint.dataDir !== undefined && relative(endpoint.dataDir, current.data_dir))) {
+      throw new Error('指定的服务与工作区绑定不匹配，未移除指针。');
+    }
     unlinkSync(file);
     return true;
   });
