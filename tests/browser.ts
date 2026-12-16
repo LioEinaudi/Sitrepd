@@ -20,7 +20,7 @@ const forks = [
 ];
 const merges = [['e07', 'e08'], ['e10', 'e15'], ['e12', 'e15']];
 const node = (page: Page, id: string) => page.locator(`#canvas-stage .node[data-event-id="${id}"]`);
-const frame = (page: Page, id: string) => page.locator(`.subtopic-frame[data-subtopic="${id}"]`);
+const frame = (page: Page, id: string) => page.locator(`.stage-frame[data-subtopic="${id}"]`);
 const edge = (page: Page, from: string, to: string) => page.locator(`#canvas-edges path[data-from="${from}"][data-to="${to}"]`);
 const moduleButton = (page: Page, id: string) => page.locator(`#hud-top-right [data-module="${id}"]`);
 const moduleIds = (page: Page) => page.locator('#hud-top-right [data-module]:visible').evaluateAll(els => els.map(el => el.getAttribute('data-module')));
@@ -45,12 +45,14 @@ async function setup(t: TestContext, staleSeconds = 1800) {
   const browser = await launch();
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
+  const detailRequests: string[] = [];
   async function newPage(width = 1440, hasTouch = false, path = '/', locale = 'zh-CN') {
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, locale });
     page.setDefaultTimeout(8500);
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => {
       const target = new URL(request.url());
+      if (target.pathname.startsWith('/api/tasks/')) detailRequests.push(target.pathname);
       if (target.origin !== url || request.method() !== 'GET' || ['/no-such-file', '/missing/not-a-file'].includes(target.pathname)) {
         errors.push('浏览器请求超出只读范围或尝试加载报告中的路径');
       }
@@ -75,7 +77,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
     await browser.close();
     assert.deepEqual(errors, []);
   });
-  return { newPage, client, restart, submit, replay, dataDir };
+  return { newPage, client, restart, submit, replay, dataDir, detailRequests };
 }
 
 async function box(locator: Locator) {
@@ -128,17 +130,20 @@ async function camera(page: Page) {
 async function checkTree(page: Page) {
   await lod(page, 'mid');
   const bounds = new Map<string, Rect>();
-  assert.equal(await page.locator('.subtopic-frame').count(), 3);
+  assert.equal(await page.locator('.stage-frame').count(), 3);
   for (const name of topics) {
     const f = frame(page, name);
     const title = await f.innerText();
-    assert.ok(title.includes('子主题') && title.includes(name), title);
-    assert.doesNotMatch(title, /Session/);
+    assert.equal(await f.locator('.stage-label b').innerText(), name);
+    assert.doesNotMatch(title, /Session|子主题|Subtopic|Topic ·/);
     assert.equal(title.match(/\d{2}\/\d{2} \d{2}:\d{2}(?!:)/g)?.length, 2);
-    assert.equal(await f.evaluate(el => getComputedStyle(el).borderTopStyle), 'dashed');
+    const outline = f.locator('svg rect');
+    assert.equal(await outline.getAttribute('stroke-dasharray'), '7 7');
+    assert.equal(await outline.getAttribute('vector-effect'), 'non-scaling-stroke');
+    assert.equal(await outline.getAttribute('rx'), '20');
     const r = await box(f);
     assert.ok(r.x >= 0 && r.y >= 0 && r.right <= 1440 && r.bottom <= 900);
-    for (const prev of bounds.values()) assert.ok(prev.right < r.x, '子主题按连续出现的顺序排列');
+    for (const prev of bounds.values()) assert.ok(prev.right < r.x, '阶段按连续出现的顺序排列');
     bounds.set(name, r);
   }
   assert.equal(await page.locator('#canvas-stage .node').count(), 15);
@@ -148,7 +153,7 @@ async function checkTree(page: Page) {
     const n = node(page, id);
     const b = await box(n);
     const s = bounds.get(event.subtopic!)!;
-    assert.ok(s.x < b.x && s.right > b.right && s.y < b.y && s.bottom > b.bottom, id + ' 所属子主题');
+    assert.ok(s.x < b.x && s.right > b.right && s.y < b.y && s.bottom > b.bottom, id + ' 所属阶段');
     for (const [other, r] of boxes) assert.ok(separate(b, r), `${id} 与 ${other} 重叠`);
     boxes.set(id, b);
 
@@ -317,7 +322,7 @@ test('深链接优先选中指定任务并展示全图，切换任务替换 URL 
   assert.equal(new URL(page.url()).searchParams.get('task'), active);
 });
 
-test('CLI 续播 v14 → v15，子主题内并列试错与派发，舍弃断头、采纳合流，无捷径或重叠', async t => {
+test('CLI 续播 v14 → v15，阶段内并列试错与派发，舍弃断头、采纳合流，无捷径或重叠', async t => {
   const { newPage, replay } = await setup(t);
   await replay('--to', 14);
   const page = await newPage();
@@ -325,7 +330,7 @@ test('CLI 续播 v14 → v15，子主题内并列试错与派发，舍弃断头�
   await checkViewport(page);
   assert.equal(await page.locator('h1, .overview, .focus, .ledger, .topbar, #mark').count(), 0);
   assert.equal(await page.locator('.node').count(), 14);
-  assert.equal(await page.locator('.subtopic-frame').count(), 3);
+  assert.equal(await page.locator('.stage-frame').count(), 3);
   assert.equal(await page.locator('#demo').innerText(), '模拟数据');
   assert.equal(await page.locator('#links .merge').count(), 1);
   assert.equal(await edge(page, 'e07', 'e08').count(), 1);
@@ -338,7 +343,7 @@ test('CLI 续播 v14 → v15，子主题内并列试错与派发，舍弃断头�
   for (const width of [320, 390, 461, 540, 560, 561, 639, 640, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 760 });
     await page.waitForFunction(() => {
-      const frames = document.querySelectorAll('.subtopic-frame');
+      const frames = document.querySelectorAll('.stage-frame');
       return frames[0].getBoundingClientRect().left >= 0 && frames[2].getBoundingClientRect().right <= innerWidth;
     });
     await page.locator('#minimap').waitFor({ state: width < 640 ? 'hidden' : 'visible' });
@@ -351,7 +356,7 @@ test('CLI 续播 v14 → v15，子主题内并列试错与派发，舍弃断头�
   }
 });
 
-test('跨年时节点和子主题带年份，已修复与排障中的耗时均按接收时间计算', async t => {
+test('跨年时节点和阶段带年份，已修复与排障中的耗时均按接收时间计算', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...openProblem());
   const page = await newPage();
@@ -479,7 +484,7 @@ test('聚焦排障与决策时普通节点和主干变淡，合流弧线保留�
   await unread(page, 15);
 });
 
-test('56 节点长任务的小地图按子主题和语义缩略，点击及拖动取景框驱动镜头', async t => {
+test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动取景框驱动镜头', async t => {
   const { newPage, submit } = await setup(t);
   const extension = Array.from({ length: 41 }, (_, i): ReportEvent => ({
     ...sample[1], event_id: 'iteration-' + i, subtopic: topics[2], base_version: 14 + i, text: '验证批次 ' + i,
@@ -697,7 +702,7 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   await unread(page, 15);
 });
 
-test('左右按序号跨过折叠分支和子主题，上下在同级方案和结果间漫游', async t => {
+test('左右按序号跨过折叠分支和阶段，上下在同级方案和结果间漫游', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);
   const page = await newPage();
@@ -743,7 +748,7 @@ test('左右按序号跨过折叠分支和子主题，上下在同级方案和�
   await unread(page, 15);
 });
 
-test('分支折叠、模块悬浮窗开合及定位、子主题导航联动镜头', async t => {
+test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);
   const page = await newPage();
@@ -827,7 +832,7 @@ test('分支折叠、模块悬浮窗开合及定位、子主题导航联动镜�
   await unread(page, 15);
 });
 
-test('主题抽屉支持 Ctrl/Cmd+B 和持久化，模块设置显隐、排序与恢复默认', async t => {
+test('项目与任务抽屉支持 Ctrl/Cmd+B 和持久化，模块设置显隐、排序与恢复默认', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);
   const page = await newPage();
@@ -842,7 +847,7 @@ test('主题抽屉支持 Ctrl/Cmd+B 和持久化，模块设置显隐、排序�
   await checkDrawer(false);
   await page.keyboard.press('Control+b');
   await checkDrawer(true);
-  assert.match(await sidebar.innerText(), /已结束/);
+  assert.match(await sidebar.innerText(), /已完成/);
   assert.doesNotMatch(await sidebar.innerText(), /待处理/);
   await page.reload();
   await unread(page, 15);
@@ -898,14 +903,14 @@ test('目标、操作指南和镜头控件可收起，不更改镜头或已读�
   await unread(page, 15);
 });
 
-test('基础 v1 使用默认主题，ask/answer 单独展示于可选问答模块', async t => {
+test('基础 v1 使用默认阶段，ask/answer 单独展示于可选问答模块', async t => {
   const { newPage, submit } = await setup(t);
   const legacy = fixture('tests/fixtures/legacy.ndjson');
   await submit(...legacy.slice(0, 6));
   const page = await newPage();
   await unread(page, 6);
-  assert.equal(await page.locator('.subtopic-frame').count(), 1);
-  assert.match(await page.locator('.subtopic-frame').innerText(), /默认主题/);
+  assert.equal(await page.locator('.stage-frame').count(), 1);
+  assert.match(await page.locator('.stage-frame').innerText(), /默认阶段/);
   assert.equal(await page.locator('.focus.waiting').count(), 0);
   await page.locator('#sidebar-toggle').click();
   assert.match(await page.locator('#sidebar').innerText(), /待处理|待我处理/);
@@ -1078,7 +1083,7 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   await submit({ ...sample[0], type: 'start', next: html },
     { ...sample[0], type: 'start', task_id, actor: 'z'.repeat(64), text: '中'.repeat(990), next: 'a'.repeat(990) },
     { ...sample[14], task_id, subtopic: html, subagent: html, base_version: 1, type: 'finish', result: 'done', text: html, evidence: html, detail, files });
-  const page = await newPage(320, true);
+  const page = await newPage(320, true, '/?task=' + taskId);
   await unread(page, 1);
   const original = await camera(page);
   const touch = await page.context().newCDPSession(page);
@@ -1112,7 +1117,7 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   assert.deepEqual(await panel.locator('.file-chip').allTextContents(), files);
   assert.equal(await panel.locator('.detail *, .file-chip *, .files a').count(), 0);
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
-  assert.ok((await page.locator('.subtopic-frame').last().textContent())!.includes(html));
+  assert.ok((await page.locator('.stage-frame').last().textContent())!.includes(html));
   assert.ok((await panel.locator('.signature').textContent())!.includes(html));
   assert.equal(await page.locator('img').count(), 0);
   await checkViewport(page);
@@ -1126,7 +1131,7 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   assert.equal(await page.locator('.node .unread-dot').count(), 0);
 });
 
-test('连续子主题优先于会话分段，缺少子主题时可回退旧会话名', async t => {
+test('连续阶段优先于会话分段，缺少阶段时可回退旧会话名', async t => {
   const { newPage, submit } = await setup(t);
   const events = sample.slice(0, 3).map((event, i) =>
     ({ ...event, session: 'legacy-' + i, actor: 'agent-' + i, subtopic: i < 2 ? topics[0] : undefined }));
@@ -1134,13 +1139,13 @@ test('连续子主题优先于会话分段，缺少子主题时可回退旧会�
   const page = await newPage();
   await unread(page, 4);
   const expected = [topics[0], 'legacy-2', topics[0]];
-  assert.deepEqual(await page.locator('.subtopic-frame').evaluateAll(els => els.map(el => el.getAttribute('data-subtopic'))), expected);
+  assert.deepEqual(await page.locator('.stage-frame').evaluateAll(els => els.map(el => el.getAttribute('data-subtopic'))), expected);
   const buttons = page.locator('#subtopics .subtopic-go');
   assert.deepEqual(await buttons.allInnerTexts(), expected);
   await buttons.first().click();
   const first = await camera(page);
   await buttons.last().click();
-  assert.ok((await camera(page)).x < first.x, '同名子主题的两个入口应分别定位到各段');
+  assert.ok((await camera(page)).x < first.x, '同名阶段的两个入口应分别定位到各段');
   assert.equal(await buttons.first().getAttribute('aria-pressed'), 'false');
   assert.equal(await buttons.last().getAttribute('aria-pressed'), 'true');
 });
@@ -1156,7 +1161,7 @@ test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且�
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await settled(page);
-    const frames = page.locator('.subtopic-frame');
+    const frames = page.locator('.stage-frame');
     const labels = groups.map(([n]) => interleaved[n - 1].subtopic);
     assert.deepEqual(await frames.evaluateAll(els => els.map(el => el.getAttribute('data-subtopic'))), labels);
     assert.deepEqual(await page.locator('.subtopic-go').allTextContents(), labels);
@@ -1164,7 +1169,13 @@ test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且�
     for (const [i, group] of groups.entries()) {
       const f = await box(frames.nth(i));
       const h = await frames.nth(i).evaluate(el => (el as HTMLElement).offsetHeight);
-      if (i !== 1) approx(h, width === 1440 ? 268 : 192);
+      if (i !== 1) approx(h, width === 1440 ? 230 : 176);
+      if (group.length === 1) {
+        assert.ok((await box(frames.nth(1))).height > f.height * 3);
+        const label = frames.nth(i).locator('.stage-label b');
+        assert.equal(await label.getAttribute('title'), labels[i]);
+        assert.equal(await label.innerText(), labels[i]);
+      }
       for (const seq of group) {
         const b = await box(node(page, interleaved[seq - 1].event_id));
         assert.ok(f.x < b.x && f.right > b.right && f.y < b.y && f.bottom > b.bottom, '#' + seq);
@@ -1241,10 +1252,10 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   assert.equal(await page.locator('#connection').getAttribute('aria-label'), 'Service online');
   assert.equal(await page.locator('#fit').innerText(), 'Fit');
   assert.equal(await page.locator('#minimap').getAttribute('aria-label'), 'Canvas minimap');
-  assert.equal(await page.locator('#topic-prev').getAttribute('aria-label'), 'Scroll topics left');
+  assert.equal(await page.locator('#topic-prev').getAttribute('aria-label'), 'Scroll stages left');
   assert.ok(await page.locator('#topic-prev').isHidden());
   assert.ok(await page.locator('#topic-next').isHidden());
-  assert.match(await frame(page, topics[1]).innerText(), /Topic · 修复失效链接/);
+  assert.match(await frame(page, topics[1]).innerText(), /^修复失效链接/);
   const toggle = node(page, 'e08').locator('.branch-toggle');
   assert.match(await toggle.innerText(), /3 lanes/);
   assert.match(await node(page, 'e03').locator('.branch-toggle').innerText(), /2 options/);
@@ -1277,7 +1288,7 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   await page.locator('#query').fill(taskId);
   await language.click();
   assert.equal(await page.locator('#query').inputValue(), taskId);
-  assert.match(await page.locator('#sidebar').innerText(), /任务主题/);
+  assert.match(await page.locator('#sidebar').innerText(), /项目与任务/);
   await page.locator('#sidebar-toggle').click();
   await page.locator('#settings').click();
   await page.getByRole('checkbox', { name: '问答', exact: true }).check();
@@ -1296,4 +1307,165 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
     await page.setViewportSize({ width, height: 900 });
     await checkViewport(page);
   }
+});
+
+const projectCard = (page: Page, id: string) => page.locator('.project-node[data-task-id="' + id + '"]');
+
+test('项目树只读列表摘要，支持任务分叉、预览、下钻、面包屑、Esc 和跨层已读', async t => {
+  const { newPage, submit, detailRequests } = await setup(t);
+  await submit(...sample, ...fixture('demo/project-zh.ndjson'));
+  const page = await newPage(1440, false, '/?source=demo#canvas');
+  const root = projectCard(page, 'docs-move');
+  await root.waitFor();
+  const url = () => new URL(page.url());
+  const name = '帮助中心迁移';
+  const initial = await camera(page);
+  assert.equal(url().searchParams.get('project'), name);
+  assert.equal(url().searchParams.get('task'), null);
+  assert.equal(await page.locator('.project-node').count(), 4);
+  assert.equal(await page.locator('#minimap .map-node').count(), 4);
+  assert.equal(await page.locator('#links path').count(), 3);
+  assert.equal(await edge(page, 'docs-move', 'docs-index').count(), 1);
+  assert.equal(await edge(page, 'docs-index', 'docs-localize').count(), 1);
+  const abandoned = edge(page, 'docs-move', 'docs-suggest');
+  assert.notEqual(await abandoned.evaluate(el => getComputedStyle(el).strokeDasharray), 'none');
+  assert.equal(await page.locator('#links [data-from="docs-suggest"]').count(), 0);
+  assert.match(await root.innerText(), /3 阶段 · 15 节点/);
+  assert.match(await root.locator('.project-evidence').innerText(), /240/);
+  assert.equal(await root.locator('.project-unread').innerText(), '+15');
+  const active = projectCard(page, 'docs-localize');
+  assert.match(await active.locator('.project-issues').innerText(), /1/);
+  await active.locator('.project-preview').click();
+  const preview = page.locator('#hud-panel[data-preview]');
+  assert.match(await preview.innerText(), /docs-index/);
+  await page.locator('#lang-toggle').click();
+  assert.match(await preview.innerText(), /Next/);
+  assert.match(await page.locator('#task-name').innerText(), /Task Map/);
+  assert.deepEqual(await camera(page), initial);
+  await escape(page);
+  await root.click({ button: 'right' });
+  assert.match(await preview.innerText(), /240/);
+  await escape(page);
+  await page.locator('#zoom-in').click();
+  assert.ok((await camera(page)).zoom > initial.zoom);
+  await page.locator('#fit').click();
+  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(detailRequests, []);
+  await root.locator('.project-open').click();
+  await node(page, 'e07').waitFor();
+  await settled(page);
+  assert.equal(url().searchParams.get('task'), taskId);
+  assert.equal(url().searchParams.get('project'), name);
+  assert.equal(await page.locator('.stage-frame').count(), 3);
+  assert.equal(await page.locator('#minimap .map-node').count(), 15);
+  await page.locator('#lang-toggle').click();
+  for (const width of [320, 390, 541, 760, 768, 931, 1101, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkViewport(page);
+    assert.ok((await box(page.locator('#project-back'))).width >= 40);
+    assert.ok(await page.locator('#task-name b').evaluate(el => el.scrollWidth <= el.clientWidth),
+      '面包屑保留短任务 ID，长项目名可截断 ' + width);
+  }
+  await node(page, 'e07').click();
+  const panel = await inspector(page, 'e07');
+  assert.equal(await panel.locator('.original').innerText(), sample[6].text);
+  await escape(page);
+  assert.ok(await panel.isHidden());
+  await escape(page);
+  await settled(page);
+  assert.equal(url().searchParams.get('task'), taskId);
+  await escape(page);
+  await root.waitFor();
+  assert.equal(url().searchParams.get('task'), null);
+  await settled(page);
+  await root.locator('.project-open').click();
+  await mark(page).click();
+  await page.locator('#project-back').click();
+  await root.waitFor();
+  assert.equal(await root.locator('.project-unread').count(), 0);
+  assert.equal(url().searchParams.get('source'), 'demo');
+  assert.equal(url().hash, '#canvas');
+  await page.reload();
+  await root.waitFor();
+  assert.equal(await root.locator('.project-unread').count(), 0);
+  assert.ok(detailRequests.every(path => path === '/api/tasks/docs-move'));
+});
+
+test('项目与独立任务可折叠搜索、直接定位，英文样例无阶段前缀，保留独立任务旧链接', async t => {
+  const { newPage, submit } = await setup(t);
+  const english = fixture('demo/project-en.ndjson');
+  const old = fixture('tests/fixtures/legacy.ndjson');
+  await submit(...english, ...old);
+  const page = await newPage(1440, false, '/?task=' + old[0].task_id, 'en-US');
+  await settled(page);
+  assert.ok(await page.locator('#project-back').isHidden());
+  const sidebar = page.locator('#sidebar');
+  const drawer = page.locator('#sidebar-toggle');
+  await drawer.click();
+  assert.equal(await sidebar.locator('.standalone .task').count(), 1);
+  assert.match(await sidebar.locator('.standalone h2').innerText(), /Standalone/);
+  await sidebar.locator('.project-toggle').click();
+  assert.equal(await sidebar.locator('.task:visible').count(), 1);
+  await page.locator('#query').fill('Help Center Migration');
+  assert.equal(await sidebar.locator('.task:visible').count(), 4);
+  await sidebar.locator('.project-title').click();
+  const card = projectCard(page, taskId);
+  await card.waitFor();
+  await settled(page);
+  assert.ok(await sidebar.evaluate(el => (el as HTMLElement).inert));
+  assert.match(await card.innerText(), /3 stages · 15 nodes/);
+  assert.equal(new URL(page.url()).searchParams.get('project'), 'Help Center Migration');
+  assert.doesNotMatch(await page.locator('#canvas-world').innerText(), /[\u4e00-\u9fff]/);
+  await drawer.click();
+  await sidebar.locator('.task[data-task-id="docs-move"]').click();
+  await node(page, 'e01').waitFor();
+  await settled(page);
+  assert.deepEqual(await page.locator('.stage-label b').allInnerTexts(), ['Preparation', 'Link repair', 'QA and release']);
+  assert.deepEqual(await page.locator('.subtopic-go').allInnerTexts(), ['Preparation', 'Link repair', 'QA and release']);
+  await node(page, 'e03').click();
+  const panel = await inspector(page, 'e03');
+  assert.equal(await panel.locator('.detail').textContent(), english[2].detail);
+  assert.doesNotMatch(await panel.innerText(), /Subtopic|Topic ·|[\u4e00-\u9fff]/);
+  await page.locator('#project-back').click();
+  await card.waitFor();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await checkViewport(page);
+  await drawer.click();
+  await page.locator('#query').clear();
+  await sidebar.locator('.standalone .task').click();
+  await page.locator('.stage-label b').filter({ hasText: 'Default stage' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('project'), false);
+  assert.ok(await page.locator('#project-back').isHidden());
+});
+
+test('从任务返回项目树后，迟到的详情响应不能覆盖新视图', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample, ...fixture('demo/project-zh.ndjson'));
+  const page = await newPage(768, false, '/?task=docs-localize');
+  const back = page.locator('#project-back');
+  await back.waitFor();
+  const path = '**/api/tasks/docs-localize?after_seq=3';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(path, async route => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  const inflight = page.waitForRequest(path);
+  await submit({ v: 1, task_id: 'docs-localize', event_id: 'follow-up', actor: 'codex',
+    base_version: 3, type: 'progress', text: '翻译完成', next: '复核链接' });
+  const card = projectCard(page, 'docs-localize');
+  try {
+    await inflight;
+    await back.click();
+    await card.waitFor();
+  } finally {
+    const received = page.waitForResponse(path);
+    release();
+    await received;
+  }
+  await settled(page);
+  assert.equal(await card.locator('.project-unread').innerText(), '+4');
+  assert.equal(await page.locator('.stage-frame').count(), 0);
+  assert.equal(new URL(page.url()).searchParams.has('task'), false);
 });
