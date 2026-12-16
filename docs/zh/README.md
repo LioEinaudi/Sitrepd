@@ -276,7 +276,7 @@ sitrepd untrack
 
 页面约每 2 秒轮询列表，按 `after_seq` 补齐当前任务。断线保留最后画面并尝试重连。进行中或待答任务超过静默阈值时提示“状态未知”，保留最后自报状态。
 
-**新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，用 `defineModule` 声明 `id`、`title`、`icon`、`select` 和 `render`，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性 `visible`。使用文本节点渲染简报，执行 `npm run build` 并刷新。隐藏模块不删除历史。
+**新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，用 `defineModule` 声明 `id`、`title`、`icon`、`select` 和 `render`，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性 `visible`。使用文本节点渲染简报，执行 `npm run build` 并刷新。隐藏模块不删除历史。针对 Rust 后端新增 Web 模块时，还需在 [`rust/src/assets.rs`](../../rust/src/assets.rs) 的 `scripts!` 中注册不含扩展名的模块名，运行 `npm run build:rust`，并重启 Rust 服务。
 
 ## 接口与故障处理
 

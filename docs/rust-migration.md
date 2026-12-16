@@ -1,6 +1,6 @@
 # Rust backend migration
 
-The reference is `origin/main` at `ad34cd25c54457fdf5007bbd10b157ada69894d9` (#9). The TypeScript entry points, package defaults, [protocol](protocol.md), [host setup](hosts.md) and Web client remain in place.
+The migration and benchmark baseline was `ad34cd25c54457fdf5007bbd10b157ada69894d9` (#9). The final compatibility run also includes the Sitrepd branding changes from `d602637` (#10). The TypeScript entry points, package defaults, [protocol](protocol.md), [host setup](hosts.md) and Web client remain in place.
 
 ## Acceptance matrix
 
@@ -15,24 +15,25 @@ The reference is `origin/main` at `ad34cd25c54457fdf5007bbd10b157ada69894d9` (#9
 | #9 handoff | Historical, compact, recent and full briefs. Preserve evidence, pending work, abandoned paths, pinned commands and safe encoded options. | Compare JSON and rendered handoffs, exercise prompt input |
 | Client and MCP | Three transport attempts with the same body. Only CLI automatic writes may rebase twice. Two flat tools with structured and text responses. Only opted-in writes can bootstrap. | Real SDK calls, lost response and invalid receipts |
 | Lifecycle | Bind before opening storage. Check directory, port, PID, start time, instance and token on managed shutdown. Never stop a foreground server. | Process tests, restart, stale owner and wrong-instance checks |
-| Web and replay | Shared index, incremental detail, instance changes and read-only asset routes. Bilingual demos replay via MCP. | Unmodified Playwright assertions, legacy fixture and split replay |
+| Web and replay | Shared index, incremental detail, instance changes and read-only asset routes. Bilingual demos replay via MCP. | Shared Playwright checks with actual server PID, legacy fixture, and split replay |
 
 ## Build and run
 
 Install a stable Rust toolchain with a native C compiler and the Node version required by package.json. In a fresh checkout run `npm ci` once. From the repository root, **`npm run build:rust`** runs the existing TypeScript build and then a locked Release build. The resulting executable is `rust/target/release/sitrepd-rust` (add `.exe` on Windows). Keep the shared Web build step when making UI changes.
 
 ```sh
-# Separate temporary demo services
+# Run each temporary demo in a separate terminal
 node dist/src/cli.js serve --temp --demo --seed --port 4417
 rust/target/release/sitrepd-rust serve --temp --demo --seed --port 4418
 
-# After stopping the demo, use an isolated persistent directory
-sitrepd-rust up --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
-sitrepd-rust mcp --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
-sitrepd-rust down --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
+# Stop the Rust demo before reusing its port for a persistent service
+rust/target/release/sitrepd-rust up --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
+
+# When finished, stop the managed service
+rust/target/release/sitrepd-rust down --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
 ```
 
-For persistent use choose an absolute, private data directory outside the checkout and use the same endpoint in every session. Put the executable on PATH or pass its absolute path as the host's MCP command. Supply `mcp` and its flags as separate arguments. `--auto-start` is opt-in. Both adapters retain the MCP server name `sitrepd`.
+For persistent use choose an absolute, private data directory outside the checkout and use the same endpoint in every session. The [MCP host](hosts.md#configure-the-mcp-adapter) launches the stdio adapter and keeps it running. Put `sitrepd-rust` on its PATH or pass the absolute executable path as `command`. Supply `mcp`, `--port`, `4418`, `--data-dir` and the expanded absolute directory path as separate arguments. `--auto-start` is opt-in. Both adapters retain the MCP server name `sitrepd`.
 
 The executable embeds the compiled modules, static assets, three NDJSON samples and the original Skill. Its runtime requires no Node, npm or Python. Git is required for pointer privacy checks in a checkout. On a Rust-only host the shared Skill and initialization fence still spell the generic command `sitrepd`. Provide that name in the host's private PATH if using those instructions. Generated Rust handoffs explicitly use `sitrepd-rust`. No aliases or host-wide settings are installed automatically.
 
@@ -63,7 +64,7 @@ The Rust target builds Release, runs Cargo tests, then runs the shared process s
 
 ## Validation and residual differences
 
-The Windows runs passed 124 TypeScript tests, 28 Rust unit tests, three Rust lifecycle integration tests and 27 browser tests per backend. The Rust black-box run passed all 63 checks, comprising 55 shared process tests, seven cross-language tests and one standalone deployment test. The last test copies only the executable to a temporary directory and limits PATH to that directory. It replayed 24 events across four tasks, installed the Skill and matched the Web assets and Skill byte for byte. Formatting, all-target Clippy with warnings denied and the locked Release build passed. Test inputs were synthetic. The older snapshots were constructed from v1 records and previous field layouts. No production backup was used.
+The Windows runs passed 125 TypeScript tests, 28 Rust unit tests, three Rust lifecycle integration tests and 27 browser tests per backend. The Rust black-box run passed all 63 checks, comprising 55 shared process tests, seven cross-language tests and one standalone deployment test. The last test copies only the executable to a temporary directory and limits PATH to that directory. It replayed 24 events across four tasks, installed the Skill and matched the Web assets and Skill byte for byte. Formatting, all-target Clippy with warnings denied and the locked Release build passed. Test inputs were synthetic. The older snapshots were constructed from v1 records and previous field layouts. No production backup was used.
 
 The review covered wrong-service pins, stale locks, parent checks, replay, malformed responses and shutdown. Two Windows-only native calls are isolated and documented. Clearing inheritance on the CLI's standard handles prevents detached daemons from keeping a calling process's pipes open. The health socket disables SYN retransmission on loopback and still requires explicit connection refusal before launching a daemon. If Winsock cannot set the option, its longer fallback deadline applies.
 

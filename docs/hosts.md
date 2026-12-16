@@ -12,6 +12,8 @@ Neither `up`, `restart`, nor `start` opens a browser window by default. Pass `--
 
 ## Configure the MCP Adapter
 
+The Node examples below are the default. To use the [optional Rust adapter](rust-migration.md#build-and-run), set `command` to the absolute path to `sitrepd-rust`, pass `mcp` as the first argument, optionally include `--auto-start`, and match the daemon’s `--port` and absolute `--data-dir`. Use separate `--port` and `--data-dir` values when running Node and Rust backends concurrently. The Rust build fingerprint is embedded at compile time.
+
 The examples below assume Sitrepd is installed at `/opt/sitrepd`. Replace that path with the absolute path on your machine. If your host cannot resolve `node` on `PATH`, set `command` to the absolute path of your Node.js binary.
 
 Merge the sample configuration into the **target project being reported on**, preserving any existing entries if the config file already exists. Each example registers a single MCP server named `sitrepd` targeting port `4317` and the default data directory `~/.local/share/sitrepd`. The adapter reads `write.token` directly from that directory. Never put the write token into config files, prompts, or tool arguments.

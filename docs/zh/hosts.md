@@ -12,6 +12,8 @@
 
 ## 准备 MCP 适配器
 
+默认采用下面的 Node 配置。使用[可选的 Rust 适配器](../rust-migration.md#build-and-run)时，将 `command` 设为 `sitrepd-rust` 的绝对路径，以 `mcp` 作为首个参数，按需加入 `--auto-start`，并让 `--port` 和 `--data-dir` 与守护进程一致。数据目录使用绝对路径。同时运行 Node 与 Rust 后端时，分别为两者设置独立的 `--port` 和 `--data-dir`。Rust 构建指纹在编译时嵌入。
+
 下面的路径假定本应用安装在 `/opt/sitrepd`，请改成你机器上的绝对路径。若宿主找不到 `node`，把 `command` 改成 Node 可执行文件的绝对路径。
 
 在**需要汇报的那个项目**中合并配置，目标文件存在时保留原有条目。示例只配置一个名为 `sitrepd` 的服务，使用端口 `4317` 和默认数据目录 `~/.local/share/sitrepd`。适配器从该目录自行读取写入凭据，不要把凭据放进配置、提示词或工具参数里。
