@@ -265,8 +265,19 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #help b { font-size: 18px; letter-spacing: -.05em }
 #help .source { color: var(--sub); font-size: 12px; border-left: 1px solid var(--dash); margin-left: 3px; padding-left: 12px }
 #help svg:last-child { width: 14px; height: 14px; color: var(--sub) }
-#subtopics, .zoom-controls { padding: 4px; gap: 1px }
-#subtopics { min-width: 0; max-width: min(32vw, 360px); overflow-x: auto; justify-content: flex-start; scrollbar-width: none }
+#topic-rail, .zoom-controls { padding: 4px; gap: 1px }
+#topic-rail { min-width: 0; max-width: min(32vw, 360px); gap: 0 }
+#topic-rail:has(#subtopics[hidden]) { display: none }
+#topic-rail > button { flex: none; width: 22px; height: 100%; font-size: 20px; line-height: 1; color: var(--sub) }
+#topic-rail:has(#topic-prev:enabled:not([hidden])) { --fade-left: 14px }
+#topic-rail:has(#topic-next:enabled:not([hidden])) { --fade-right: 14px }
+#subtopics {
+  display: flex; gap: 1px; min-width: 0; height: 100%; overflow-x: auto;
+  scrollbar-width: none; overscroll-behavior: contain; user-select: none;
+  mask-image: linear-gradient(to right, transparent, black var(--fade-left, 0px),
+    black calc(100% - var(--fade-right, 0px)), transparent);
+}
+#subtopics.dragging button { cursor: grabbing }
 #subtopics button, .zoom-controls button { height: 100%; min-width: 31px; border-radius: 16px; padding: 0 7px; flex: none }
 #subtopics .subtopic-go { font-size: 13px; display: block; padding: 0 11px; max-width: 145px }
 .zoom-controls { flex: none }
@@ -274,7 +285,7 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #fit { padding-inline: 9px 12px }
 .zoom-controls #camera-toggle { min-width: 26px; padding-inline: 5px; color: var(--sub) }
 #camera-toggle[aria-expanded=false] svg { transform: rotate(180deg) }
-#hud-bottom-right:has(#camera-toggle[aria-expanded=false]) :is(#minimap, #spotlight, #subtopics, .zoom-controls > :not(#camera-toggle)) { display: none }
+#hud-bottom-right:has(#camera-toggle[aria-expanded=false]) :is(#minimap, #spotlight, #topic-rail, .zoom-controls > :not(#camera-toggle)) { display: none }
 #spotlight[aria-pressed=true], #minimap-toggle[aria-pressed=true] {
   color: var(--sky); background: color-mix(in srgb, var(--sky) 10%, var(--paper));
 }
@@ -413,14 +424,14 @@ button.primary { padding-inline: 18px }
 @media (max-width: 1100px) {
   :root { --edge: 14px; --row: 38px }
   .dock, #modules { gap: 6px }
-  .pill:not(.square, #subtopics, .zoom-controls) { padding-inline: 11px; gap: 7px }
-  #hud-top-left { max-width: calc(100vw - 510px) }
+  .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 11px; gap: 7px }
+  #hud-top-left { max-width: calc(100vw - 570px) }
   #task-name b { max-width: 114px; flex-shrink: 1 }
   #task-name .goal { display: none }
-  #hud-bottom-right { max-width: calc(100vw - 254px) }
+  #hud-bottom-right { max-width: calc(100vw - 270px) }
 }
 @media (max-width: 930px) {
-  #hud-top-left { max-width: calc(100vw - 350px) }
+  #hud-top-left { max-width: calc(100vw - 400px) }
   .module-name, #spotlight span { display: none }
   #spotlight { width: var(--row); padding: 0; flex: none }
 }
@@ -431,13 +442,13 @@ button.primary { padding-inline: 18px }
   #task-name .goal { display: block }
   #task-name b { min-width: 65px; max-width: 120px }
   #task-summary { font-size: 12px }
-  .pill:not(.square, #subtopics, .zoom-controls) { padding-inline: 10px }
+  .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 10px }
   .module-name { display: inline }
   #help { gap: 5px }
   #help .source { display: none }
   #hud-bottom-right { max-width: calc(100vw - 152px) }
-  #subtopics {
-    position: absolute; bottom: calc(100% + 7px); right: 0; max-width: calc(100vw - 2 * var(--edge));
+  #topic-rail {
+    position: absolute; bottom: calc(100% + 7px); right: 0; width: max-content; max-width: calc(100vw - 2 * var(--edge));
   }
   #minimap { bottom: calc(200% + 13px) }
   #subtopics .subtopic-go { max-width: 122px; padding-inline: 6px; font-size: 12px }
@@ -485,7 +496,8 @@ button.primary { padding-inline: 18px }
 }
 @media (max-width: 460px) {
   #hud-top-right { max-width: calc(100vw - 20px) }
-  .pill:not(.square, #subtopics, .zoom-controls) { padding-inline: 8px; gap: 5px }
+  .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 8px; gap: 5px }
+  .module-name { display: none }
   #unread { padding-inline: 3px }
   .module .mono { font-size: 12px }
   #modules { overflow-x: auto; scrollbar-width: none; border-radius: 20px }
@@ -503,5 +515,5 @@ button.primary { padding-inline: 18px }
   .zoom-controls button, .zoom-controls #camera-toggle { min-width: 22px; padding: 0 3px }
   #zoom-value { min-width: 36px; font-size: 12px }
   #spotlight { width: 32px }
-  #subtopics, .zoom-controls { padding: 2px }
+  #topic-rail, .zoom-controls { padding: 2px }
 }

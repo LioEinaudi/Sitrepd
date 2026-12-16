@@ -1144,3 +1144,86 @@ test('连续子主题优先于会话分段，缺少子主题时可回退旧会�
   assert.equal(await buttons.first().getAttribute('aria-pressed'), 'false');
   assert.equal(await buttons.last().getAttribute('aria-pressed'), 'true');
 });
+
+test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且保留原始主题', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...interleaved);
+  const page = await newPage();
+  await unread(page, 25);
+  const groups = [
+    [1, 2], [3, 4, 5, 6, 7, 9, 10, 12, 13, 15, 23], [8, 11], [14], [16], [17, 18, 20], [19, 21], [22, 24, 25],
+  ];
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settled(page);
+    const frames = page.locator('.subtopic-frame');
+    const labels = groups.map(([n]) => interleaved[n - 1].subtopic);
+    assert.deepEqual(await frames.evaluateAll(els => els.map(el => el.getAttribute('data-subtopic'))), labels);
+    assert.deepEqual(await page.locator('.subtopic-go').allTextContents(), labels);
+    const nodes: Rect[] = [];
+    for (const [i, group] of groups.entries()) {
+      const f = await box(frames.nth(i));
+      const h = await frames.nth(i).evaluate(el => (el as HTMLElement).offsetHeight);
+      if (i !== 1) approx(h, width === 1440 ? 268 : 192);
+      for (const seq of group) {
+        const b = await box(node(page, interleaved[seq - 1].event_id));
+        assert.ok(f.x < b.x && f.right > b.right && f.y < b.y && f.bottom > b.bottom, '#' + seq);
+        assert.ok(nodes.every(other => separate(other, b)), '节点重叠 #' + seq);
+        nodes.push(b);
+      }
+    }
+    if (width === 1440) {
+      await page.locator('.subtopic-go').nth(1).click();
+      await settled(page);
+      await node(page, 'e23').click();
+      const card = await inspector(page, 'e23');
+      assert.match(await card.locator('.signature').innerText(), /全量验收/);
+      await page.locator('#fit').click();
+      await settled(page);
+    }
+  }
+});
+
+test('溢出快捷条支持滚轮、拖拽与箭头，滚动不会缩放或定位画布', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...interleaved);
+  const page = await newPage();
+  await unread(page, 25);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const rail = page.locator('#subtopics');
+  const prev = page.locator('#topic-prev');
+  const next = page.locator('#topic-next');
+  const start = await camera(page);
+  await next.waitFor();
+  assert.ok(await prev.isDisabled());
+  const left = () => rail.evaluate(el => el.scrollLeft);
+  await rail.hover();
+  await page.mouse.wheel(0, 60);
+  await page.waitForFunction(() => document.querySelector('#subtopics')!.scrollLeft >= 59);
+  await page.mouse.wheel(-60, 0);
+  await page.waitForFunction(() => document.querySelector('#subtopics')!.scrollLeft === 0);
+  const first = await box(rail.locator('button').first());
+  const x = first.right - 12, y = first.y + first.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 40, y, { steps: 4 });
+  await page.mouse.up();
+  approx(await left(), 40);
+  const max = await rail.evaluate(el => el.scrollWidth - el.clientWidth);
+  for (const [arrow, end] of [[next, max], [prev, 0]] as const) {
+    while (Math.abs(await left() - end) > 1) {
+      const distance = Math.abs(await left() - end);
+      await arrow.click();
+      assert.ok(Math.abs(await left() - end) < distance);
+    }
+    await arrow.and(page.locator(':disabled')).waitFor();
+  }
+  approx(await left(), 0);
+  assert.deepEqual(await camera(page), start);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 2, y);
+  await page.mouse.up();
+  assert.notDeepEqual(await camera(page), start);
+  assert.equal(await rail.locator('button').first().getAttribute('aria-pressed'), 'true');
+});
