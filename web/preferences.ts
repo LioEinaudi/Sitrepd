@@ -70,13 +70,15 @@ export function setupTheme() {
   return labels;
 }
 
-function cursor(task: Summary) {
+type Identity = Pick<Summary, 'task_id' | 'started_at'>;
+
+function cursor(task: Identity) {
   return `sitrepd:seen:${task.started_at}:${task.task_id}`;
 }
 
 type Cursor = { seq: number; event_id: string; received_at: string; instance: string };
 
-function readCursor(task: Summary): Cursor | undefined {
+function readCursor(task: Identity): Cursor | undefined {
   try {
     const entry = JSON.parse(get(cursor(task)) ?? 'null');
     if (Number.isSafeInteger(entry?.seq) && entry.seq > 0) return entry;
@@ -109,8 +111,8 @@ export function setupSidebar(beforeOpen: () => void) {
   const isMac = navigator.platform.startsWith('Mac');
   sidebar.querySelector('kbd')!.textContent = isMac ? '⌘ B' : 'Ctrl B';
   function labels() {
-    toggle.title = t('切换主题栏 (Ctrl / ⌘ B)', 'Toggle tasks (Ctrl / ⌘ B)');
-    toggle.setAttribute('aria-label', sidebar.inert ? t('展开主题栏', 'Show tasks') : t('收起主题栏', 'Hide tasks'));
+    toggle.title = t('切换项目与任务栏 (Ctrl / ⌘ B)', 'Toggle projects and tasks (Ctrl / ⌘ B)');
+    toggle.setAttribute('aria-label', sidebar.inert ? t('展开项目与任务栏', 'Show projects and tasks') : t('收起项目与任务栏', 'Hide projects and tasks'));
   }
   function set(collapsed: boolean) {
     if (!collapsed) beforeOpen();

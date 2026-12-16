@@ -159,7 +159,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
   border-color: var(--ink); box-shadow: inset 0 0 0 .6px var(--ink), 0 0 0 5px var(--halo), 0 3px 12px #11141814;
 }
 .spotlight .node:not([data-type=problem], [data-type=decision], [data-type=resolve], [data-outcome], .selected),
-.spotlight #links path:not(.merge, .troubleshooting) { opacity: .24 }
+.spotlight #links path:not(.merge, .troubleshooting, .project-link) { opacity: .24 }
 .spotlight .node:focus-within { opacity: 1 }
 
 .node-open {
@@ -251,8 +251,14 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 .square { width: var(--row); padding: 0; flex-shrink: 0 }
 .square svg { width: 18px; height: 18px }
 #lang-toggle { font-size: 13px; font-weight: 650 }
-#hud-top-left { max-width: min(620px, calc(100vw - 680px)) }
+#hud-top-left { max-width: min(800px, calc(100vw - 650px)) }
 .task-pill { min-width: 0; gap: 11px; padding-inline: 8px 14px }
+#project-back { flex: none; min-width: 40px; max-width: 32%; color: var(--sky); font-weight: 600; border-radius: 22px }
+#project-back span, .project-title b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#project-back[hidden] + .crumb-slash { display: none }
+.crumb-slash, .map-label { color: var(--sub) }
+.task-pill:has(#project-back:not([hidden])) { gap: 5px }
+#task-name .map-label { flex: none; font-size: 12px }
 #task-summary { min-width: 0; padding-inline: 6px; border-radius: 20px }
 #task-summary[aria-expanded=true] { background: var(--hover) }
 #task-name { min-width: 0 }
@@ -339,6 +345,9 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #task-popover .line span { flex: none }
 #hud-panel, #node-inspector { right: var(--edge) }
 #hud-panel { max-height: min(56dvh, calc(100dvh - var(--panel-top) - 78px)); padding-top: 0 }
+#hud-panel[data-preview] .original { margin: 8px 0 }
+#hud-panel[data-preview] .primary { margin-top: 14px }
+#hud-panel[data-preview] h2 { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
 .dismiss, .count { margin-left: auto }
 .panel-title, .archive-head {
   position: sticky; top: 0; background: var(--paper); padding: 12px 0 8px; z-index: 1;
@@ -407,6 +416,12 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 }
 nav { overflow-y: auto }
 .group h2 { font-size: 13px; color: var(--sub); margin: 19px 10px 6px }
+.project-row { gap: 2px; margin-top: 10px }
+.project-toggle[aria-expanded=false] svg { transform: rotate(-90deg) }
+.project-title { flex: 1; min-width: 0; justify-content: start; font-size: 14px; padding-inline: 9px }
+.project-title svg { color: var(--sky) }
+.project-title[aria-current=true] { background: var(--bg); color: var(--sky) }
+.project-row + .task-list { margin-left: 14px; padding-left: 9px; border-left: 1px solid var(--line) }
 .empty-group { padding: 4px 26px }
 .task { display: block; text-align: left; width: 100%; padding: 10px 12px; margin: 2px 0 }
 .task[aria-current=true] { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line) }
@@ -432,13 +447,18 @@ button.primary { padding-inline: 18px }
   :root { --edge: 14px; --row: 38px }
   .dock, #modules { gap: 6px }
   .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 11px; gap: 7px }
-  #hud-top-left { max-width: calc(100vw - 570px) }
+  #hud-top-left { max-width: calc(100vw - 538px) }
+  .task-pill:has(#project-back:not([hidden])) { gap: 2px; padding-inline: 4px }
+  #project-back { max-width: 26%; min-width: 26px; padding-inline: 2px; gap: 3px }
+  #project-back:not([hidden]) ~ #task-summary { padding-inline: 2px }
+  #project-back:not([hidden]) ~ #unread { padding-inline: 3px }
+  #task-name { gap: 5px }
   #task-name b { max-width: 114px; flex-shrink: 1 }
   #task-name .goal { display: none }
   #hud-bottom-right { max-width: calc(100vw - 270px) }
 }
 @media (max-width: 930px) {
-  #hud-top-left { max-width: calc(100vw - 400px) }
+  #hud-top-left { max-width: calc(100vw - 368px) }
   .module-name, #spotlight span { display: none }
   #spotlight { width: var(--row); padding: 0; flex: none }
 }
@@ -447,7 +467,7 @@ button.primary { padding-inline: 18px }
   #hud-top-left { max-width: calc(100vw - 2 * var(--edge)) }
   #hud-top-right { top: 53px }
   #task-name .goal { display: block }
-  #task-name b { min-width: 65px; max-width: 120px }
+  #task-name b { min-width: 70px; max-width: 120px }
   #task-summary { font-size: 12px }
   .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 10px }
   .module-name { display: inline }
@@ -467,9 +487,9 @@ button.primary { padding-inline: 18px }
   }
 }
 @media (max-width: 540px) {
+  #task-name .map-label { font-size: 11px }
   #task-name .goal, #help b, #help svg:last-child { display: none }
   #task-name b { font-size: 13px; min-width: 0 }
-  #task-name { gap: 5px }
   #demo, #unread { font-size: 11px }
   #hud-bottom-right { max-width: calc(100vw - 57px); gap: 4px }
   #modules:has(> :nth-child(3)) .module-name { display: none }
@@ -520,6 +540,7 @@ button.primary { padding-inline: 18px }
   .notices { width: 100% }
 }
 @media (max-width: 380px) {
+  .task-pill:has(#project-back:not([hidden])) #demo { display: none }
   .zoom-controls .divider { display: none }
   .zoom-controls button, .zoom-controls #camera-toggle { min-width: 22px; padding: 0 3px }
   #zoom-value { min-width: 36px; font-size: 12px }
