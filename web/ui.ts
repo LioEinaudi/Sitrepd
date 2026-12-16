@@ -58,6 +58,7 @@ const shapes = {
   terminal: 'm4 6 6 6-6 6m8 0h8',
   split: 'M5 5v5a6 6 0 0 0 6 6h9m-4-4 4 4-4 4M5 20v-2M20 5h-4a6 6 0 0 0-5 3',
   stack: 'M3 5h18M3 12h18M3 19h18',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   file: 'M5 3h10l4 4v14H5ZM9 11h6m-6 5h4M14 3v5h5',
   shield: 'm12 2 8 3v6q0 7-8 11-8-4-8-11V5ZM9 12l2 2 4-4',
   inbox: 'M2 14 6 4h12l4 10v6H2Zm0 0h6l2 3h4l2-3h6',

@@ -58,6 +58,7 @@ async function eventBody(req: IncomingMessage): Promise<unknown> {
 const assets = new Map([
   ['/', 'text/html'],
   ['/style.css', 'text/css'],
+  ['/project.css', 'text/css'],
   ['/manifest.webmanifest', 'application/manifest+json'],
   ['/icon.svg', 'image/svg+xml'],
 ]);

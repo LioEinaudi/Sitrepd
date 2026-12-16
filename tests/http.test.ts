@@ -115,10 +115,11 @@ test('画布入口与各前端模块保留同源限制，网页无法获取凭�
   const scripts = (await readdir('web')).filter(name => name.endsWith('.ts') && !name.endsWith('.d.ts'))
     .map(name => '/' + name.replace(/\.ts$/, '.js'));
   assert.ok(scripts.includes('/app.js'));
-  for (const path of ['/', '/style.css', ...scripts]) {
+  for (const path of ['/', '/style.css', '/project.css', ...scripts]) {
     const page = await send(path);
     assert.ok(page.content.length > 0);
     if (path.endsWith('.js')) assert.match(String(page.headers['content-type']), /^text\/javascript/);
+    if (path.endsWith('.css')) assert.match(String(page.headers['content-type']), /^text\/css/);
     assert.equal(page.headers['cross-origin-resource-policy'], 'same-origin');
     assert.match(String(page.headers['content-security-policy']), /default-src 'self'/);
   }
