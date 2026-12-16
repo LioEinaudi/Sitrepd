@@ -54,13 +54,18 @@ async function eventBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-// Only serve the entry page, stylesheet and compiled browser modules.
+const assets = new Map([
+  ['/', 'text/html'],
+  ['/style.css', 'text/css'],
+  ['/manifest.webmanifest', 'application/manifest+json'],
+  ['/icon.svg', 'image/svg+xml'],
+]);
+
 async function asset(path: string, res: ServerResponse) {
   let file: URL;
-  let type: string;
-  if (path === '/' || path === '/style.css') {
-    file = new URL('../../web/' + (path === '/' ? 'index.html' : 'style.css'), import.meta.url);
-    type = path === '/' ? 'text/html' : 'text/css';
+  let type = assets.get(path);
+  if (type) {
+    file = new URL('../../web' + (path === '/' ? '/index.html' : path), import.meta.url);
   } else if (/^\/[a-z0-9-]+\.js$/.test(path)) {
     file = new URL('../web' + path, import.meta.url);
     type = 'text/javascript';

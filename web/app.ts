@@ -14,13 +14,21 @@ const groups = [
 ];
 
 let tasks: Summary[] = [];
-let selected = '';
+let selected = new URL(location.href).searchParams.get('task') ?? '';
 let current: Detail | undefined;
 let instance = '';
 let staleMs = Infinity;
 let clockOffset = 0;
 let requestId = 0;
 let timer: number;
+
+function selectTask(taskId: string) {
+  selected = taskId;
+  current = undefined;
+  const url = new URL(location.href);
+  url.searchParams.set('task', taskId);
+  history.replaceState(history.state, '', url);
+}
 
 function renderNav() {
   const term = query.value.toLowerCase().trim();
@@ -34,8 +42,7 @@ function renderNav() {
       const task = button('task', t.task_id + ' ' + t.goal, () => {
         dismiss();
         if (selected === t.task_id) return;
-        selected = t.task_id;
-        current = undefined;
+        selectTask(t.task_id);
         showEmpty(true);
         renderNav();
         void poll();
@@ -93,7 +100,6 @@ async function poll() {
     if (!tasks.length) {
       if (changed || !instance) {
         instance = index.instance;
-        selected = '';
         current = undefined;
         showEmpty(false);
         renderNav();
@@ -104,8 +110,7 @@ async function poll() {
     let summary = tasks.find(t => t.task_id === selected);
     if (!summary) {
       summary = tasks.find(t => t.status === 'waiting') ?? tasks.find(t => t.status === 'running') ?? tasks[0];
-      selected = summary?.task_id ?? '';
-      current = undefined;
+      selectTask(summary.task_id);
     }
     if (!current || instance !== index.instance || current.version !== summary.version || current.started_at !== summary.started_at ||
         current.updated_at !== summary.updated_at || !offline.hidden) {
