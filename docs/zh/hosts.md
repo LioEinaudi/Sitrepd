@@ -86,14 +86,15 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 
 ### 跨 Agent 接力、续单与随时停报
 
-日常长任务中，主 Agent 和子 Agent 都可以用 CLI（`sitrepd` 或绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP 汇报。`start` 支持可选 `--project <项目名>` 和 `--parent-task <父任务ID>`，无 `--task` 默认新建任务，在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（同时记录 `project`），在 Git 仓库内自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`（需 `git` 可用验证已忽略）。`sitrepd use <task_id>` 也会在指针中记住绑定任务的 `project`，后续上报命令省略 `--task` 时仅从匹配当前服务的指针选任务。`parent_task` 必须指向已存在的前置任务，双方都指定项目时须同项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`（区别于任务内指向事件节点的 `--parent`）。未指定项目的任务归入**独立任务**。
+日常长任务中，主 Agent 和子 Agent 都可以用 CLI（`sitrepd` 或绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP 汇报。CLI 上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK`（选中的环境值无效即报错）> 匹配服务的工作区指针。`start` 支持可选 `--project <项目名>` 和 `--parent-task <父任务ID>`，无显式和环境 ID 时自动生成新 ID，绝不根据指针选服务或复用任务 ID；在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（同时记录 `project`），并在 Git 仓库内自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`（需 `git` 可用验证已忽略）。启动并行任务建议 `start --no-bind` 配合新 `--task` 保留主绑定；正常 `start` 改绑另一 `running`/`waiting` 任务时会提示原 ID。多会话 CLI 上报建议用 `--task=<id>` 或为每个会话单独设置 `SITREPD_TASK=<id>` 固定后续上报（`SITREPD_TASK` 仅用于 CLI，不作用于 MCP），续单前清除旧环境值或显式传新 `--task`。`sitrepd use <task_id>` 也会在指针中记住绑定任务的 `project`，主干阶段显式切换 `--subtopic` 后同步当前匹配指针，后续省略 `--subtopic` 优先服务端阶段。`parent_task` 必须指向已存在的前置任务，双方都指定项目时须同项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`（区别于任务内指向事件节点的 `--parent`）。未指定项目的任务归入**独立任务**。
 
-- **先 `resume`，再共享同一 `running` 任务** — 工作区存在 `.sitrepd/current.json` 时，新会话先运行 `sitrepd resume`（别名 `brief`）读取接力简报（含 `project`、`parent_task`、`base_version`、按阶段分组的采纳成果、`dropped` 路径、未解问题、待回答与下一步）。Codex、Claude Code 及其他支持 CLI/MCP 的 Agent 共享同一本地服务与工作区绑定，各自用 `--actor codex` 或 `--actor claude-code` 续报同一 `running` 任务。MCP 通道在 `report_event` 中传入 `actor`；`get_task` 保持原始字段（`project`、`parent_task`、`version`、`status`、`stage_count`、`problem_counts`、`open_problems`、`pending_ask`、`next` 与 `events`），且 MCP 不管工作区指针。排查 `INVALID_PARENT_ID` 时应使用 `get_task`（因 `resume` 会省略未定分支）。
+- **先 `resume`，再共享同一 `running` 任务** — `sitrepd resume`（别名 `brief`）按显式位置 ID > `SITREPD_TASK` > 同服务指针定位任务；无目标时自动选择唯一活跃（`running`/`waiting`）任务，否则列出候选。工作区存在 `.sitrepd/current.json` 时，新会话先运行 `sitrepd resume` 读取接力简报（含主干 `actor`、`project`、`parent_task`、`base_version`、按阶段分组的采纳里程碑与 `dropped` 路径及其 `actor`/`seq`——最近 5 条里程碑保留完整 `detail`，更早保留至多 240 字与省略号——以及未解问题、待回答与下一步）。Codex、Claude Code 及其他支持 CLI/MCP 的 Agent 共享同一本地服务与工作区绑定，各自用 `--actor codex` 或 `--actor claude-code` 续报同一 `running` 任务。MCP 通道在 `report_event` 中传入 `actor`；`get_task` 保持原始字段（`project`、`parent_task`、`version`、`status`、`stage_count`、`problem_counts`、`open_problems`、`pending_ask`、`next`、可选 `subagent_states`——按分支名记录 `event_id`/`seq`/`actor`/`text`/`next`/`outcome?`/`updated_at`——与 `events`），且 MCP 不管工作区指针。排查 `INVALID_PARENT_ID` 时仍须使用 `get_task` 核查父节点（`resume` 将活跃子代理单列，采纳区不包含未采纳的子代理进展，简报不包含完整原始历史）。
+- **子代理汇报边界** — 携带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID。子代理仅允许 `progress`、`problem`、`decision`、`resolve`；给 `ask`、`answer`、`finish` 加 `subagent` 在 HTTP / CLI / MCP 均返回 `403 SUBAGENT_FORBIDDEN`，状态与版本不变（这是按声明字段约束，不是身份认证）。仅主 Agent 管理待答或结案，分支先上报进展由主 Agent 汇总。主干 `actor`、`next`、`subtopic` 不受子代理影响，分支仍推进版本、`last_event`/`updated_at` 与问题状态（不能带未解决问题 `done`）。
 - **`waiting` 状态规则** — 仅在确需用户决定时提交 `ask`。任务处于 `waiting` 时，须在**原宿主会话**等待真实答复后再提交 `answer --ref <id>`，不准虚构答复或直接提交 `progress`。
-- **绑定任务已终态时的自动续单** — 若工作区绑定的任务已为 `done` / `failed` / `cancelled`，在有实质新工作时，接手 Agent 按简报提示自动执行 `sitrepd start "<新目标>" --project "<原项目>" --parent-task "<上个任务ID>" --actor "<your-agent>" --next "<第一步>"` 关联续单，原任务无项目时省略 `--project`。若项目名含特殊字符，提示命令会使用占位符而原值保留在 JSON 中，使用同一服务时也可省略 `--project` 沿用匹配指针。若使用自定义服务，`start` 仍须显式指定同一 `--port` 和 `--data-dir`（必要时附 `--workspace`），因为 `up`、`restart`、`down`、`start`、`mcp` 和 `replay` 均不会用工作区指针选服务（选定服务后，若指针同端口且同数据目录，`start` 可沿用 `project`，但 `--parent-task` 绝不沿用）。
-- **`resume` 只读与 `--json` 字段** — `resume` 本身只读且不会建单；显式按 `task_id` 回看（`sitrepd resume <task_id>`）不会提示续单。`resume --json` 新增 `ended`（布尔值）与 `follow_up_hint`（仅隐式选中工作区绑定的终态任务时返回 `parent_task`、`project` 或 `null`、`command`，其余情况为 `null`）。
+- **绑定任务已终态时的自动续单** — 若工作区绑定的任务已为 `done` / `failed` / `cancelled`，在有实质新工作时，接手 Agent 按简报提示自动执行 `unset SITREPD_TASK && sitrepd start "<新目标>" --project "<原项目>" --parent-task "<上个任务ID>" --actor "<your-agent>" --next "<第一步>"`（或显式传 `--task "<新任务ID>"`，原任务无项目时省略 `--project`）关联续单。接力、续单与 `untrack` 提示模板会自动补齐非默认 `--port` / `--data-dir` 与显式异地 `--workspace`，不安全路径或含特殊字符的项目名使用占位符而原值保留在 JSON 中；使用同一服务时也可省略 `--project` 沿用匹配指针。`up`、`restart`、`down`、`start`、`mcp` 和 `replay` 均不会用工作区指针选服务（`start` 也不会从指针复用任务 ID；选定服务后，若指针同端口且同数据目录，`start` 可沿用 `project`，但 `--parent-task` 绝不沿用）。
+- **`resume` 只读与 `--json` 字段** — `resume` 本身只读且不会建单；显式位置 ID 回看历史（`sitrepd resume <task_id>`）不会提示续单。`resume --json` 包含 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（未标 `adopted`/`dropped` 的分支）、`handoff_command`、`ended`（布尔值）与 `follow_up_hint`（仅隐式选中工作区绑定的终态任务时返回 `parent_task`、`project` 或 `null`、`command` 与 `untrack_command`，其余情况为 `null`）。
 - **保持 `running` 与结案时机** — 迭代中单次回复、阶段交付或提交仅上报 `progress`，附 `--detail` 验证结果和 `--next`，保持任务 `running`（不要每轮开新任务）。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
-- **随时停报（`sitrepd untrack`）** — `sitrepd untrack [--workspace <目录>]` 仅移除已校验的 `.sitrepd/current.json`，不删除项目规则、服务数据或历史，也不结束任务；后续普通对话停止自动上报。
+- **随时停报（`sitrepd untrack`）** — `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <目录>]` 支持以端口和数据目录核对绑定，依旧仅移除已校验的 `.sitrepd/current.json` 指针，不删除项目规则、服务数据或历史，也不结束任务；后续普通对话停止自动上报。
 
 ### 推荐分阶段命令流程
 
@@ -124,10 +125,12 @@ sitrepd progress "完成刷新令牌链路梳理" --actor "codex" --detail "14 �
 sitrepd progress "完成 15 分钟短时效 JWT 签发" --actor "claude-code" --detail "认证套件 28/28 项测试通过" --next "等待用户验收"
 ```
 
-下面这条续单命令仅在绑定任务已结束（`done`、`failed` 或 `cancelled`）且有实质新工作时单独执行。请将 `"<previous_task_id>"` 替换为实际的上一任务 ID，切勿与上面的 `running` 命令整块复制运行，避免误建新任务。
+下面这条续单命令仅在绑定任务已结束（`done`、`failed` 或 `cancelled`）且有实质新工作时单独执行。请将 `"<previous_task_id>"` 替换为实际的上一任务 ID，先清除旧 `SITREPD_TASK`（仅用于 CLI）或显式传新 `--task`，切勿与上面的 `running` 命令整块复制运行，避免误建新任务。
 
 ```sh
 # 仅限绑定任务已终态（done/failed/cancelled）时关联续单
+# 先清除旧 SITREPD_TASK（仅用于 CLI），或显式传 --task "<new_task_id>"
+unset SITREPD_TASK
 sitrepd start "新增令牌吊销接口" --project "认证服务" --parent-task "<previous_task_id>" --actor "claude-code" --next "设计吊销存储表结构"
 ```
 
