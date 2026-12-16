@@ -1,0 +1,548 @@
+//! The service owns a single connection. Keep the version check, event and
+//! snapshot in one transaction, even when a caller retries a lost receipt.
+use crate::protocol::{AppError, Snapshot, advance, branch_state, parse_payload};
+use chrono::{SecondsFormat, Utc};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use serde_json::{Map, Value, json};
+use std::{collections::HashMap, path::Path, time::Duration};
+
+const SCHEMA: &str = "
+          CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL,
+            snapshot TEXT NOT NULL
+          ) STRICT;
+          CREATE TABLE events (
+            task_id TEXT NOT NULL REFERENCES tasks(task_id) DEFERRABLE INITIALLY DEFERRED,
+            seq INTEGER NOT NULL CHECK(seq > 0),
+            event_id TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY (task_id, seq),
+            UNIQUE (task_id, event_id)
+          ) STRICT, WITHOUT ROWID;
+          PRAGMA user_version = 1;";
+
+impl From<rusqlite::Error> for AppError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+                Self::new(503, "STORE_BUSY", "数据库繁忙，请稍后重试")
+            }
+            // Never place database paths, SQL errors or stored text on the wire.
+            _ => Self::internal(),
+        }
+    }
+}
+
+pub struct Store {
+    db: Connection,
+    legacy: HashMap<String, Snapshot>,
+}
+
+impl Store {
+    pub fn open(path: &Path, exclusive: bool) -> Result<Self, AppError> {
+        let mut db = Connection::open(path)?;
+        if exclusive {
+            db.busy_timeout(Duration::ZERO)?;
+            db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")?;
+        }
+        db.busy_timeout(Duration::from_secs(1))?;
+        db.execute_batch("PRAGMA foreign_keys = ON")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
+            0 => tx.execute_batch(SCHEMA)?,
+            1 => {}
+            _ => {
+                return Err(AppError::new(
+                    500,
+                    "UNSUPPORTED_DATABASE",
+                    "不支持此数据库版本，请检查应用版本和备份",
+                ));
+            }
+        }
+        tx.commit()?;
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+        Ok(Self {
+            db,
+            legacy: HashMap::new(),
+        })
+    }
+
+    pub fn report(&mut self, raw: &Value) -> Result<Value, AppError> {
+        let (mut event, payload) = parse_payload(raw)?;
+        let task = event["task_id"].as_str().ok_or_else(AppError::internal)?;
+        let id = event["event_id"].as_str().ok_or_else(AppError::internal)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = snapshot(&tx, &mut self.legacy, task)?;
+        let version = previous.as_ref().map_or(0, |s| s.version);
+        let conflict = |code, message| AppError {
+            version: Some(version),
+            ..AppError::new(409, code, message)
+        };
+        let existing = tx
+            .prepare_cached("SELECT seq, payload FROM events WHERE task_id = ? AND event_id = ?")?
+            .query_row([task, id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        if let Some((seq, old)) = existing {
+            if old != payload {
+                return Err(conflict("EVENT_ID_CONFLICT", "相同事件 ID 已用于不同内容"));
+            }
+            tx.commit()?;
+            return Ok(json!({"task_id": task, "event_id": id, "seq": seq,
+                "version": version, "duplicate": true}));
+        }
+        if event["base_version"] != version {
+            return Err(conflict(
+                "VERSION_CONFLICT",
+                "请用 get_task 同步版本后再提交",
+            ));
+        }
+        check_parent(&tx, task, &event)?;
+
+        // The accepted base_version has already passed the JS safe integer check.
+        let seq = version as i64 + 1;
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let receipt = json!({"task_id": task, "event_id": id, "seq": seq, "version": seq, "duplicate": false});
+        event["seq"] = seq.into();
+        event["received_at"] = Value::from(now.as_str());
+        let state = advance(previous, event)?;
+        let serialized = serde_json::to_string(&state).map_err(|_| AppError::internal())?;
+        tx.prepare_cached(
+            "INSERT INTO events(task_id, seq, event_id, received_at, payload) VALUES(?, ?, ?, ?, ?)",
+        )?.execute(params![state.task_id, seq, state.last_event["event_id"].as_str(), now, payload])?;
+        tx.prepare_cached(
+            "INSERT INTO tasks(task_id, updated_at, snapshot) VALUES(?, ?, ?)
+             ON CONFLICT(task_id) DO UPDATE SET
+                 updated_at = excluded.updated_at, snapshot = excluded.snapshot",
+        )?
+        .execute(params![state.task_id, now, serialized])?;
+        tx.commit()?;
+        self.legacy.remove(&state.task_id);
+        Ok(receipt)
+    }
+
+    pub fn get(&mut self, task: &str, after: u64) -> Result<Value, AppError> {
+        let tx = self.db.transaction()?;
+        let state = snapshot(&tx, &mut self.legacy, task)?
+            .ok_or_else(|| AppError::new(404, "TASK_NOT_FOUND", "未找到此任务"))?;
+        let mut result = serde_json::to_value(state).map_err(|_| AppError::internal())?;
+        let fields = result.as_object_mut().ok_or_else(AppError::internal)?;
+        fields.shift_remove("last_stage");
+        if fields["subtopic"].is_null() {
+            fields.shift_remove("subtopic");
+        }
+        let mut events = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "SELECT payload, seq, received_at FROM events WHERE task_id = ? AND seq > ? ORDER BY seq",
+            )?;
+            let after = i64::try_from(after).map_err(|_| AppError::internal())?;
+            let mut rows = stmt.query(params![task, after])?;
+            while let Some(row) = rows.next()? {
+                events.push(stored_event(row)?);
+            }
+        }
+        tx.commit()?;
+        result["events"] = Value::Array(events);
+        Ok(result)
+    }
+
+    pub fn list(&mut self) -> Result<Value, AppError> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT snapshot FROM tasks ORDER BY updated_at DESC, task_id")?;
+        let mut rows = stmt.query([])?;
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next()? {
+            tasks.push(decode(&self.db, &mut self.legacy, &row.get::<_, String>(0)?)?.summary());
+        }
+        Ok(Value::Array(tasks))
+    }
+}
+
+fn check_parent(db: &Connection, task: &str, event: &Value) -> Result<(), AppError> {
+    if let Some(id) = event["parent_task"].as_str() {
+        let parent = db
+            .prepare_cached(
+                "SELECT json_extract(snapshot, '$.project') FROM tasks WHERE task_id = ?",
+            )?
+            .query_row([id], |row| row.get::<_, Option<String>>(0))
+            .optional()?;
+        if parent.is_none()
+            || parent
+                .flatten()
+                .as_deref()
+                .zip(event["project"].as_str())
+                .is_some_and(|(left, right)| left != right)
+        {
+            return Err(AppError::new(
+                409,
+                "INVALID_PARENT_TASK",
+                "parent_task 必须指向已有任务，双方指定项目时须属于同一项目",
+            ));
+        }
+    }
+    if let Some(id) = event["parent_id"].as_str()
+        && !db
+            .prepare_cached("SELECT 1 FROM events WHERE task_id = ? AND event_id = ?")?
+            .exists([task, id])?
+    {
+        return Err(AppError::new(
+            409,
+            "INVALID_PARENT_ID",
+            "parent_id 必须指向本任务已存在的事件",
+        ));
+    }
+    Ok(())
+}
+
+// Historical reports are facts. Do not pass them through today's stricter
+// write guard or add optional outcome/phase fields while reading.
+fn stored_event(row: &Row<'_>) -> Result<Value, AppError> {
+    let text = row.get_ref(0)?.as_str().map_err(|_| AppError::internal())?;
+    let mut event: Map<String, Value> =
+        serde_json::from_str(text).map_err(|_| AppError::internal())?;
+    event.insert("seq".into(), row.get::<_, i64>(1)?.into());
+    event.insert("received_at".into(), row.get::<_, String>(2)?.into());
+    Ok(Value::Object(event))
+}
+
+fn snapshot(
+    db: &Connection,
+    cache: &mut HashMap<String, Snapshot>,
+    task: &str,
+) -> Result<Option<Snapshot>, AppError> {
+    let text: Option<String> = db
+        .prepare_cached("SELECT snapshot FROM tasks WHERE task_id = ?")?
+        .query_row([task], |row| row.get(0))
+        .optional()?;
+    text.as_deref().map(|s| decode(db, cache, s)).transpose()
+}
+
+fn decode(
+    db: &Connection,
+    cache: &mut HashMap<String, Snapshot>,
+    text: &str,
+) -> Result<Snapshot, AppError> {
+    let mut state: Snapshot = serde_json::from_str(text).map_err(|_| AppError::internal())?;
+    let legacy = state.subtopic.is_none();
+    if !legacy
+        && state.stage_count.is_some()
+        && state.problem_counts.is_some()
+        && state.last_stage.is_some()
+    {
+        return Ok(state);
+    }
+    if let Some(saved) = cache.get(&state.task_id)
+        && saved.version == state.version
+    {
+        return Ok(saved.clone());
+    }
+    state.stage_count = None;
+    state.problem_counts = None;
+    state.last_stage = None;
+    let mut branches = Map::new();
+    let mut stmt = db.prepare_cached(
+        "SELECT payload, seq, received_at FROM events WHERE task_id = ? AND seq <= ? ORDER BY seq",
+    )?;
+    let version = i64::try_from(state.version).map_err(|_| AppError::internal())?;
+    let mut rows = stmt.query(params![state.task_id, version])?;
+    while let Some(row) = rows.next()? {
+        let event = stored_event(row)?;
+        state.tally(&event);
+        if !legacy {
+            continue;
+        }
+        if let Some(agent) = event["subagent"].as_str() {
+            // Old finish events could carry a branch label but never had a next action.
+            if event["next"].is_string() {
+                branches.insert(agent.into(), branch_state(&event));
+            }
+        } else {
+            if let Some(phase) = event["subtopic"]
+                .as_str()
+                .or_else(|| event["session"].as_str())
+            {
+                state.subtopic = Some(Some(phase.into()));
+            }
+            if state.status == "running" && event["type"] != "finish" {
+                state.actor = event["actor"]
+                    .as_str()
+                    .ok_or_else(AppError::internal)?
+                    .into();
+                state.next = event["next"].as_str().map(str::to_owned);
+            }
+        }
+    }
+    if !branches.is_empty() {
+        state.subagent_states = branches;
+    }
+    if state.stage_count.is_none() {
+        state.tally(&state.last_event.clone());
+    }
+    state.subtopic.get_or_insert(None);
+    cache.insert(state.task_id.clone(), state.clone());
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Vec<Value> {
+        include_str!("../../tests/fixtures/legacy.ndjson")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn memory() -> Store {
+        Store::open(Path::new(":memory:"), false).unwrap()
+    }
+
+    fn reject(store: &mut Store, event: &Value, code: &str) {
+        let before = store.list().unwrap();
+        assert_eq!(store.report(event).unwrap_err().code, code);
+        assert_eq!(store.list().unwrap(), before);
+    }
+
+    #[test]
+    fn replay_demo_and_retry_after_completion() {
+        let mut store = memory();
+        let sample: Vec<Value> = include_str!("../../demo/fusion.ndjson")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for (i, event) in sample.iter().enumerate() {
+            assert_eq!(store.report(event).unwrap()["seq"], i + 1);
+        }
+        let full = store.get("docs-move", 0).unwrap();
+        assert_eq!(full["stage_count"], 3);
+        assert_eq!(full["problem_counts"], json!({"open":0,"closed":1}));
+        assert_eq!(full["status"], "done");
+        assert_eq!(full["last_event"], full["events"][14]);
+        assert_eq!(full["started_at"], full["events"][0]["received_at"]);
+        assert_eq!(full["updated_at"], full["last_event"]["received_at"]);
+        assert_eq!(full["updated_at"].as_str().unwrap().len(), 24);
+        assert!(full.get("last_stage").is_none());
+        let tail = store.get("docs-move", 12).unwrap();
+        assert_eq!(
+            tail["events"].as_array().unwrap(),
+            &full["events"].as_array().unwrap()[12..]
+        );
+        let repeated = &sample[3];
+        let mut reversed = Value::Object(
+            repeated
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .rev()
+                .collect(),
+        );
+        let ack = store.report(&reversed).unwrap();
+        assert_eq!(
+            ack,
+            json!({"task_id":"docs-move","event_id":"e04","seq":4,"version":15,"duplicate":true})
+        );
+        reversed["text"] = "changed".into();
+        let err = store.report(&reversed).unwrap_err();
+        assert_eq!(
+            (err.code.as_str(), err.version),
+            ("EVENT_ID_CONFLICT", Some(15))
+        );
+        reversed["event_id"] = "new".into();
+        let err = store.report(&reversed).unwrap_err();
+        assert_eq!(
+            (err.code.as_str(), err.version),
+            ("VERSION_CONFLICT", Some(15))
+        );
+        reversed["base_version"] = 15.into();
+        reject(&mut store, &reversed, "TASK_ENDED");
+        assert_eq!(store.get("docs-move", 0).unwrap(), full);
+    }
+
+    #[test]
+    fn wait_answer_and_abandon() {
+        let mut events = fixture();
+        let mut store = memory();
+        reject(&mut store, &events[1], "VERSION_CONFLICT");
+        for event in &events[..6] {
+            store.report(event).unwrap();
+        }
+        let pending = store.get("docs-legacy", 6).unwrap();
+        assert_eq!(pending["status"], "waiting");
+        assert_eq!(pending["pending_ask"], pending["last_event"]);
+        assert!(pending.get("subtopic").is_none());
+        events[7]["base_version"] = 6.into();
+        reject(&mut store, &events[7], "WAITING_FOR_ANSWER");
+        let mut wrong = events[6].clone();
+        wrong["ref"] = "e03".into();
+        reject(&mut store, &wrong, "INVALID_REF");
+        store.report(&events[6]).unwrap();
+        events[5]["event_id"] = "again".into();
+        events[5]["base_version"] = 7.into();
+        store.report(&events[5]).unwrap();
+        events[7]["base_version"] = 8.into();
+        events[7]["result"] = "cancelled".into();
+        store.report(&events[7]).unwrap();
+        let ended = store.get("docs-legacy", 9).unwrap();
+        assert!(ended["next"].is_null() && ended["pending_ask"].is_null());
+        assert!(store.list().unwrap()[0].get("evidence").is_none());
+    }
+
+    #[test]
+    fn branch_outcome_and_main_state_are_independent() {
+        let mut store = memory();
+        let mut events = fixture();
+        events[0]["subtopic"] = "A".into();
+        events[1]["subtopic"] = "B".into();
+        for i in [1, 2, 4] {
+            events[i]["actor"] = "qa".into();
+            events[i]["subagent"] = "__proto__".into();
+        }
+        events[3]["subtopic"] = "A".into();
+        for event in &events[..4] {
+            store.report(event).unwrap();
+        }
+        let active = store.get("docs-legacy", 4).unwrap();
+        assert_eq!(active["stage_count"], 1);
+        assert_eq!(active["actor"], "codex");
+        assert_eq!(active["subagent_states"]["__proto__"]["actor"], "qa");
+        events[7]["base_version"] = 4.into();
+        reject(&mut store, &events[7], "OPEN_PROBLEMS");
+        store.report(&events[4]).unwrap();
+        let state = store.get("docs-legacy", 5).unwrap();
+        assert_eq!(state["next"], events[3]["next"]);
+        assert_eq!(state["subagent_states"]["__proto__"]["outcome"], "adopted");
+        assert!(state["last_event"].get("outcome").is_none());
+        events[7]["base_version"] = 5.into();
+        events[7]["evidence"] = "🧭".repeat(121).into();
+        store.report(&events[7]).unwrap();
+        assert_eq!(store.list().unwrap()[0]["evidence"], "🧭".repeat(119) + "…");
+    }
+
+    #[test]
+    fn parents_are_scoped_and_validated_before_state_changes() {
+        let mut store = memory();
+        let mut events = fixture();
+        events[0]["project"] = "A".into();
+        events[0]["parent_task"] = "root".into();
+        reject(&mut store, &events[0], "INVALID_PARENT_TASK");
+        let mut parent = fixture()[0].clone();
+        parent["project"] = "B".into();
+        parent["task_id"] = "root".into();
+        parent["event_id"] = "foreign".into();
+        store.report(&parent).unwrap();
+        reject(&mut store, &events[0], "INVALID_PARENT_TASK");
+        events[0]["project"] = "B".into();
+        store.report(&events[0]).unwrap();
+        events[1]["parent_id"] = "foreign".into();
+        reject(&mut store, &events[1], "INVALID_PARENT_ID");
+        events[1]["parent_id"] = "e01".into();
+        events[1]["subtopic"] = "branch".into();
+        store.report(&events[1]).unwrap();
+        let state = store.get("docs-legacy", 2).unwrap();
+        assert_eq!(state["stage_count"], 1);
+        assert_eq!(state["subtopic"], "branch");
+        assert_eq!(state["parent_task"], "root");
+    }
+
+    #[test]
+    fn restore_legacy_without_rewriting_until_append() {
+        let mut store = memory();
+        let mut events = fixture();
+        events[1]["actor"] = "main".into();
+        events[1]["session"] = "phase".into();
+        events[2]["actor"] = "worker".into();
+        events[2]["subagent"] = "qa".into();
+        for event in &events[..3] {
+            store.report(event).unwrap();
+        }
+        let id = "docs-legacy";
+        assert!(store.get(id, 3).unwrap().get("subtopic").is_none());
+        store.db.execute_batch("UPDATE tasks SET snapshot = json_set(
+            json_remove(snapshot, '$.subtopic', '$.subagent_states', '$.last_stage', '$.problem_counts'),
+            '$.actor', 'worker', '$.next', 'wrong')").unwrap();
+        let raw = |store: &Store| {
+            store
+                .db
+                .query_row("SELECT snapshot FROM tasks", [], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        let old = raw(&store);
+        let mut recovered = store.get(id, 3).unwrap();
+        assert_eq!(recovered["actor"], "main");
+        assert_eq!(recovered["next"], events[1]["next"]);
+        assert_eq!(recovered["subagent_states"]["qa"]["seq"], 3);
+        assert_eq!(recovered["problem_counts"], json!({"open":1,"closed":0}));
+        assert_eq!(recovered["subtopic"], "phase");
+        recovered["actor"] = "tampered".into();
+        assert_eq!(store.list().unwrap()[0]["actor"], "main");
+        assert_eq!(store.report(&events[2]).unwrap()["duplicate"], true);
+        assert_eq!(raw(&store), old);
+        store.report(&events[3]).unwrap();
+        assert_eq!(store.get(id, 4).unwrap()["subtopic"], "phase");
+        assert_ne!(raw(&store), old);
+    }
+
+    #[test]
+    fn wal_exclusivity_rollback_and_schema_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.sqlite");
+        let mut store = Store::open(&file, false).unwrap();
+        assert_eq!(
+            store
+                .db
+                .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
+        for (pragma, value) in [
+            ("user_version", 1),
+            ("busy_timeout", 1000),
+            ("foreign_keys", 1),
+            ("synchronous", 2),
+        ] {
+            assert_eq!(
+                store
+                    .db
+                    .pragma_query_value(None, pragma, |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                value
+            );
+        }
+        let events = fixture();
+        store.report(&events[0]).unwrap();
+        store.db.execute_batch("CREATE TRIGGER fail BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+        reject(&mut store, &events[1], "INTERNAL_ERROR");
+        assert_eq!(
+            store.get("docs-legacy", 0).unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        store.db.execute_batch("DROP TRIGGER fail;").unwrap();
+        store.db.busy_timeout(Duration::ZERO).unwrap();
+        let blocker = Connection::open(&file).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        reject(&mut store, &events[1], "STORE_BUSY");
+        drop(blocker);
+        assert_eq!(store.report(&events[1]).unwrap()["seq"], 2);
+        drop(store);
+        let owner = Store::open(&file, true).unwrap();
+        assert!(matches!(
+            Store::open(&file, true),
+            Err(AppError { status: 503, .. })
+        ));
+        owner.db.execute_batch("PRAGMA user_version = 2").unwrap();
+        drop(owner);
+        assert!(matches!(Store::open(&file,true), Err(err) if err.code == "UNSUPPORTED_DATABASE"));
+    }
+}
