@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, parse } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { advance, parseEvent, type StoredEvent, type TaskState } from '../src/protocol.js';
 import { buildBrief, formatBrief } from '../src/resume.js';
@@ -106,7 +106,7 @@ test('工作区指针拒绝无效内容和符号链接，显式重新绑定可�
   assert.deepEqual(readPointer(root), data);
 });
 
-function project(rows: Record<string, unknown>[]) {
+function projection(rows: Record<string, unknown>[]) {
   let state: TaskState | undefined;
   const events: StoredEvent[] = [];
   for (const row of rows) {
@@ -115,7 +115,12 @@ function project(rows: Record<string, unknown>[]) {
     events.push(event);
   }
   assert.ok(state);
-  return buildBrief({ ...state, events }, `http://127.0.0.1:5180/?task=${state.task_id}`);
+  return { ...state, events };
+}
+
+function project(rows: Record<string, unknown>[]) {
+  const task = projection(rows);
+  return buildBrief(task, `http://127.0.0.1:5180/?task=${task.task_id}`);
 }
 
 const fixture = (path: string) => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -185,4 +190,86 @@ test('纯 v1 交接没有臆测分支结局，保留问答和验证证据', () =
   assert.equal(brief.adopted.length, 1);
   assert.match(formatBrief(brief), /e06.*目录按入职流程排列.*e07.*用户选择/);
   assert.match(formatBrief(brief), /e03.*e05.*离线打开目录/);
+});
+
+test('按全局顺序保留最近五条里程碑的完整详情，另列最近五条非 start 事件', () => {
+  const rows = fixture('demo/fusion.ndjson');
+  const prefix = '📚'.repeat(240);
+  for (const row of rows) row.detail = prefix + ' ' + row.event_id + ' 28/28 tests passed';
+  // Revisit an earlier stage so grouping cannot determine recency.
+  rows[14].subtopic = rows[1].subtopic;
+  rows[14].actor = 'claude-code';
+  rows[13].actor = 'reviewer';
+  rows[13].files = ['search.txt'];
+  const brief = project(rows);
+  const milestones = brief.adopted.flatMap(group => group.events).sort((a, b) => a.seq - b.seq);
+  assert.deepEqual(milestones.map(item => item.seq), [2, 7, 8, 10, 12, 15]);
+  assert.equal(milestones[0].detail, prefix + '…');
+  for (const item of milestones.slice(1)) assert.equal(item.detail, rows[item.seq - 1].detail);
+  assert.equal(brief.actor, 'claude-code');
+  assert.equal(milestones.at(-1)?.actor, 'claude-code');
+  assert.deepEqual(brief.recent.map(item => item.seq), [11, 12, 13, 14, 15]);
+  assert.partialDeepStrictEqual(brief.recent[3], {
+    seq: 14, event_id: 'e14', type: 'progress', actor: 'reviewer', subagent: '搜索测试',
+    subtopic: rows[13].subtopic, text: rows[13].text, detail: rows[13].detail, files: ['search.txt'], outcome: 'dropped',
+  });
+  assert.equal(brief.recent[4].evidence, rows[14].evidence);
+  assert.deepEqual(project(rows.slice(0, 1)).recent, []);
+  const markdown = formatBrief(brief);
+  assert.match(markdown, /e07.*by codex.*28\/28 tests passed/);
+  assert.match(markdown, /#15 .*e15.*by claude-code.*28\/28 tests passed/);
+  assert.match(markdown, /e14.*by reviewer/);
+  assert.doesNotMatch(markdown, /e02 28\/28 tests passed/);
+});
+
+test('只列活跃分支最新状态，迟到的子代理不改变主干阶段、汇报者与下一步', () => {
+  const rows = fixture('demo/fusion.ndjson').slice(0, 14);
+  const main = rows[7];
+  const late = { ...rows[13], actor: 'worker', outcome: undefined, subtopic: '旧阶段', next: '检查索引' };
+  rows[13] = late;
+  rows[11].outcome = 'dropped';
+  const task = projection(rows);
+  const brief = buildBrief(task, 'http://localhost/');
+  assert.equal(brief.actor, main.actor);
+  assert.equal(brief.next, main.next);
+  assert.equal(brief.subtopic, main.subtopic);
+  assert.equal(brief.active_subagents.length, 1);
+  assert.partialDeepStrictEqual(brief.active_subagents[0], {
+    subagent: late.subagent, actor: late.actor, seq: 14, event_id: late.event_id, text: late.text, next: late.next,
+  });
+  const markdown = formatBrief(brief);
+  assert.match(markdown, /## 🤖 进行中的子代理分支（Active Sub-Agents）/);
+  assert.match(markdown, /e14.*搜索测试.*检查索引/);
+  assert.ok(markdown.endsWith(main.next));
+  assert.equal(buildBrief({ ...task, subtopic: undefined }, 'http://localhost/').subtopic, main.subtopic);
+  assert.doesNotMatch(formatBrief(project(rows.slice(0, 12))), /Active Sub-Agents/);
+});
+
+test('续单、取消追踪与接力命令仅包含安全的非默认服务参数', () => {
+  const rows = fixture('tests/fixtures/legacy.ndjson');
+  const done = projection(rows);
+  const running = projection(rows.slice(0, 2));
+  const waiting = projection(rows.slice(0, 6));
+  const url = 'http://localhost/';
+  const defaults = { port: 4317, dataDir: join(homedir(), '.local', 'share', 'sitrepd'), workspace: '.' };
+  assert.doesNotMatch(formatBrief(buildBrief(done, url, true, defaults)), /--port|--data-dir|--workspace/);
+  const root = parse(process.cwd()).root;
+  const context = { port: 5180, dataDir: join(root, '本机 数据'), workspace: join(root, '工作 区') };
+  const suffix = ` --port 5180 --data-dir "${context.dataDir}" --workspace "${context.workspace}"`;
+  const ended = buildBrief(done, url, true, context);
+  assert.ok(ended.follow_up_hint?.command.endsWith(suffix));
+  assert.ok(formatBrief(ended).includes('sitrepd untrack' + suffix));
+  for (const task of [running, waiting]) {
+    const markdown = formatBrief(buildBrief(task, url, true, context));
+    assert.ok(markdown.includes('SITREPD_TASK=' + task.task_id));
+    assert.ok(markdown.includes('--task=' + task.task_id));
+    assert.ok(markdown.includes(suffix));
+  }
+  for (const unsafe of ['" && foo', '\nfoo', '`foo`', '$(foo)', '%foo%', '!foo!', '^foo', '|foo', ';foo']) {
+    const options = { ...context, workspace: join(root, unsafe), dataDir: join(root, unsafe) };
+    const brief = buildBrief(done, url, true, options);
+    assert.match(brief.follow_up_hint!.command, /--data-dir "<[^>]+>" --workspace "<[^>]+>"/);
+    assert.doesNotMatch(formatBrief(brief), /foo/);
+    assert.doesNotMatch(formatBrief(buildBrief(running, url, true, options)), /foo/);
+  }
 });
