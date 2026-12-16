@@ -114,6 +114,16 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   assert.equal(state.project, metadata.project);
   assert.partialDeepStrictEqual(state.events[0], metadata);
   assert.partialDeepStrictEqual(state.events[1], child);
+  const main = { ...child, event_id: 'review', base_version: 2, subtopic: 'Review', actor: 'lead' };
+  assert.equal((await report(main)).isError, false);
+  const result = { ...child, event_id: 'result', base_version: 3, subagent: '__proto__', actor: 'worker', next: '复测' };
+  assert.equal((await report(result)).isError, false);
+  const snapshot = await readTask(client, start.task_id, 4);
+  assert.partialDeepStrictEqual(snapshot, { actor: main.actor, next: main.next, subtopic: main.subtopic, events: [] });
+  assert.ok(Object.hasOwn(snapshot.subagent_states!, '__proto__'));
+  assert.partialDeepStrictEqual(snapshot.subagent_states!['__proto__'], {
+    event_id: result.event_id, actor: result.actor, next: result.next, seq: 4,
+  });
 });
 
 test('MCP 子代理不能结案、提问或回答，主任务和历史保持不变', async t => {

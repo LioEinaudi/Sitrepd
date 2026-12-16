@@ -178,6 +178,74 @@ test('未升级的 v1 快照按需补齐主干阶段与问题计数，读取不�
   assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 1);
 });
 
+test('旧快照带分支尾节点时从主干恢复阶段、汇报者和下一步，保留分支且不改写历史', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-legacy-branch-'));
+  const path = join(dir, 'old.sqlite');
+  const original = new Store(path);
+  original.report({ ...start, subtopic: '准备' });
+  original.report({ ...progress, actor: 'claude-code', session: 'legacy-phase', next: '主干计划' });
+  original.report({ ...problem, actor: 'worker', subagent: '校验', subtopic: '准备', next: '分支计划' });
+  const history = original.get(task_id).events;
+  original.close();
+
+  // Recreate the last-event-wins shape written by the previous daemon.
+  const db = new DatabaseSync(path);
+  db.prepare(`UPDATE tasks SET snapshot = json_set(
+    json_remove(snapshot, '$.subtopic', '$.subagent_states'), '$.actor', ?, '$.next', ?)`)
+    .run(history[2].actor, '分支计划');
+  const snapshot = () => db.prepare('SELECT snapshot FROM tasks').get()!.snapshot;
+  const old = snapshot();
+  const restored = setup(t, path);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const before = restored.get(task_id, 3);
+  assert.partialDeepStrictEqual(before, {
+    actor: 'claude-code', subtopic: 'legacy-phase', next: '主干计划', events: [],
+    subagent_states: { 校验: { actor: 'worker', seq: 3, updated_at: history[2].received_at } },
+  });
+  before.subagent_states!.校验.actor = 'untrusted';
+  assert.equal(restored.list()[0].subagent_states!.校验.actor, 'worker');
+  assert.equal(snapshot(), old);
+  restored.report(decision);
+  const after = restored.get(task_id);
+  assert.equal(after.subtopic, 'legacy-phase');
+  assert.equal(after.subagent_states!.校验.actor, 'worker');
+  assert.deepEqual(after.events.slice(0, 3), history);
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 1);
+});
+
+test('主干阶段和计划跨分支保留，问题、版本和最新分支结果分别更新', t => {
+  const store = setup(t);
+  store.report({ ...start, subtopic: '准备' });
+  store.report({ ...progress, actor: 'claude-code', subtopic: '检查', next: '主干汇总' });
+  store.report({ ...problem, actor: 'worker', subagent: '链接', next: '修复链接', subtopic: '准备' });
+  store.report({ ...decision, actor: 'worker2', subagent: '目录', next: '生成目录' });
+  const state = store.get(task_id, 4);
+  assert.partialDeepStrictEqual(state, {
+    subtopic: '检查', actor: 'claude-code', next: '主干汇总', version: 4, events: [],
+    subagent_states: {
+      链接: { seq: 3, next: '修复链接', actor: 'worker' },
+      目录: { seq: 4, event_id: decision.event_id, actor: 'worker2', next: '生成目录', text: decision.text,
+        updated_at: state.updated_at },
+    },
+    last_event: { seq: 4, actor: 'worker2', received_at: state.updated_at },
+  });
+  assert.deepEqual(state.open_problems.map(event => event.event_id), [problem.event_id]);
+  rejects(store, { ...done, base_version: 4 }, 'OPEN_PROBLEMS');
+  store.report({ ...resolve, actor: 'worker', subagent: '链接', outcome: 'adopted' });
+  const fixed = store.get(task_id);
+  assert.deepEqual(fixed.open_problems, []);
+  assert.equal(fixed.subagent_states!.链接.outcome, 'adopted');
+  assert.equal(fixed.subagent_states!.链接.seq, 5);
+  assert.deepEqual(fixed.subagent_states!.目录, state.subagent_states!.目录);
+  store.report({ ...done, base_version: 5 });
+  assert.partialDeepStrictEqual(store.get(task_id), {
+    subtopic: '检查', actor: done.actor, next: null, status: 'done', subagent_states: fixed.subagent_states,
+  });
+});
+
 test('分支舍弃或采纳不会关闭问题，也不会结束任务', t => {
   const store = setup(t);
   store.report(start);
