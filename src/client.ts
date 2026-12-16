@@ -1,0 +1,89 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
+import { readToken } from './config.js';
+import { AppError, type ReportEvent, type StoredEvent, type TaskState } from './protocol.js';
+
+export type Endpoint = { port: number; dataDir: string };
+export type Task = TaskState & { events: StoredEvent[] };
+
+const receipt = z.object({
+  task_id: z.string(), event_id: z.string(), seq: z.number().int().positive(),
+  version: z.number().int().positive(), duplicate: z.boolean(),
+});
+const rejection = z.object({
+  error: z.object({ code: z.string(), message: z.string(), version: z.number().int().nonnegative().optional() }),
+});
+const summary = z.object({
+  task_id: z.string(), version: z.number().int().positive(), actor: z.string(), goal: z.string(),
+  updated_at: z.string(), started_at: z.string(),
+  status: z.enum(['running', 'waiting', 'done', 'failed', 'cancelled']),
+});
+const index = z.object({ tasks: z.array(summary) });
+const task = summary.extend({
+  events: z.array(z.unknown()), last_event: z.object({}).passthrough(),
+  next: z.string().nullable(), open_problems: z.array(z.unknown()), pending_ask: z.object({}).passthrough().nullable(),
+});
+
+export class SitrepClient {
+  readonly url: string;
+
+  constructor(readonly endpoint: Endpoint) {
+    this.url = 'http://127.0.0.1:' + endpoint.port + '/';
+  }
+
+  dashboard(taskId: string) {
+    return this.url + '?task=' + encodeURIComponent(taskId);
+  }
+
+  async list() {
+    return this.request('api/tasks', data => index.parse(data).tasks);
+  }
+
+  async get(taskId: string, afterSeq = 0): Promise<Task> {
+    return this.request('api/tasks/' + encodeURIComponent(taskId) + '?after_seq=' + afterSeq, data => {
+      const state = task.parse(data);
+      if (state.task_id === taskId) return state as Task;
+    });
+  }
+
+  async report(event: ReportEvent) {
+    return this.request('api/events', data => {
+      const ack = receipt.parse(data);
+      if (ack.task_id === event.task_id && ack.event_id === event.event_id &&
+          ack.seq === event.base_version + 1 && (ack.duplicate ? ack.version >= ack.seq : ack.version === ack.seq)) {
+        return ack;
+      }
+    }, event);
+  }
+
+  private async request<T>(path: string, validate: (data: unknown) => T | undefined, event?: ReportEvent): Promise<T> {
+    // Recover from lost responses by resending exactly the same bytes. A 4xx
+    // is definitive and must reach the caller before considering a new version.
+    const body = event && JSON.stringify(event);
+    for (const wait of [0, 150, 450]) {
+      if (wait) await delay(wait);
+      try {
+        const response = await fetch(this.url + path, {
+          signal: AbortSignal.timeout(2000), redirect: 'error',
+          ...(event && {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + readToken(this.endpoint.dataDir), 'content-type': 'application/json' },
+            body,
+          }),
+        });
+        const data: unknown = await response.json();
+        if (response.status >= 400 && response.status < 500) {
+          const { error } = rejection.parse(data);
+          throw new AppError(response.status, error.code, error.message, error.version);
+        }
+        if (!response.ok) continue;
+        const result = validate(data);
+        if (result !== undefined) return result;
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+      }
+    }
+    if (event) throw new AppError(503, 'DELIVERY_UNCONFIRMED', '未送达或未能确认回执。请检查服务与数据目录，恢复后用原 ID 和内容重试。');
+    throw new AppError(503, 'READ_FAILED', '读取失败，请检查本地汇报服务。');
+  }
+}
