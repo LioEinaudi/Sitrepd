@@ -126,7 +126,15 @@ impl Store {
         Ok(receipt)
     }
 
-    pub fn get(&mut self, task: &str, after: u64) -> Result<Value, AppError> {
+    #[cfg(test)]
+    fn get(&mut self, task: &str, after: u64) -> Result<Value, AppError> {
+        Ok(serde_json::from_slice(&self.detail_json(task, after)?).unwrap())
+    }
+
+    /// Encode one event at a time. Keep the read transaction until the
+    /// response is complete, so a failed row never sends a partial history.
+    pub fn detail_json(&mut self, task: &str, after: u64) -> Result<Vec<u8>, AppError> {
+        use serde::ser::{SerializeSeq, Serializer};
         let tx = self.db.transaction()?;
         let state = snapshot(&tx, &mut self.legacy, task)?
             .ok_or_else(|| AppError::new(404, "TASK_NOT_FOUND", "未找到此任务"))?;
@@ -136,20 +144,32 @@ impl Store {
         if fields["subtopic"].is_null() {
             fields.shift_remove("subtopic");
         }
-        let mut events = Vec::new();
+        let mut output = serde_json::to_vec(fields).map_err(|_| AppError::internal())?;
+        // A nonempty serialized snapshot object always ends in '}'.
+        if output.pop() != Some(b'}') {
+            return Err(AppError::internal());
+        }
+        output.extend_from_slice(br#","events":"#);
         {
+            let mut serializer = serde_json::Serializer::new(&mut output);
+            let mut events = serializer
+                .serialize_seq(None)
+                .map_err(|_| AppError::internal())?;
             let mut stmt = tx.prepare_cached(
                 "SELECT payload, seq, received_at FROM events WHERE task_id = ? AND seq > ? ORDER BY seq",
             )?;
             let after = i64::try_from(after).map_err(|_| AppError::internal())?;
             let mut rows = stmt.query(params![task, after])?;
             while let Some(row) = rows.next()? {
-                events.push(stored_event(row)?);
+                events
+                    .serialize_element(&stored_event(row)?)
+                    .map_err(|_| AppError::internal())?;
             }
+            events.end().map_err(|_| AppError::internal())?;
         }
         tx.commit()?;
-        result["events"] = Value::Array(events);
-        Ok(result)
+        output.push(b'}');
+        Ok(output)
     }
 
     pub fn list(&mut self) -> Result<Value, AppError> {

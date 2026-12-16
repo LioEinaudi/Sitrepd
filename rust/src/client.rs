@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::{error::Error, io, time::Duration};
 use tokio::time::sleep;
 
-pub fn is_refused(err: &reqwest::Error) -> bool {
+fn is_refused(err: &reqwest::Error) -> bool {
     let mut cause = err.source();
     while let Some(e) = cause {
         if e.downcast_ref::<io::Error>()

@@ -119,25 +119,77 @@ fn valid_health(info: &Value, target: &Endpoint) -> bool {
             .all(|key| info.get(*key).is_none_or(Value::is_string))
 }
 
+// The Windows default retries even a refused loopback SYN for about two
+// seconds. Only change this health socket. An unsupported ioctl falls back
+// to Winsock defaults, and the longer Windows deadline still applies.
+#[cfg(windows)]
+fn fast_loopback(socket: &tokio::net::TcpSocket) {
+    use std::{os::windows::io::AsRawSocket, ptr};
+    use windows_sys::Win32::Networking::WinSock::{
+        SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
+        WSAIoctl,
+    };
+    let params = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: u16::MAX,
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut count = 0;
+    // SAFETY: synchronous call, borrowed live socket and ABI parameters.
+    // Both buffers outlive the call. No callback or overlapped state.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_TCP_INITIAL_RTO,
+            ptr::from_ref(&params).cast(),
+            size_of_val(&params) as u32,
+            ptr::null_mut(),
+            0,
+            &mut count,
+            ptr::null_mut(),
+            None,
+        );
+    }
+}
+
+async fn health_request(port: u16) -> Result<Option<Value>> {
+    use axum::body::{Body, to_bytes};
+    use hyper::{Request, client::conn::http1};
+    use hyper_util::rt::TokioIo;
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    #[cfg(windows)]
+    fast_loopback(&socket);
+    let stream = match socket.connect(([127, 0, 0, 1], port).into()).await {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let host = if port == 80 {
+        "127.0.0.1".to_owned()
+    } else {
+        format!("127.0.0.1:{port}")
+    };
+    let request = Request::get("/api/health")
+        .header("host", host)
+        .header("connection", "close")
+        .body(Body::empty())?;
+    let response = sender.send_request(request).await?;
+    ensure!(response.status().is_success(), "health");
+    let body = to_bytes(Body::new(response.into_body()), 256 * 1024).await?;
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
 // A timeout or malformed response is never a reason to bootstrap another
 // daemon or to send credentials to whatever happens to own the port.
 async fn probe(endpoint: &Endpoint, timeout: Duration) -> Result<Option<Value>> {
     let port = endpoint.port;
-    let error =
-        format!("端口 {port} 已占用或服务与数据目录不匹配，请检查 --data-dir 或改用 --port。");
-    match http()?
-        .get(format!("http://127.0.0.1:{port}/api/health"))
-        .timeout(timeout)
-        .send()
-        .await
-    {
-        Ok(response) if response.status().is_success() => {
-            let info = response.json().await.context(error.clone())?;
-            ensure!(valid_health(&info, endpoint), error);
-            Ok(Some(info))
-        }
-        Err(e) if crate::client::is_refused(&e) => Ok(None),
-        _ => bail!(error),
+    match tokio::time::timeout(timeout, health_request(port)).await {
+        Ok(Ok(None)) => Ok(None),
+        Ok(Ok(Some(info))) if valid_health(&info, endpoint) => Ok(Some(info)),
+        _ => bail!("端口 {port} 已占用或服务与数据目录不匹配，请检查 --data-dir 或改用 --port。"),
     }
 }
 

@@ -161,9 +161,13 @@ fn task_query(url: &Url, encoded: &str) -> Result<(String, u64), AppError> {
 }
 
 fn json_response(value: &Value) -> Response {
+    json_bytes(serde_json::to_vec(value).expect("serializable JSON"))
+}
+
+fn json_bytes(bytes: Vec<u8>) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-        serde_json::to_vec(value).expect("serializable JSON"),
+        bytes,
     )
         .into_response()
 }
@@ -199,9 +203,10 @@ fn secure(headers: &mut HeaderMap) {
 impl Server {
     /// Queue before spawning blocking work. The service owns exactly one
     /// connection, and slow fsync calls must not block health checks or IO.
-    async fn query<F>(&self, op: F) -> Result<Value, AppError>
+    async fn query<F, T>(&self, op: F) -> Result<T, AppError>
     where
-        F: FnOnce(&mut Store) -> Result<Value, AppError> + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Result<T, AppError> + Send + 'static,
     {
         let mut store = self.store.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || op(&mut store))
@@ -273,8 +278,8 @@ impl Server {
             .filter(|id| !id.is_empty() && !id.contains('/'))
         {
             let (id, after) = task_query(&url, encoded)?;
-            return Ok(json_response(
-                &self.query(move |s| s.get(&id, after)).await?,
+            return Ok(json_bytes(
+                self.query(move |s| s.detail_json(&id, after)).await?,
             ));
         }
         match assets::find(url.path()) {
