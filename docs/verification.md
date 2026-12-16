@@ -1,31 +1,46 @@
-# 画布与服务验证记录
+English | [简体中文](zh/verification.md)
 
-2026-12-16 在 Windows 上验证。Node.js 22.19.0，npm 10.9.3，SQLite 3.50.4，MCP SDK 1.32.2，Playwright 1.66.0，Chrome 158.0.8127.108。两套测试均先构建 TypeScript，使用本机回环地址和独立临时数据库。Node 22 会输出 SQLite 实验性 API 提示。
+# Canvas & Service Verification Record
 
-| 命令 | 结果 | 重点 |
+Verified on **2026-12-16** on **Windows** with:
+
+- Node.js `22.19.0` · npm `10.9.3` · SQLite `3.50.4`
+- `@modelcontextprotocol/sdk` `1.32.2`
+- Playwright `1.66.0` · Chrome `158.0.8127.108`
+
+Both test suites compile TypeScript first and run against loopback addresses with isolated temporary SQLite databases. Node 22 prints an experimental API warning for `node:sqlite`.
+
+| Command | Result | Focus |
 |---|---|---|
-| `npm test` | **43/43 通过**，无跳过 | CLI、协议、HTTP、MCP、SQLite、并发、事件树、时间、坐标与连线 |
-| `npm run test:browser` | **18/18 通过**，无跳过 | 真实浏览器验证 15 节点拓扑、四向导航、亮暗主题、未读竞态与故障恢复 |
+| `npm test` | **43/43 passed**, 0 skipped | CLI, protocol validation, HTTP guards, MCP stdio, SQLite WAL, concurrency, event tree, timing, layout coordinates, and SVG edges |
+| `npm run test:browser` | **18/18 passed**, 0 skipped | Real-browser verification of the 15-node DAG topology, 4-way keyboard navigation, light/dark themes, unread race conditions, and failure recovery |
 
-## 核对默认演示
+## Default Demo Verification
 
-[亮色全图](dashboard.png)与[暗夜全图](dashboard-dark.png)均由 Chrome 在 1440 × 900 视口、2 倍像素密度下截取，PNG 尺寸为 2880 × 1800。使用 `npm run demo` 对应的 `serve --temp --demo --seed` 入口和空白浏览器上下文，等待 [15 条模拟简报](../demo/fusion.ndjson)回放结束后打开页面。初始状态为 `done`，15 条均未读。时间来自服务回执，快速回放时分支耗时通常小于 1 秒。
+Both [`dashboard.png`](dashboard.png) (light) and [`dashboard-dark.png`](dashboard-dark.png) (dark) were captured in Chrome at a `1440 × 900` viewport with `2×` device pixel ratio (`2880 × 1800` PNG), launched via the `serve --temp --demo --seed` path behind `npm run demo` in a clean browser context after all [15 simulated events](../demo/fusion.ndjson) finished replaying. Initial state is `done` with `15` unread nodes. Timestamps come from server receipts; during fast replay, branch durations typically register under 1 second.
 
-| 子主题 | 展开时可见的路径 | 收起后的主干 |
+| Sub-Topic | Expanded Paths | Collapsed Trunk |
 |---|---|---|
-| 迁移准备 | #1 → #2 → #3 | 保留主干 |
-| 修复失效链接 | #3 → #4 → #5 舍弃，#3 → #6 → #7 修复后汇入 #8 | #3 → #8 |
-| 并行验收与发布 | #8 派发的链接检查和图片核验从 #10、#12 分别汇入 #15，搜索扩展词方案止于 #14 | #8 → #15 |
+| Migration Prep (`迁移准备`) | `#1 → #2 → #3` | Trunk preserved |
+| Fix Broken Links (`修复失效链接`) | `#3 → #4 → #5` (`dropped`); `#3 → #6 → #7` (`resolve`) merging into `#8` | `#3 → #8` |
+| Parallel QA & Release (`并行验收与发布`) | Link Check (`#10`) and Image Audit (`#12`) dispatched from `#8` merge into `#15`; Fuzzy Search terminates at `#14` (`dropped`) | `#8 → #15` |
 
-截图前检查了 3 个子主题框、15 个节点、6 个子智能体角标、15 条 SVG 连线和小地图上的 15 个色块。两条舍弃路径均无出边，3 条合流线来自采纳结果。默认画布无详情或模块浮窗遮挡。帮助中心的迁移及验收数字均为模拟自报。
+Pre-screenshot assertions verified:
 
-## 自动化覆盖
+- 3 sub-topic frames, 15 nodes, 6 sub-agent badges, 15 SVG edges, and 15 minimap tiles
+- 0 outgoing edges from both `dropped` dead-end nodes (`#5`, `#14`), and 3 fan-in merge edges from adopted results
+- No inspector or module popover obstructing the default full-canvas view
+- All Help Center migration counts and verification metrics are simulated self-reports
 
-- [布局测试](../tests/layout.test.ts)检查并列起点对齐、同一路径内水平相连、汇总节点在所有结果右侧、两个箭头分开落点，以及交错汇报、跨主题、嵌套、多路折叠、尚无胜出结果和 16,000 层单子链。深链仅验证算法。
-- [浏览器测试](../tests/browser.ts)按实际节点包围盒和 SVG 端点核对连线。宽度覆盖 320、390、461、540、560、561、639、640、768、1024、1440 px，节点无重叠。验证第 14 条续播至第 15 条、子主题跳转、折叠与恢复、详情方案及结果跳转、四向键盘漫游、拖拽、触控、滚轮缩放、聚焦滤镜和 56 个节点的小地图。
-- 浏览器模拟跨年回执检查时间与[分支耗时](../tests/timing.test.ts)。切换系统和手动主题后核对配色与持久化。复制测试截获页面的 Clipboard API 参数并核对证据原文，不写系统剪贴板。含 HTML 和文件路径的字段按纯文本展示。
-- 暂缓版本 9 的详情响应，在第 8 条画面点击已读，确认第 9 条仍未读。另测不同浏览器隔离、冷备恢复与相同序号的新分支，区分服务断线和 Agent 静默，终态不报静默。
-- [CLI](../tests/cli.test.ts)核对默认完整回放和分批续播。[MCP 集成](../tests/integration.test.ts)逐条核对 15 个回执、扩展字段、重启、冲突、幂等与最终验收。[旧版样例](../tests/fixtures/legacy.ndjson)保留不传扩展字段的提问与答复流程。
-- [并发测试](../tests/load.test.ts)使用两个客户端交叉写入 10 项任务，每项 100 条。成功 1,000 次，失败 0 次，额外 POST 0 次。逐任务读回并核对连续序号。[HTTP](../tests/http.test.ts)、[MCP](../tests/mcp.test.ts)和[存储测试](../tests/store.test.ts)覆盖严格字段校验、无效父节点、失败和取消、丢回执、回滚、锁等待与冷备恢复。
+## Automated Coverage
 
-本轮未实测 Linux、SSH 隧道、真实模型自主执行、真人答复或 30 秒阅读效果。宿主配置与连接记录见[接入说明](hosts.md#开发自测范围)。
+- **Layout ([`tests/layout.test.ts`](../tests/layout.test.ts))**: Verifies sibling branch start alignment, horizontal intra-branch links, merge node placement strictly right of all branch endpoints, separate arrow landing ports, interleaved reporting, cross-sub-topic edges, nested branches, multi-branch collapse, unresolved branches without a winner, and a 16,000-level single-child deep chain (algorithmic verification only).
+- **Browser ([`tests/browser.ts`](../tests/browser.ts))**: Validates SVG edge endpoints directly against rendered DOM bounding boxes. Checks zero node overlap across viewport widths `320, 390, 461, 540, 560, 561, 639, 640, 768, 1024, 1440 px`. Covers incremental replay from `#14` to `#15`, sub-topic navigation, branch collapse/expand, inspector option/result jump links, 4-way keyboard roaming, drag pan, touch gestures, wheel zoom, spotlight filter, and a 56-node minimap.
+- **Timing, Themes & Escaping ([`tests/timing.test.ts`](../tests/timing.test.ts))**: Verifies cross-year timestamps and branch durations using mocked receipts; checks system-preference and manual theme switching plus persistence; intercepts browser Clipboard API arguments to verify evidence copy text without mutating the OS clipboard; confirms HTML markup and file paths render strictly as plain text.
+- **Read Cursors & Fault Handling**: Delays the version-9 detail response and clicks mark-read on the version-8 view to confirm node `#9` remains unread. Verifies cross-browser cursor isolation, cold backup restore and same-sequence diverged history, distinction between service disconnect and agent silence, and suppression of silence warnings on terminal tasks.
+- **CLI & MCP Integration ([`tests/cli.test.ts`](../tests/cli.test.ts), [`tests/integration.test.ts`](../tests/integration.test.ts))**: Verifies full default replay and ranged incremental replay, all 15 receipts, extended v1 fields, restart resilience, version/ID conflicts, idempotency, and final QA state. [`tests/fixtures/legacy.ndjson`](../tests/fixtures/legacy.ndjson) validates backward compatibility with legacy `ask`/`answer` events omitting extended fields.
+- **Load, HTTP, MCP & Storage ([`tests/load.test.ts`](../tests/load.test.ts), [`tests/http.test.ts`](../tests/http.test.ts), [`tests/mcp.test.ts`](../tests/mcp.test.ts), [`tests/store.test.ts`](../tests/store.test.ts))**: Two clients interleaved writes across 10 tasks × 100 events = **1,000 successes, 0 failures, 0 extra POSTs**, verified by reading back contiguous sequences per task. Additional tests cover strict schema validation, invalid `parent_id`, `failed`/`cancelled` closures, dropped HTTP receipts and bounded retries, transaction rollback, SQLite lock wait, and cold backup restore.
+
+## Not Tested in This Pass
+
+Linux runtime, SSH port-forwarding tunnels, live autonomous model execution, real human replies, and 30-second human comprehension studies were not tested in this verification run. See [Host Integration Verification Scope](hosts.md#development-verification-scope) for host CLI configuration and connection checks.

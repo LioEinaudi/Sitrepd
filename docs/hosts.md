@@ -1,21 +1,25 @@
-# 在项目中接入 Claude Code 和 Codex
+English | [简体中文](zh/hosts.md)
 
-在 Linux 开发机上运行 sitrepd 服务，并在同一台机器、同一个本地用户下启动宿主 CLI。每个宿主自行拉起一个 stdio 适配器，所有适配器向同一服务提交简报。浏览器以只读画布展示任务，远程访问见 [README](../README.md)。
+# Integrating Claude Code and Codex
 
-## 准备适配器
+Run the `sitrepd` service on your development machine (for example, a Linux dev host) and launch your host CLI on the same machine under the same local OS user. Each host spawns its own stdio MCP adapter, and all adapters submit events to the single local `sitrepd` HTTP service. Your browser connects to the read-only task canvas—see [README](../README.md) for SSH tunneling instructions.
 
-按 README 安装依赖，运行 `npm run dev` 完成构建并保持服务运行。确认有 `dist/src/mcp.js`。下面的路径示例假定本应用安装在 `/opt/sitrepd`，请改成你机器上的绝对路径。若宿主找不到 `node`，把 `command` 改成 Node 可执行文件的绝对路径。
+## Configure the MCP Adapter
 
-在**需要汇报的那个项目**中合并配置。目标文件存在时保留原有条目。示例只配置一个名为 `sitrepd` 的服务，使用端口 `4317` 和默认数据目录 `~/.local/share/sitrepd`。适配器从该目录自行读取写入凭据。配置、提示词、工具参数里都不要填凭据。
+Follow the [README](../README.md) to install dependencies and run `npm run dev` so the TypeScript build succeeds (`dist/src/mcp.js` exists) and the service stays running. The examples below assume `sitrepd` is installed at `/opt/sitrepd`; replace that path with the absolute path on your machine. If your host cannot resolve `node` on `PATH`, set `command` to the absolute path of your Node.js binary.
 
-| 宿主 | 项目根目录下的配置文件 | 复制 [Skill](../skills/agent-report/SKILL.md) 到 | 在交互会话开头输入 |
+Merge the sample configuration into the **target project being reported on**, preserving any existing entries if the config file already exists. Each example registers a single MCP server named `sitrepd` targeting port `4317` and the default data directory `~/.local/share/sitrepd`. The adapter reads `write.token` directly from that directory—never put the write token into config files, prompts, or tool arguments.
+
+| Host | Config file in target project root | Copy [Skill](../skills/agent-report/SKILL.md) to | Invoke at session start |
 |---|---|---|---|
 | Claude Code | [`.mcp.json`](../examples/claude/.mcp.json) | `.claude/skills/agent-report/SKILL.md` | `/agent-report` |
 | Codex CLI | [`.codex/config.toml`](../examples/codex/.codex/config.toml) | `.agents/skills/agent-report/SKILL.md` | `$agent-report` |
 
-使用自定义目录或 `--temp` 时，将服务启动时显示的**绝对目录**填入适配器环境。端口改过也要同步。两个值都用字符串，不依赖宿主展开 `~`。
+> **Note:** Both [`skills/agent-report/SKILL.md`](../skills/agent-report/SKILL.md) and [`examples/project-instructions.md`](../examples/project-instructions.md) are currently authored in Chinese. You can use them as-is or adapt their wording to match your team's reporting language while keeping the exact tool and field names intact.
 
-Claude Code 在 `mcpServers.sitrepd` 中替换 `env` 的值。
+When running with a custom `--data-dir` or `--temp`, pass the **absolute directory path** printed at service startup to the adapter environment, and keep the port in sync. Both values must be strings; do not rely on the host expanding `~`.
+
+For **Claude Code**, update `env` inside `mcpServers.sitrepd`:
 
 ```json
 {
@@ -24,50 +28,54 @@ Claude Code 在 `mcpServers.sitrepd` 中替换 `env` 的值。
 }
 ```
 
-Codex CLI 在原有 `[mcp_servers.sitrepd.env]` 下设置这两项。
+For **Codex CLI**, set both keys under `[mcp_servers.sitrepd.env]`:
 
 ```toml
 SITREPD_PORT = "4517"
 SITREPD_DATA_DIR = "/srv/sitrepd/data"
 ```
 
-## 验证项目配置
+## Verify Project Configuration
 
-从目标项目根目录打开新会话。在启用任何项目配置前先检查文件、启动命令与路径。工具的正常使用仍受宿主审批和组织策略控制。
+Open a fresh session from the root of the target project. Inspect config files, launch commands, and paths before approving any project-level MCP configuration. Tool execution remains governed by host approvals and organizational policies.
 
-- **Claude Code** 在交互会话中审阅工作区和项目 MCP 服务的信任提示。用 `/mcp` 或终端的 `claude mcp get sitrepd` 检查项目来源与连接状态。看到 `Pending approval` 时回到交互会话处理。项目文件格式和 Skill 位置见 [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) 与 [Claude Code Skills](https://code.claude.com/docs/en/skills)。
-- **Codex CLI** 只对受信任的项目加载项目级配置。用 `codex mcp get sitrepd` 检查 `stdio`、路径与启用状态，在会话中用 `/mcp` 查看服务，用 `/skills` 检查 Skill。项目配置和调用方式见 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 与 [Codex Skills](https://learn.chatgpt.com/docs/build-skills)。
+- **Claude Code**: Review the workspace and project MCP server trust prompt in your interactive session. Run `/mcp` inside the session or `claude mcp get sitrepd` in your terminal to inspect the project source and connection state. If it reports `Pending approval`, switch back to the interactive session to approve it. See [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) and [Claude Code Skills](https://code.claude.com/docs/en/skills) for format and discovery details.
+- **Codex CLI**: Project-level config loads only for trusted projects. Run `codex mcp get sitrepd` to verify `stdio`, the adapter path, and enabled state; inside a session, run `/mcp` to inspect MCP servers and `/skills` to verify the Skill. See [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) and [Codex Skills](https://learn.chatgpt.com/docs/build-skills).
 
-应能发现 `report_event` 和 `get_task`。发现工具只说明宿主能加载适配器。要检查服务端读写，还需要实际提交并读回。若显示“未送达”，检查服务是否运行、路径和端口是否匹配、适配器能否访问服务的数据目录。不要把令牌打印出来排查。
+Both hosts should discover `report_event` and `get_task`. Tool discovery only confirms that the host can launch the stdio adapter—to confirm end-to-end persistence, submit an event and read it back. If the adapter reports an unconfirmed delivery (`DELIVERY_UNCONFIRMED` / `"未送达"`), verify that the local service is running, that the port and data directory match, and that the adapter has permission to read the data directory. Never print `write.token` while troubleshooting.
 
-## 显式启用汇报
+## Enable Reporting Explicitly
 
-仅安装 Skill 无法保证每次都会主动上报。下面的自主排障练习需要模型会话，建议用隔离的演示数据目录。无需模型的固定回放见 [README](../README.md)。
+Installing the Skill alone does not guarantee that a model will report proactively on every run. The live troubleshooting drill below uses a real model session—run it against an isolated demo data directory. For a deterministic replay without an LLM, see the [README](../README.md).
 
-Claude Code 输入下列整行。Codex CLI 将开头的 `/agent-report` 换成 `$agent-report`。
+In Claude Code, submit the prompt below verbatim (in Codex CLI, replace `/agent-report` with `$agent-report`):
 
 ```text
-/agent-report 为这次练习启用汇报，使用全新任务 ID 和子主题“导入名单”。用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，切换到“修复格式”子主题，先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据。不要改项目文件。
+/agent-report Enable reporting for this exercise using a fresh task_id and subtopic "Import Roster". Test the string ["Alice",] with a local strict JSON parser; the goal is to import only "Alice". When parsing fails, switch to subtopic "Fix Format": first try appending null after the trailing comma and check whether the result satisfies the goal, then try removing the trailing comma and re-test. Report both options, each outcome, and the final verification evidence. Do not modify any project files.
 ```
 
-核对画布中的子主题名称和两条方案。两个方案都应指向同一问题，各自的结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点核对复测依据，确认只有成功路径合流至完成节点。
+Inspect the canvas to verify the sub-topic frames and both branches:
 
-仅在确需用户决定时使用 `ask`，在**原宿主会话**收到真实答复后再提交 `answer`。
+- Both troubleshooting options should branch from the same `problem` node via `parent_id`, and each result should point to its own option via `parent_id`.
+- Appending `null` introduces an extra array element, so that branch should be marked `outcome: "dropped"` and terminate cleanly with no outgoing edge.
+- Removing the trailing comma satisfies the goal, so it should submit `resolve` with `ref` closing the original `problem` and re-test `evidence`. Click the `resolve` node to inspect the evidence and confirm that only the adopted path merges into the final `finish` node.
 
-若要练习恢复，选一项尚未结案的任务并记下 `task_id`。在新会话显式调用 Skill，要求“续接任务 <任务 ID>，先调用 get_task，同步版本、未解决问题和下一步，再按当前工作阶段填写 subtopic”。
+Use `ask` only when a human decision is genuinely required, and submit `answer` only after receiving a real reply in the **original host session**.
 
-需要长期采用时，可将[项目指令](../examples/project-instructions.md)合并到项目的 `CLAUDE.md` 或 `AGENTS.md`。卸载时只移除本次加入的条目、Skill 和指令，然后重开会话。服务数据保留在本机目录。
+To practice cross-session resumption, note the `task_id` of an unfinished task, open a new session, invoke the Skill explicitly, and instruct the agent: `"Resume task <task_id>: call get_task first to sync version, open_problems, and next, then continue reporting with the current subtopic."`
 
-## 开发自测范围
+For ongoing adoption, merge [`examples/project-instructions.md`](../examples/project-instructions.md) into your project's `CLAUDE.md` or `AGENTS.md`. To uninstall, remove only the added MCP entry, Skill file, and instruction section, then start a fresh session. Existing service data remains in your local data directory.
 
-下表为初版项目接入记录。画布升级保留原 stdio 入口，本次自动化验证范围见[开发自测记录](verification.md)。
+## Development Verification Scope
 
-两份示例已对照以上官方文档核对。在 Windows 本机使用隔离项目和临时用户配置，替换了适配器绝对路径、端口和数据目录，未修改用户全局配置。
+The table below records initial host integration checks. The canvas upgrade preserved the original stdio entry point; see [Verification Record](verification.md) for the current automated test suite.
 
-| 检查 | 观察 |
+Both sample configs were checked against the official host documentation linked above and verified locally on Windows using an isolated project and temporary user configuration (replacing the adapter absolute path, port, and data directory without touching global user settings).
+
+| Check | Observation |
 |---|---|
-| 真实 MCP SDK 客户端分别按两份示例启动适配器 | 初始化和两工具发现成功，模拟首报回执 `seq=1, duplicate=false`，读取 `running`、版本 1 |
-| Claude Code 2.1.348 | `claude plugin validate .claude/skills` 通过。`claude mcp get sitrepd` 识别项目配置。使用仅本次生效的测试设置启用该服务后显示 `Connected`，未通过 Claude 会话调用工具 |
-| Codex CLI 0.178.0 | `codex mcp get sitrepd` 识别项目 stdio 配置。[app-server](https://learn.chatgpt.com/docs/app-server) 的 `skills/list` 识别到仓库级 Skill。临时线程已发现并调用两工具，成功写入并读回版本 1，未发起模型回合 |
+| Real MCP SDK client launching the adapter via both sample configs | Handshake and discovery of both tools succeeded; simulated first event returned `seq=1, duplicate=false`; `get_task` read back `running`, version `1`. |
+| Claude Code 2.1.348 | `claude plugin validate .claude/skills` passed; `claude mcp get sitrepd` recognized the project config; enabling the server with session-scoped test settings showed `Connected`. Tool calls were not executed from a live Claude model session. |
+| Codex CLI 0.178.0 | `codex mcp get sitrepd` recognized the project stdio config; [`app-server`](https://learn.chatgpt.com/docs/app-server) `skills/list` discovered the repo-level Skill; a temporary thread discovered and invoked both tools, writing and reading back version `1` without running an LLM turn. |
 
-Linux 宿主实机运行、两种宿主中由模型主动遵循 Skill 和真人问答的完整流程均未验证。
+Live execution on a Linux host, autonomous Skill adherence by models in either host, and full human Q&A end-to-end flows were not exercised in this pass.

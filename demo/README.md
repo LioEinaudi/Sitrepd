@@ -1,48 +1,62 @@
-# 帮助中心迁移演示
+English | [简体中文](../docs/zh/demo.md)
 
-在仓库根目录执行 `npm ci` 和 `npm run demo`。等全部 15 条简报回放完毕，打开[本机画布](http://127.0.0.1:4317/)。[亮色截图](../docs/dashboard.png)与[暗夜截图](../docs/dashboard-dark.png)都展示任务 `docs-move` 的完整全图。所有节点均为模拟自报，回放只提交 [NDJSON](fusion.ndjson) 中的事件，无需模型或人工答复。
+# Help Center Migration Demo
 
-| 子主题 | 节点 | 如何核对 |
+Run `npm ci` and `npm run demo` from the repository root. Once all 15 briefings finish replaying, open the [local canvas](http://127.0.0.1:4317/). Both the [light screenshot](../docs/dashboard.png) and [dark screenshot](../docs/dashboard-dark.png) show the completed graph for task `docs-move`. Every node is a simulated self-report submitted directly from [`fusion.ndjson`](fusion.ndjson) via MCP—no LLM or human input is required.
+
+> **Note:** The sample dataset (`fusion.ndjson`) and current canvas UI labels are in Chinese; the table below summarizes each phase in English so you can follow along node by node.
+
+| Sub-Topic | Nodes | What to Inspect |
 |---|---|---|
-| 迁移准备 | `#1–2` | 确认目标是迁移 240 篇文章，保留旧网址、图片和站内搜索 |
-| 修复失效链接 | `#3–7` | 点 `#3` 查看两个方案。标题匹配有误，止于 `#5`。按文章编号重建跳转表，`#7` 修复全部 36 条失效链接并连到 `#8` |
-| 并行验收与发布 | `#8–15` | 点 `#8` 对比三条路径。`#10` 核实 862 处引用，`#12` 核验 518 张图片，两项共同汇入 `#15`。`#14` 舍弃误匹配的搜索扩展词，保留已通过验收的精确搜索 |
+| Migration Prep (`迁移准备`) | `#1–#2` | Confirms the goal: migrate 240 articles while preserving legacy URLs, images, and site search. |
+| Fix Broken Links (`修复失效链接`) | `#3–#7` | Click `#3` to compare two options. Title matching misrouted 6 duplicate-title pages and stopped at `#5` (`dropped`). Rebuilding redirects by article ID (`#6 → #7`) fixed all 36 broken links and merged into `#8`. |
+| Parallel QA & Release (`并行验收与发布`) | `#8–#15` | Click `#8` to compare three parallel sub-agent tracks. Link Check (`#10`, 862 references verified) and Image Audit (`#12`, 518 images matched) both fan into `#15`. Fuzzy search expansion (`#14`, 8 false positives) was `dropped`, preserving exact search. |
 
-点击对比清单中的结果 `#10`，按 ↓ 查看 `#12`，再按 ↓ 查看 `#14`。用 ↑ 返回上一条并行路径，← / → 按提交序号漫游。点“全图”返回总览。收起 `#3` 或 `#8` 的路径时，主干恢复直连，重新展开时只保留采纳结果到下游的合流线。
+Try navigating with the keyboard: click result `#10` inside `#8`'s comparison list, press `↓` to jump to `#12`, and press `↓` again for `#14`. Press `↑` to step back up parallel lanes, and `←` / `→` to step sequentially by commit order. Click **全图** (Fit All) to return to the full graph. Collapse the branches on `#3` or `#8` to restore a straight trunk, then expand again to see how only adopted results fan into downstream nodes.
 
-## 从空库分批演练
+## Step-by-Step Replay from an Empty Store
 
-如需观察中间状态，在仓库根目录另开两个终端。终端一指定一个全新的演示目录，启动后打开[分批演练画布](http://127.0.0.1:4318/)。
+To watch live updates, unread counters, silence warnings, and idempotent retries unfold in real time, open two terminals at the repository root.
+
+**Terminal 1** — start `sitrepd` with a fresh demo directory and a 15-second silence threshold, then open [`http://127.0.0.1:4318/`](http://127.0.0.1:4318/):
 
 ```sh
 npm run dev -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
-终端二分步执行以下命令。每次回放都会启动 MCP stdio 客户端，逐条调用 `report_event`，再用 `get_task` 读回任务状态。
+**Terminal 2** — replay the NDJSON file in batches. Each invocation launches a real MCP stdio client, calls `report_event` line by line, and verifies state with `get_task`:
 
 ```sh
-# 标题匹配方案已舍弃，原问题仍未解决。等待超过 15 秒可观察静默提示
+# 1. Title-matching option is dropped; original problem #3 remains open.
+#    Wait >15 seconds to observe the agent-silence banner ("状态未知").
 npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --to 5
 
-# 重放原始结果，预期 seq=5、version=5、duplicate=true
+# 2. Idempotent retry of line 5: expect seq=5, version=5, duplicate=true.
 npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 5 --to 5
 
-# 修复失效链接，派发三项验收
+# 3. Fix broken links (#6-#7) and dispatch three parallel QA tracks (#8).
 npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 6 --to 8
 
-# 三条路径都有结果，整项任务仍为 running。点击左上角未读数
+# 4. All three sub-agents report outcomes; task is still running.
+#    Click the unread badge in the top-left corner to mark nodes 1-14 read.
 npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 9 --to 14
 
-# 发布结案，两个采纳结果合流至第 15 条。画布出现一个新节点
+# 5. Final release (#15): both adopted QA branches merge in; canvas shows +1 unread node.
 npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 15
 ```
 
-行号从 1 开始，包含两端。省略 `--from` 和 `--to` 即可全量回放。也可换成自己的 UTF-8 文件，每行一个 JSON 事件。原样重放会返回原始序号，沿用事件 ID 改动内容会产生冲突。回放遇错即停，已确认的行保留。
+Line numbers are 1-based and inclusive. Omit `--from` and `--to` to replay an entire file, or supply your own UTF-8 NDJSON file with one JSON event per line. Replaying identical bytes returns the original `seq` with `duplicate: true`; reusing an `event_id` with modified fields triggers `EVENT_ID_CONFLICT`. Replay stops on the first error while keeping all previously acknowledged lines intact.
 
-## 断线与恢复
+## Disconnect & Recovery Drill
 
-可在回放至第 14 条后，在终端一按 Ctrl+C 停服，观察画布保留最后画面并提示断线。此时尝试回放第 15 条，适配器最多尝试 3 次后提示“未送达”。在终端一用相同端口和目录重启，等画布恢复连接，在终端二原样重发第 15 条。
+After replaying through line 14, press `Ctrl+C` in **Terminal 1** to stop the service:
+
+1. The browser canvas keeps its last rendered graph visible and displays a disconnect banner while retrying in the background.
+2. In **Terminal 2**, attempt to replay line 15 (`--from 15`). The MCP adapter performs up to 3 bounded attempts before returning `DELIVERY_UNCONFIRMED` (`"未送达"`).
+3. Restart the service in **Terminal 1** using the exact same port and data directory:
 
 ```sh
 npm start -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
+
+4. Wait for the canvas indicator to reconnect, then re-run line 15 verbatim in **Terminal 2** to complete the task.
