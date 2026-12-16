@@ -106,8 +106,9 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
     let f = Fixture::new();
     let http = http();
     let dir = f.dir.path();
-    assert!(f.run("status", &[]).contains("离线"));
+    assert!(f.run("status", &[]).starts_with("Sitrepd 离线"));
     let output = f.run("restart", &["--open", "--stale-seconds", "77"]);
+    assert!(output.starts_with("Sitrepd 在线"));
     assert!(output.contains("ssh -N -L "));
     let health = f.get(&http, "health").await;
     let owner_path = dir.join("daemon.json");
@@ -203,8 +204,8 @@ fn competing_launchers_return_the_same_owner_without_late_revival() {
                 .all(|o| o == &outputs[0] && o.contains("PID"))
         );
     });
-    f.run("down", &[]);
-    assert!(f.run("status", &[]).contains("离线"));
+    assert!(f.run("down", &[]).starts_with("Sitrepd 已离线"));
+    assert!(f.run("status", &[]).starts_with("Sitrepd 离线"));
     assert!(!f.dir.path().join("daemon.json").exists());
 }
 

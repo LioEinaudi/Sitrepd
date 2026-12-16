@@ -436,7 +436,7 @@ fn print_health(info: &Value) {
         )
     };
     println!(
-        "sitrepd 在线 · PID {} · 版本 {} ({})",
+        "Sitrepd 在线 · PID {} · 版本 {} ({})",
         info["pid"],
         label("version"),
         label("build")
@@ -492,13 +492,13 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         show_dashboard(&address, options.has("open"));
     } else if command == "down" {
         stop(&endpoint).await?;
-        println!("sitrepd 已离线 · {address}");
+        println!("Sitrepd 已离线 · {address}");
     } else {
         let info = get_health(&endpoint).await?;
         if let Some(info) = &info {
             print_health(info);
         } else {
-            println!("sitrepd 离线");
+            println!("Sitrepd 离线");
         }
         println!(
             "端口 {} · {address}\n数据目录 {}",
