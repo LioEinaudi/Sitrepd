@@ -115,10 +115,11 @@ test('画布入口与各前端模块保留同源限制，网页无法获取凭�
   const scripts = (await readdir('web')).filter(name => name.endsWith('.ts') && !name.endsWith('.d.ts'))
     .map(name => '/' + name.replace(/\.ts$/, '.js'));
   assert.ok(scripts.includes('/app.js'));
-  for (const path of ['/', '/style.css', ...scripts]) {
+  for (const path of ['/', '/style.css', '/project.css', ...scripts]) {
     const page = await send(path);
     assert.ok(page.content.length > 0);
     if (path.endsWith('.js')) assert.match(String(page.headers['content-type']), /^text\/javascript/);
+    if (path.endsWith('.css')) assert.match(String(page.headers['content-type']), /^text\/css/);
     assert.equal(page.headers['cross-origin-resource-policy'], 'same-origin');
     assert.match(String(page.headers['content-security-policy']), /default-src 'self'/);
   }
@@ -176,7 +177,39 @@ test('after_seq 只筛选历史，非法游标不会修改状态，文本和证�
   assert.deepEqual(await json(endpoint), complete);
 });
 
-test('HTTP 验证子主题、子任务、分支结局与同任务父节点，错误码和状态不因重试改变', async t => {
+test('HTTP 项目任务树校验父任务，列表提供阶段、故障计数与终态简短证据', async t => {
+  const { json, denied } = await serviceFor(t);
+  const post = (event: unknown) => json('/api/events', 200, { body: JSON.stringify(event) });
+  const list = async () => (await json('/api/tasks')).tasks;
+  const project = '帮助中心重构';
+  const parent_task = 'base';
+  const child = { ...first, project, parent_task, subtopic: '迁移准备' };
+  await denied(409, 'INVALID_PARENT_TASK', { body: JSON.stringify(child) });
+  await post({ ...first, project, task_id: parent_task });
+  await denied(409, 'INVALID_PARENT_TASK', { body: JSON.stringify({ ...child, project: '另一个项目' }) });
+  assert.equal((await list()).length, 1);
+  await post(child);
+  await post({ ...first, type: 'problem', event_id: 'p', base_version: 1, subtopic: '检查链接', next: '排查' });
+  const summary = async () => (await list()).find((row: { task_id: string }) => row.task_id === first.task_id);
+  const running = await summary();
+  assert.partialDeepStrictEqual(running, {
+    project, parent_task, stage_count: 2, open_problems: 1, closed_problems: 0, next: '排查', version: 2,
+  });
+  for (const key of ['last_event', 'last_stage', 'pending_ask', 'evidence']) assert.ok(!(key in running));
+  await post({ ...first, type: 'resolve', event_id: 'r', base_version: 2, ref: 'p', evidence: '已修复' });
+  const evidence = '🟢'.repeat(121);
+  await post({ ...first, type: 'finish', event_id: 'f', base_version: 3, result: 'done', next: undefined,
+    subtopic: '检查链接', evidence });
+  assert.partialDeepStrictEqual(await summary(), {
+    project, parent_task, stage_count: 2, open_problems: 0, closed_problems: 1, status: 'done', next: null,
+    evidence: '🟢'.repeat(119) + '…',
+  });
+  const task = await json(endpoint + '?after_seq=4');
+  assert.deepEqual(task.open_problems, []);
+  assert.equal(task.last_event.evidence, evidence);
+});
+
+test('HTTP 验证阶段、子任务、分支结局与同任务父节点，错误码和状态不因重试改变', async t => {
   const { json, denied } = await serviceFor(t);
   const post = (event: unknown) => json('/api/events', 200, { body: JSON.stringify(event) });
   await denied(400, 'INVALID_EVENT', { body: JSON.stringify({ ...first, parent_id: 'e1' }) });
@@ -221,6 +254,9 @@ test('HTTP 保留未使用扩展字段的旧版八条事件', async t => {
   const state = await json('/api/tasks/docs-legacy');
   assert.equal(state.version, 8);
   assert.equal(state.status, 'done');
+  assert.equal(state.stage_count, 1);
+  assert.deepEqual(state.problem_counts, { open: 0, closed: 1 });
+  assert.ok(!('project' in state) && !('parent_task' in state));
   assert.deepEqual(state.events.map(({ seq, received_at, ...event }: Record<string, unknown>) => event),
     lines.map(line => JSON.parse(line)));
 });

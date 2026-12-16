@@ -28,7 +28,7 @@ test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitign
   assert.equal(readPointer(subdir), undefined);
   writePointer(subdir, data);
   assert.deepEqual(readPointer(root), data);
-  const other = { ...data, task_id: 'other', subtopic: '验收' };
+  const other = { ...data, task_id: 'other', project: '帮助中心迁移', subtopic: '验收' };
   writePointer(root, other);
   assert.deepEqual(readPointer(subdir), other);
   assert.equal(readFileSync(exclude, 'utf8'), '# local\r\n*.tmp\r\n/.sitrepd/\r\n');
@@ -85,7 +85,8 @@ test('工作区指针拒绝无效内容和符号链接，显式重新绑定可�
   const { root, data } = workspace(t);
   writePointer(root, data);
   const file = join(root, '.sitrepd', 'current.json');
-  for (const raw of ['{bad', ...[{ task_id: '..' }, { data_dir: '../other' }, { port: 65536 }, { token: 'secret' }]
+  for (const raw of ['{bad', ...[{ task_id: '..' }, { data_dir: '../other' }, { port: 65536 }, { token: 'secret' },
+    { project: ' ' }, { project: 'x'.repeat(65) }]
     .map(patch => JSON.stringify({ ...data, ...patch }))]) {
     writeFileSync(file, raw);
     assert.throws(() => readPointer(root), /current.json 无效/);
@@ -120,6 +121,7 @@ test('交接单保留采纳的并行结果、修复凭据与两条互不混淆�
   const brief = project(rows);
   assert.deepEqual(brief, project(rows));
   assert.equal(brief.version, 15);
+  assert.equal(brief.project, '帮助中心迁移');
   assert.equal(brief.base_version, 15);
   assert.deepEqual(brief.adopted.map(section => section.events.map(event => event.event_id)),
     [['e02'], ['e07'], ['e08', 'e10', 'e12', 'e15']]);
@@ -133,6 +135,16 @@ test('交接单保留采纳的并行结果、修复凭据与两条互不混淆�
   assert.match(markdown, /按标题匹配文章.*6 条链接跳错页面/);
   assert.match(markdown, /试用模糊搜索扩展词.*8 个关键词误匹配/);
   assert.equal(brief.next, null);
+});
+
+test('交接标题中的项目名保留 JSON 原文并清理终端控制字符与 Markdown 链接', () => {
+  const title = '文档\n## [伪造](link)\x1b[0m';
+  const brief = project([{ ...fixture('demo/fusion.ndjson')[0], project: title, parent_task: 'prior' }]);
+  assert.equal(brief.project, title);
+  const markdown = formatBrief(brief);
+  assert.match(markdown, /项目 · 文档 .*伪造/);
+  assert.match(markdown, /父任务 · prior/);
+  assert.doesNotMatch(markdown, /\x1b|\n## \[伪造|\[伪造\]\(link\)/);
 });
 
 test('舍弃的 resolve 仍关联正确的 ref，合并祖先文件并保留未解决问题和待答 ID', () => {

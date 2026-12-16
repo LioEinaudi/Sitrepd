@@ -5,6 +5,7 @@ import { z } from 'zod/v4';
 import { SitrepClient } from './client.js';
 import { config } from './config.js';
 import { AppError, getTaskSchema, parseEvent } from './protocol.js';
+import { version } from './version.js';
 
 const client = new SitrepClient(config(), process.env.SITREPD_AUTO_START === '1');
 const id = { type: 'string', pattern: '^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$' };
@@ -27,7 +28,9 @@ const tools: Tool[] = [
         task_id: id,
         event_id: id,
         actor: shortName,
-        subtopic: { ...shortName, description: '当前逻辑子主题的短标题，可用中文。同一阶段连续沿用' },
+        project: { ...shortName, description: '仅 start 可用。所属项目的短名称，用于在任务树中分组' },
+        parent_task: { ...id, description: '仅 start 可用。已存在的前置任务 ID，双方均指定项目时必须属于同一项目' },
+        subtopic: { ...shortName, description: '当前工作阶段的短标题，可用中文。同一阶段连续沿用' },
         session: { ...id, description: '兼容旧版会话标识，未传 subtopic 时用作分组' },
         parent_id: { ...id, description: 'start 禁用。各方案指向本任务已有的问题或派发节点，结果指向各自的方案，不能代替 ref' },
         subagent: { ...shortName, description: 'start 禁用。并行子任务和结果填写执行该分支的子智能体名称' },
@@ -35,7 +38,7 @@ const tools: Tool[] = [
         base_version: { ...sequence, description: '创建时为 0，后续使用上次已知版本' },
         type: { type: 'string', enum: ['start', 'progress', 'problem', 'resolve', 'decision', 'ask', 'answer', 'finish'] },
         text,
-        detail: { ...text, maxLength: 4000, pattern: '\\S', description: '补充技术说明、关键报错或指标，省略凭据和长日志' },
+        detail: { ...text, maxLength: 4000, pattern: '\\S', description: '节点的详细描述，可补充改动、关键报错或指标，省略凭据和长日志' },
         files: {
           type: 'array', maxItems: 20, items: { ...text, maxLength: 256, pattern: '\\S' },
           description: '相关文件的相对路径，按纯文本展示，不读取文件',
@@ -64,7 +67,7 @@ function reply(payload: Record<string, unknown>, isError = false): CallToolResul
   return { isError, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };
 }
 
-const server = new Server({ name: 'sitrepd', version: '0.1.0' }, { capabilities: { tools: {} } });
+const server = new Server({ name: 'sitrepd', version }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
 // Keep the raw object until the strict application schema can reject every
 // extra key. The SDK's default record parser removes '__proto__' silently.

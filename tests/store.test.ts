@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { AppError, getTaskSchema, parseEvent, type ReportEvent } from '../src/protocol.js';
 import { Store } from '../src/store.js';
+import { interleaved } from './interleaved.js';
 
 const sample = readFileSync('tests/fixtures/legacy.ndjson', 'utf8').trim().split(/\r?\n/)
   .map((line) => parseEvent(JSON.parse(line)));
@@ -68,7 +69,7 @@ test('detail and files are optional on every v1 event, with strict field and tot
   assert.throws(() => parseEvent({ ...start, ...fields, detail: '字'.repeat(4000) }), { code: 'PAYLOAD_TOO_LARGE' });
 });
 
-test('子主题、子智能体支持中文短标题，结局标记仅限分支事件', () => {
+test('阶段、子智能体支持中文短标题，结局标记仅限分支事件', () => {
   const max = '甲'.repeat(64);
   for (const key of ['subtopic', 'subagent']) {
     for (const value of ['', '  \n', max + '乙', 42, null, true]) {
@@ -88,6 +89,72 @@ test('子主题、子智能体支持中文短标题，结局标记仅限分支�
       assert.deepEqual(parseEvent({ ...event, outcome }), { ...event, outcome });
     }
   }
+});
+
+test('项目与父任务只允许在 start 声明，事件重试保持原始归属', t => {
+  const store = setup(t);
+  const project = '文'.repeat(64);
+  const parent_task = 'release:2026';
+  const child = { ...start, project, parent_task };
+  for (const fields of [
+    { project: '' }, { project: ' \t' }, { project: project + '档' }, { project: null },
+    { parent_task: '../root' }, { parent_task: '' }, { parent_task: 'a'.repeat(129) },
+  ]) rejects(store, { ...start, ...fields }, 'INVALID_EVENT');
+  for (const event of sample.slice(1)) {
+    rejects(store, { ...event, project }, 'INVALID_EVENT');
+    rejects(store, { ...event, parent_task }, 'INVALID_EVENT');
+  }
+  rejects(store, child, 'INVALID_PARENT_TASK');
+  rejects(store, { ...child, parent_task: task_id }, 'INVALID_PARENT_TASK');
+  store.report({ ...start, project, task_id: parent_task });
+  rejects(store, { ...child, project: 'other' }, 'INVALID_PARENT_TASK');
+  store.report(child);
+  store.report(progress);
+  assert.partialDeepStrictEqual(store.get(task_id, 2), { project, parent_task, version: 2, events: [] });
+  assert.equal(store.report(Object.fromEntries(Object.entries(child).reverse())).duplicate, true);
+  rejects(store, { ...child, project: 'other' }, 'EVENT_ID_CONFLICT', 2);
+  rejects(store, { ...child, parent_task: 'other' }, 'EVENT_ID_CONFLICT', 2);
+  // Both links across a standalone task boundary are legal. A parent alone
+  // does not silently change the project submitted by a client.
+  store.report({ ...start, task_id: 'standalone', parent_task });
+  assert.equal(store.get('standalone').project, undefined);
+  store.report({ ...start, project, task_id: 'follow-up', parent_task: 'standalone' });
+  assert.equal(store.get('follow-up').project, project);
+});
+
+test('未升级的 v1 快照按需补齐主干阶段与问题计数，读取不改库，续报后保持准确', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-legacy-'));
+  const path = join(dir, 'old.sqlite');
+  const original = new Store(path);
+  for (const event of interleaved.slice(0, 19)) original.report(event);
+  const id = interleaved[0].task_id;
+  const before = original.get(id);
+  assert.equal(before.stage_count, 7);
+  assert.deepEqual(before.problem_counts, { open: 1, closed: 1 });
+  original.close();
+
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE tasks SET snapshot = json_remove(snapshot, '$.stage_count', '$.last_stage', '$.problem_counts')");
+  const snapshot = () => db.prepare('SELECT snapshot FROM tasks').get()!.snapshot;
+  const schema = () => db.prepare("SELECT sql FROM sqlite_schema ORDER BY name").all();
+  const old = snapshot();
+  const tables = schema();
+  const restored = setup(t, path);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.deepEqual(restored.get(id), before);
+  assert.equal(restored.list()[0].stage_count, 7);
+  assert.equal(restored.report(interleaved[0]).duplicate, true);
+  assert.equal(snapshot(), old);
+  for (const event of interleaved.slice(19)) restored.report(event);
+  const full = restored.get(id, 25);
+  assert.equal(full.stage_count, 8);
+  assert.deepEqual(full.problem_counts, { open: 0, closed: 2 });
+  assert.equal('last_stage' in full, false);
+  assert.deepEqual(schema(), tables);
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 1);
 });
 
 test('分支舍弃或采纳不会关闭问题，也不会结束任务', t => {

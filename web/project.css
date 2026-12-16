@@ -1,0 +1,80 @@
+/* Project map. Coordinates come from layoutProject in canvas units. */
+#canvas-edges .project-link.dead-end { stroke-dasharray: 6 7; opacity: .75 }
+.project-node {
+  position: absolute; border: 1px solid var(--line); border-radius: 21px;
+  background: var(--paper); box-shadow: var(--shadow);
+  transition: border-color .16s, box-shadow .16s, background-color .2s;
+}
+.project-node.dead-end {
+  border: 1.5px dashed color-mix(in srgb, var(--tone) 55%, var(--line));
+  color: var(--sub); box-shadow: none;
+  background: color-mix(in srgb, var(--paper) 72%, var(--bg));
+}
+.project-node:is(:hover, :focus-within, .selected) {
+  border-color: var(--tone); box-shadow: 0 4px 18px var(--halo); color: var(--ink);
+}
+.project-open {
+  width: 100%; height: 100%; display: grid; text-align: left; border-radius: inherit;
+  grid-template: 24px 18px 1fr 34px / 100%; gap: 5px; padding: 16px 19px 14px;
+}
+.project-open:enabled:hover { background: transparent }
+.project-node .project-preview {
+  position: absolute; top: 12px; right: 12px; width: 32px; height: 32px;
+  border-radius: 50%; color: var(--sub);
+}
+.project-preview svg { width: 18px; height: 18px }
+.project-head { gap: 10px; padding-right: 33px }
+.project-status {
+  gap: 5px; color: var(--tone); white-space: nowrap; font-size: 14px; font-weight: 600;
+}
+.project-status svg { width: 18px; height: 18px; stroke-width: 2.2 }
+.project-node[data-status=done] .project-status { color: var(--teal) }
+.project-id, .project-stats, .project-body .line span {
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.project-id { color: var(--sub); font-size: 14px }
+.project-unread {
+  margin-left: auto; flex: none; font-size: 13px; padding: 0 7px;
+  color: var(--teal); background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 12px; font-weight: 600;
+}
+.project-range { font-size: 13px; color: var(--sub); white-space: nowrap; gap: 6px }
+.project-range svg { width: 14px; height: 14px }
+.project-body { display: grid; grid-template-columns: 100%; align-content: center; gap: 9px }
+.project-goal {
+  font-size: 19px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em; text-wrap: balance;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.project-body .line { width: fit-content; max-width: 100%; gap: 5px; font-size: 13px }
+.project-body svg { width: 15px; height: 15px; stroke-width: 2.2 }
+.project-evidence, .project-issues {
+  padding: 2px 8px; border-radius: 7px; font-weight: 600;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.project-evidence { color: var(--teal) }
+.project-issues { color: var(--red) }
+.project-next { color: var(--sub) }
+.project-foot {
+  border-top: 1px solid var(--line); height: 100%; padding-top: 10px;
+  justify-content: space-between; color: var(--sub); font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.project-enter { gap: 4px; flex: none; color: var(--sky); font-weight: 600 }
+.project-enter svg { transition: transform .16s var(--ease) }
+.project-open:hover .project-enter svg { transform: translateX(3px) }
+
+@media (max-width: 560px) {
+  .project-node { border-radius: 16px }
+  .project-open { grid-template-rows: 20px 14px 1fr 28px; padding: 12px 13px 10px; gap: 3px }
+  .project-node .project-preview { top: 7px; right: 6px; width: 30px; height: 30px }
+  .project-head { gap: 4px; padding-right: 24px }
+  .project-status { gap: 3px; font-size: 12px }
+  .project-status svg, .project-preview svg { width: 15px; height: 15px }
+  .project-id { font-size: 11px }
+  .project-unread { font-size: 11px; padding: 0 5px; line-height: 17px }
+  .project-range { font-size: 11px; gap: 4px }
+  .project-range svg, .project-body svg, .project-enter svg { width: 13px; height: 13px }
+  .project-body { gap: 6px }
+  .project-goal { font-size: 15px }
+  .project-body .line { font-size: 11px; line-height: 16px }
+  .project-foot { font-size: 12px; padding-top: 7px }
+}

@@ -44,8 +44,8 @@ function checkLayout({ tiles, edges, frames, bounds }: Layout) {
     assert.ok(frame.y >= bounds.y && bottom(frame) <= bottom(bounds));
     const inside = visible.filter(t => t.node.segment === frame.segment);
     const narrow = inside[0].width === 114;
-    assert.equal(frame.y, Math.min(...inside.map(t => t.y)) - (narrow ? 58 : 78));
-    assert.equal(bottom(frame), Math.max(...inside.map(bottom)) + (narrow ? 20 : 38));
+    assert.equal(frame.y, Math.min(...inside.map(t => t.y)) - (narrow ? 48 : 54));
+    assert.equal(bottom(frame), Math.max(...inside.map(bottom)) + (narrow ? 14 : 24));
   }
   for (const [i, a] of visible.entries()) {
     const frame = frames.find(f => f.segment === a.node.segment)!;
@@ -140,6 +140,19 @@ test('下游到达后才合流，分别折叠主节点恢复直连，重新展�
   assert.deepEqual(layoutTree(tree), full);
 });
 
+test('嵌套分支收起再展开时节点不跳动，阶段框与绕行线跟随布局原点', () => {
+  const tree = trace([0, 1, 1, 2, 2, 2, 0]);
+  for (const narrow of [false, true]) {
+    const full = layoutTree(tree, new Set(), narrow);
+    const anchor = full.tiles.get('2')!;
+    const folded = layoutTree(tree, new Set(['2']), narrow, anchor);
+    checkLayout(folded);
+    assert.deepEqual(folded.tiles.get('2'), anchor);
+    assert.ok(folded.bounds.y > 0);
+    assert.deepEqual(layoutTree(tree, new Set(), narrow, folded.tiles.get('2')), full);
+  }
+});
+
 test('未有胜出分支时保留主线，绕开中间车道；折叠后回到水平短箭头', () => {
   const tree = trace([0, 1, 1, 1, 3, 0]);
   for (const state of [undefined, 'dropped'] as const) {
@@ -198,7 +211,7 @@ test('25 条交替汇报仅并行开发占五行，其余主题紧贴主干，�
   const reports = interleaved.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
   const tree = buildTree(reports);
   for (const narrow of [false, true]) {
-    const single = narrow ? 192 : 268;
+    const single = narrow ? 176 : 230;
     const tallest = single + 4 * (narrow ? 154 : 216);
     const scene = layoutTree(tree, new Set(), narrow);
     checkLayout(scene);

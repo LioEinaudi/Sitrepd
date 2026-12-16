@@ -16,7 +16,7 @@ const sample = fixture('demo/fusion.ndjson');
 const legacy = fixture('tests/fixtures/legacy.ndjson');
 const ids = (nodes: { event: StoredEvent }[]) => nodes.map(node => node.event.event_id);
 
-test('子主题按主干分段，分叉按直接子节点计数，未读沿祖先汇总', () => {
+test('阶段按主干分段，分叉按直接子节点计数，未读沿祖先汇总', () => {
   const { segments, nodes } = buildTree(sample, 5);
   assert.deepEqual(segments.map(s => [s.name, s.nodes.length]), [['迁移准备', 2], ['修复失效链接', 5], ['并行验收与发布', 8]]);
   assert.equal(segments[1].start, sample[2].received_at);
@@ -68,7 +68,7 @@ test('上下键跨并列方案保持结果所在层，边界不跳到无关分�
   assert.equal(jump('e08', -1), undefined);
 });
 
-test('按连续同名子主题聚合，优先于 session，旧事件只在显式会话变化时分组', () => {
+test('按连续同名阶段聚合，优先于 session，旧事件只在显式会话变化时分组', () => {
   const events = sample.map((e, i) => ({ ...e, session: 's' + i, subtopic: i === 14 ? '迁移准备' : e.subtopic }));
   assert.deepEqual(buildTree(events).segments.map(s => s.nodes.length), [2, 5, 7, 1]);
   const { nodes, segments } = buildTree(legacy.map((e, i) => ({ ...e, session: i < 6 ? 's1' : 's2' })), 6);
@@ -82,7 +82,7 @@ test('按连续同名子主题聚合，优先于 session，旧事件只在显式
   assert.equal(answer.event.session, 's2');
   assert.deepEqual(ids(segments[1].roots), ['e08']);
   const switched = legacy.map((e, i) => i === 3 ? { ...e, actor: 'claude-code' } : e);
-  assert.deepEqual(buildTree(switched).segments.map(s => s.name), ['默认主题']);
+  assert.deepEqual(buildTree(switched).segments.map(s => s.name), ['默认阶段']);
   assert.equal(buildTree(legacy).nodes.get('e04')!.related, true);
   assert.equal(buildTree(legacy.slice(0, 4)).nodes.get('e04')!.parent, undefined);
   const extra = { ...legacy[2], event_id: 'other' };

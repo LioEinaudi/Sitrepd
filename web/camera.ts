@@ -12,6 +12,7 @@ export class Camera {
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
   private stage = document.getElementById('canvas-stage')!;
   private world = document.getElementById('canvas-world')!;
+  private frames = document.getElementById('frames')!;
   private output = document.getElementById('zoom-value')!;
 
   constructor(private manual: () => void, blank: () => void, fit: () => void,
@@ -22,7 +23,7 @@ export class Camera {
       this.zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * unit * (event.ctrlKey ? .009 : .0018)));
     }, { passive: false });
     this.stage.ondblclick = event => {
-      if (!(event.target as Element).closest('.node')) fit();
+      if (!(event.target as Element).closest('.node, .project-node')) fit();
     };
     this.gestures(blank);
     const step = (factor: number) => this.zoomAt(innerWidth / 2, innerHeight / 2, factor);
@@ -35,6 +36,7 @@ export class Camera {
     this.view = view;
     const { x, y, zoom } = view;
     this.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    this.frames.style.setProperty('--frame-scale', String(zoom));
     // Subdivide the lattice at low magnification so the grid stays legible.
     let pitch = 24 * zoom;
     while (pitch < 15) pitch *= 2;
@@ -52,6 +54,11 @@ export class Camera {
     cancelAnimationFrame(this.frame);
     this.target = undefined;
     delete this.stage.dataset.moving;
+  }
+
+  hold() {
+    this.stop();
+    this.manual();
   }
 
   flyTo(x: number, y: number, zoom: number, animate = true) {
@@ -79,10 +86,14 @@ export class Camera {
     this.frame = requestAnimationFrame(advance);
   }
 
-  fit(box: Box, viewport: Box, maxZoom: number, animate = true) {
+  fit(box: Box, viewport: Box, maxZoom: number, animate = true, entryScale?: number) {
     const zoom = limit(Math.min(viewport.width / box.width, viewport.height / box.height, maxZoom));
-    this.flyTo(viewport.x + viewport.width / 2 - (box.x + box.width / 2) * zoom,
-      viewport.y + viewport.height / 2 - (box.y + box.height / 2) * zoom, zoom, animate);
+    const move = (z: number, smooth: boolean) => this.flyTo(
+      viewport.x + viewport.width / 2 - (box.x + box.width / 2) * z,
+      viewport.y + viewport.height / 2 - (box.y + box.height / 2) * z, z, smooth);
+    // On level changes the new scene has its own origin and dimensions.
+    if (entryScale && !this.reduced.matches) move(limit(zoom * entryScale), false);
+    move(zoom, animate);
   }
 
   centerAt(x: number, y: number, animate: boolean) {
@@ -119,8 +130,7 @@ export class Camera {
       if (!dragging && distance(start, now) < 4) return;
       dragging = true;
       stage.classList.add('dragging');
-      this.manual();
-      this.stop();
+      this.hold();
       const { x, y, zoom } = this.view;
       const other = [...points.values()].find(p => p !== start);
       if (other) {
