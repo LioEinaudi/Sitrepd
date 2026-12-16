@@ -39,9 +39,11 @@ const common = {
   files: z.array(shortText(256)).max(20).optional(),
 };
 // Preserve the original schema order for byte-identical legacy v1 retries.
-const followup = { ...common, parent_id: idSchema.optional(), subagent: shortText(64).optional() };
-const active = { ...followup, next: textSchema };
-const branch = { ...active, outcome: z.enum(['adopted', 'dropped']).optional() };
+const followup = { ...common, parent_id: idSchema.optional() };
+const branch = {
+  ...followup, subagent: shortText(64).optional(), next: textSchema,
+  outcome: z.enum(['adopted', 'dropped']).optional(),
+};
 
 export const eventSchema = z.discriminatedUnion('type', [
   z.object({
@@ -52,8 +54,8 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.object({ ...branch, type: z.literal('problem') }).strict(),
   z.object({ ...branch, type: z.literal('resolve'), ref: idSchema, evidence: textSchema }).strict(),
   z.object({ ...branch, type: z.literal('decision') }).strict(),
-  z.object({ ...active, type: z.literal('ask') }).strict(),
-  z.object({ ...active, type: z.literal('answer'), ref: idSchema }).strict(),
+  z.object({ ...followup, next: textSchema, type: z.literal('ask') }).strict(),
+  z.object({ ...followup, next: textSchema, type: z.literal('answer'), ref: idSchema }).strict(),
   z.object({
     ...followup,
     type: z.literal('finish'),
@@ -103,7 +105,16 @@ export interface Receipt {
   duplicate: boolean;
 }
 
+export function assertMainControl(input: unknown): void {
+  if (input && typeof input === 'object' && 'type' in input &&
+      (input.type === 'finish' || input.type === 'ask' || input.type === 'answer') &&
+      'subagent' in input && input.subagent !== undefined) {
+    throw new AppError(403, 'SUBAGENT_FORBIDDEN', '子 Agent 不能直接结束主任务或变更主任务待答状态，请提交分支进展并由主 Agent 汇总');
+  }
+}
+
 export function parseEvent(input: unknown): ReportEvent {
+  assertMainControl(input);
   if (input && typeof input === 'object' && 'v' in input && input.v !== undefined && input.v !== 1) {
     throw new AppError(400, 'UNSUPPORTED_VERSION', '仅支持协议 v=1');
   }
@@ -122,6 +133,7 @@ export function parseEvent(input: unknown): ReportEvent {
 
 // Called only for new IDs, after the transaction has checked base_version.
 export function advance(previous: TaskState | undefined, event: StoredEvent): TaskState {
+  assertMainControl(event);
   if (!previous && event.type !== 'start') {
     throw new AppError(404, 'TASK_NOT_FOUND', '请先使用 start 创建任务');
   }

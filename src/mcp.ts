@@ -18,7 +18,7 @@ const sequence = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER
 const tools: Tool[] = [
   {
     name: 'report_event',
-    description: '追加一条 Agent 自报。使用短句，省略密钥、个人信息、内部推理与长日志。重试须保持原 ID 和内容，版本冲突先 get_task。ask 后在原会话询问，收到真实答复后再 answer。',
+    description: '追加一条 Agent 自报。使用短句，省略密钥、个人信息、内部推理与长日志。重试须保持原 ID 和内容，版本冲突先 get_task。仅主 Agent 可 finish、ask 或 answer，携带 subagent 会返回 403 SUBAGENT_FORBIDDEN。ask 后在原会话询问，收到真实答复后再 answer。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -33,7 +33,7 @@ const tools: Tool[] = [
         subtopic: { ...shortName, description: '当前工作阶段的短标题，可用中文。同一阶段连续沿用' },
         session: { ...id, description: '兼容旧版会话标识，未传 subtopic 时用作分组' },
         parent_id: { ...id, description: 'start 禁用。各方案指向本任务已有的问题或派发节点，结果指向各自的方案，不能代替 ref' },
-        subagent: { ...shortName, description: 'start 禁用。并行子任务和结果填写执行该分支的子智能体名称' },
+        subagent: { ...shortName, description: '仅 progress、decision、problem、resolve 可用。填写执行该分支的子智能体名称，其进度与下一步独立于主干' },
         outcome: { type: 'string', enum: ['adopted', 'dropped'], description: '仅 progress、decision、problem、resolve 可用。adopted 代表采纳，dropped 代表舍弃单条路径。resolve 默认采纳' },
         base_version: { ...sequence, description: '创建时为 0，后续使用上次已知版本' },
         type: { type: 'string', enum: ['start', 'progress', 'problem', 'resolve', 'decision', 'ask', 'answer', 'finish'] },
@@ -86,8 +86,8 @@ server.setRequestHandler(call, async ({ params }) => {
     }
   } catch (error) {
     if (error instanceof AppError) {
-      const { code, message, version } = error;
-      return reply({ error: { code, message, version } }, true);
+      const { status, code, message, version } = error;
+      return reply({ error: { status, code, message, version } }, true);
     }
     throw error;
   }
