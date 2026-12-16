@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { readToken } from './config.js';
-import { AppError, type ReportEvent, type StoredEvent, type TaskState } from './protocol.js';
+import { AppError, idSchema, projectSchema, versionSchema, type ReportEvent, type StoredEvent, type TaskState } from './protocol.js';
 
 export type Endpoint = { port: number; dataDir: string };
 export type Task = TaskState & { events: StoredEvent[] };
@@ -13,13 +13,19 @@ const receipt = z.object({
 const rejection = z.object({
   error: z.object({ code: z.string(), message: z.string(), version: z.number().int().nonnegative().optional() }),
 });
-const summary = z.object({
+const common = z.object({
   task_id: z.string(), version: z.number().int().positive(), actor: z.string(), goal: z.string(),
   updated_at: z.string(), started_at: z.string(),
   status: z.enum(['running', 'waiting', 'done', 'failed', 'cancelled']),
+  project: projectSchema.optional(), parent_task: idSchema.optional(), stage_count: versionSchema.optional(),
 });
-const index = z.object({ tasks: z.array(summary) });
-const task = summary.extend({
+// Older daemons omit the project map fields.
+const index = z.object({ tasks: z.array(common.extend({
+  next: z.string().nullable().optional(), evidence: z.string().optional(),
+  open_problems: versionSchema.optional(), closed_problems: versionSchema.optional(),
+})) });
+const task = common.extend({
+  problem_counts: z.object({ open: versionSchema, closed: versionSchema }).optional(),
   events: z.array(z.unknown()), last_event: z.object({}).passthrough(),
   next: z.string().nullable(), open_problems: z.array(z.unknown()), pending_ask: z.object({}).passthrough().nullable(),
 });
