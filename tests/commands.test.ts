@@ -375,8 +375,37 @@ test('resume suggests a linked follow-up only for a terminal task selected by th
   }
 });
 
+test('handoff, follow-up and untrack commands retain the resolved endpoint and explicit workspace', async t => {
+  const { cli, dir, dataDir, report, service, pointer } = await trackedWorkspace(t);
+  try {
+    const workspace = ['--workspace', dir];
+    const location = (command: string) => {
+      for (const option of [`--port ${service.port}`, `--data-dir "${dataDir}"`, `--workspace "${dir}"`]) {
+        assert.ok(command.includes(option), `${option} missing from ${command}`);
+      }
+    };
+    await report('start', '整理文档', '--task', 'draft', '--next', '核对');
+    // Let the binding supply the port and data directory to resume.
+    location(await cli('resume', ...workspace));
+    await report('finish', '已核对', '--evidence', '4/4');
+    const { follow_up_hint } = JSON.parse(await cli('resume', '--json', ...workspace));
+    location(follow_up_hint.command);
+    const markdown = await cli('resume', ...workspace);
+    assert.ok(markdown.includes(follow_up_hint.command));
+    location(markdown.split('\n').find(line => line.includes('sitrepd untrack')) ?? '');
+    const otherPort = service.port === 5181 ? 5182 : 5181;
+    await assert.rejects(cli('untrack', '--port', String(otherPort), ...workspace), /不匹配/);
+    await assert.rejects(cli('untrack', '--data-dir', join(dataDir, 'other'), ...workspace), /不匹配/);
+    assert.equal((await pointer()).task_id, 'draft');
+    await report('untrack', ...workspace);
+    await assert.rejects(pointer(), { code: 'ENOENT' });
+  } finally {
+    await service.close();
+  }
+});
+
 test('resume keeps untrusted project names in data and out of the shell template', async t => {
-  const { report, service } = await trackedWorkspace(t);
+  const { report, service, dataDir } = await trackedWorkspace(t);
   try {
     const project = '报告 "$(example)" `test`\n# 标题';
     await report('start', '整理文档', '--project', project, '--task', 'notes', '--next', '核对');
@@ -384,7 +413,7 @@ test('resume keeps untrusted project names in data and out of the shell template
     const { follow_up_hint: hint } = JSON.parse(await report('brief', '--json'));
     assert.equal(hint.project, project);
     assert.match(hint.command, /--project "<原项目名>" --parent-task "notes"/);
-    assert.doesNotMatch(hint.command, /example|test|[\r\n]/);
+    assert.doesNotMatch(hint.command.replace(dataDir, ''), /example|test|[\r\n]/);
   } finally {
     await service.close();
   }
