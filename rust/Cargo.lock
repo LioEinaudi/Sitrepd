@@ -1285,6 +1285,7 @@ dependencies = [
  "url",
  "uuid",
  "winapi-util",
+ "windows-sys",
 ]
 
 [[package]]
