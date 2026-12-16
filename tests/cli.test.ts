@@ -15,7 +15,7 @@ import { readTask } from './mcp-fixture.js';
 const bin = resolve(JSON.parse(await readFile('package.json', 'utf8')).bin.sitrepd);
 
 // Run the built executable as an independent user with no model keys.
-async function launch(t: TestContext, demo: boolean) {
+async function launch(t: TestContext, demo: false | 'zh' | 'en') {
   const dir = await mkdtemp(join(tmpdir(), 'sitrepd cli-'));
   const env = {
     HOME: dir, USERPROFILE: dir, TMPDIR: dir, TEMP: dir, TMP: dir,
@@ -29,6 +29,7 @@ async function launch(t: TestContext, demo: boolean) {
   await promisify(probe.close.bind(probe))();
 
   const args = demo ? ['serve', '--temp', '--demo', '--seed'] : ['--data-dir', dir];
+  if (demo === 'en') args.push('--lang', 'en');
   const child = spawn(process.execPath, [bin, ...args, '--port', port], {
     env, windowsHide: true, timeout: 20_000,
   });
@@ -42,7 +43,7 @@ async function launch(t: TestContext, demo: boolean) {
   const output: string[] = [];
   for await (const line of lines) {
     output.push(line);
-    if (line.startsWith(demo ? '已回放全部' : '数据目录')) break;
+    if (demo ? /^(已回放全部|Replayed all)/.test(line) : line.startsWith('数据目录')) break;
   }
   const dataDir = output.find(line => line.startsWith('数据目录'))?.slice('数据目录'.length).trim();
   assert.ok(dataDir);
@@ -71,23 +72,67 @@ test('省略子命令启动服务，sitrepd mcp 只输出协议并支持真实 S
   assert.deepEqual(errors, []);
 });
 
-test('默认演示直接显示 3 个子主题，15 条简报全部送达并终验完成', async t => {
-  const { output, url } = await launch(t, true);
-  assert.match(output.at(-1)!, /已回放全部 15 条/);
+async function checkDemo(t: TestContext, lang: 'zh' | 'en') {
+  const { output, url } = await launch(t, lang);
+  const english = lang === 'en';
+  assert.match(output.at(-1)!, english ? /Replayed all 24 demo reports/ : /已回放全部 24 条/);
   assert.ok(!output.some(line => line.startsWith('npm run replay')));
   const receipts = output.filter(line => line.startsWith('{')).map(line => JSON.parse(line));
-  assert.deepEqual(receipts.map(r => r.seq), Array.from({ length: 15 }, (_, i) => i + 1));
-  assert.equal((await (await fetch(url + '/api/tasks')).json()).demo, true);
+  assert.equal(receipts.length, 24);
+  assert.deepEqual(receipts.filter(r => r.task_id === 'docs-move').map(r => r.seq), Array.from({ length: 15 }, (_, i) => i + 1));
+  const index = await (await fetch(url + '/api/tasks')).json();
+  assert.equal(index.demo, true);
+  assert.equal(index.tasks.length, 4);
+  for (const row of index.tasks) assert.equal(row.project, english ? 'Help Center Migration' : '帮助中心迁移');
+  const experiment = index.tasks.find((r: { task_id: string }) => r.task_id === 'docs-suggest');
+  assert.equal(experiment.status, 'cancelled');
+  assert.equal(experiment.parent_task, 'docs-move');
+  const ongoing = index.tasks.find((r: { task_id: string }) => r.task_id === 'docs-localize');
+  assert.equal(ongoing.parent_task, 'docs-index');
+  assert.equal(ongoing.status, 'running');
+  assert.equal(ongoing.open_problems, 1);
   const state = await (await fetch(url + '/api/tasks/docs-move')).json();
   assert.equal(state.status, 'done');
   assert.equal(state.version, 15);
   assert.deepEqual([...new Set(state.events.map((e: { subtopic: string }) => e.subtopic))],
-    ['迁移准备', '修复失效链接', '并行验收与发布']);
+    english ? ['Preparation', 'Link repair', 'QA and release'] : ['迁移准备', '修复失效链接', '并行验收与发布']);
   assert.equal(state.last_event.event_id, 'e15');
   assert.match(state.last_event.evidence, /240\/240.*862.*518.*50\/50/);
   assert.equal(state.next, null);
   assert.equal(state.pending_ask, null);
   assert.deepEqual(state.open_problems, []);
+}
+
+test('默认中文演示包含四项任务和已取消的分支，主任务保留 3 阶段 15 节点', t => checkDemo(t, 'zh'));
+test('英文演示通过 --lang en 回放四项任务和 24 个节点', t => checkDemo(t, 'en'));
+
+test('两种演示的任务、分支、阶段边界和验收数字一致，英文样例不混入中文', async () => {
+  async function fixture(name: string) {
+    const content = await readFile('demo/' + name + '.ndjson', 'utf8');
+    if (name === 'project-en') assert.doesNotMatch(content, /\p{Script=Han}/u);
+    return content.trim().split(/\r?\n/).map(line => JSON.parse(line) as Record<string, unknown>);
+  }
+  function structure(events: Record<string, unknown>[]) {
+    const stages: unknown[] = [], agents: unknown[] = [];
+    return events.map(({ project, subtopic, subagent, text, detail, next, evidence, ...event }) => {
+      assert.ok(detail && subtopic);
+      if (!stages.includes(subtopic)) stages.push(subtopic);
+      if (subagent && !agents.includes(subagent)) agents.push(subagent);
+      const numbers = [text, detail, next, evidence].join(' ').match(/\d+(?:\/\d+)?/g)?.sort();
+      return { ...event, stage: stages.indexOf(subtopic), agent: agents.indexOf(subagent), numbers };
+    });
+  }
+  const zh = [...await fixture('fusion'), ...await fixture('project-zh')];
+  assert.deepEqual(structure(await fixture('project-en')), structure(zh));
+});
+
+test('--lang 仅用于播种演示且只允许 zh 或 en', async t => {
+  const { env, port } = await launch(t, false);
+  for (const flags of [['--lang', 'zh'], ['--seed', '--lang', 'fr']]) {
+    await assert.rejects(promisify(execFile)(process.execPath, [
+      bin, 'serve', '--temp', '--demo', '--port', port, ...flags,
+    ], { env, windowsHide: true, timeout: 5000 }), { stderr: /--lang.*--seed.*zh.*en/ });
+  }
 });
 
 test('sitrepd replay 可在第 14 条暂停并单独续播第 15 条', async t => {

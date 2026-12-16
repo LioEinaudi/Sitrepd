@@ -121,6 +121,7 @@ test('交接单保留采纳的并行结果、修复凭据与两条互不混淆�
   const brief = project(rows);
   assert.deepEqual(brief, project(rows));
   assert.equal(brief.version, 15);
+  assert.equal(brief.project, '帮助中心迁移');
   assert.equal(brief.base_version, 15);
   assert.deepEqual(brief.adopted.map(section => section.events.map(event => event.event_id)),
     [['e02'], ['e07'], ['e08', 'e10', 'e12', 'e15']]);

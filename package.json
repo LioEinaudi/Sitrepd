@@ -7,8 +7,9 @@
   "bin": { "sitrepd": "./dist/src/cli.js" },
   "files": [
     "dist/src/*.js", "dist/web/*.js",
-    "web/index.html", "web/style.css", "web/icon.svg", "web/manifest.webmanifest",
-    "demo/fusion.ndjson", "skills/agent-report/SKILL.md"
+    "web/index.html", "web/style.css", "web/project.css", "web/icon.svg", "web/manifest.webmanifest",
+    "demo/fusion.ndjson", "demo/project-zh.ndjson", "demo/project-en.ndjson",
+    "skills/agent-report/SKILL.md"
   ],
   "engines": { "node": ">=22.19.0" },
   "scripts": {
@@ -16,6 +17,7 @@
     "prepack": "npm run build",
     "dev": "npm run build && node dist/src/cli.js serve",
     "demo": "npm run build && node dist/src/cli.js serve --temp --demo --seed",
+    "demo:en": "npm run build && node dist/src/cli.js serve --temp --demo --seed --lang en",
     "start": "node dist/src/cli.js serve",
     "replay": "node dist/src/cli.js replay",
     "test": "npm run build && node --test dist/tests/*.test.js",
