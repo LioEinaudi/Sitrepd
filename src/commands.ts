@@ -303,7 +303,7 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
 
 function printHealth(info: Health) {
   const label = (value?: string) => value?.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 128) || '未知';
-  console.log(`sitrepd 在线 · PID ${info.pid} · 版本 ${label(info.version)} (${label(info.build)})`);
+  console.log(`Sitrepd 在线 · PID ${info.pid} · 版本 ${label(info.version)} (${label(info.build)})`);
   if (info.version !== version || info.build !== build) {
     console.log(`⚠ 守护进程版本或构建指纹与 CLI ${version} (${build}) 不一致，请使用相同的端口和数据目录执行 sitrepd restart。`);
   }
@@ -330,11 +330,11 @@ export async function manage(command: 'up' | 'restart' | 'down' | 'status', args
   }
   if (command === 'down') {
     await stopDaemon(client.endpoint);
-    return console.log('sitrepd 已离线 · ' + client.url);
+    return console.log('Sitrepd 已离线 · ' + client.url);
   }
   const info = await getHealth(client.endpoint);
   if (info) printHealth(info);
-  else console.log('sitrepd 离线');
+  else console.log('Sitrepd 离线');
   console.log(`端口 ${port} · ${client.url}\n数据目录 ${dataDir}`);
   if (!info) return;
   const tasks = await client.list();
