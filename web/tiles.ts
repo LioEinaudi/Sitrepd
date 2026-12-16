@@ -1,4 +1,5 @@
 import type { StoredEvent } from '../src/protocol.js';
+import { t } from './i18n.js';
 import { curve, type Box, type Edge, type Frame, type Tile } from './layout.js';
 import { isBranch, type TreeNode } from './tree.js';
 import { branchDuration } from './timing.js';
@@ -9,14 +10,20 @@ function place(element: HTMLElement, { x, y, width, height }: Box) {
   return element;
 }
 
+export function topicLabel(segment: Frame['segment']) {
+  const root = segment.roots[0].event;
+  return root.subtopic ?? root.session ?? t('默认主题', 'Default topic');
+}
+
 export function frame({ segment, ...box }: Frame, year: boolean) {
-  const name = '子主题 · ' + segment.name;
+  const label = topicLabel(segment);
+  const name = t('子主题', 'Topic') + ' · ' + label;
   const tag = el('div', 'subtopic-label line', icon('stack'), el('b', '', name),
     el('span', 'range', time(segment.start, year), ' – ', time(segment.end, year)));
   const area = el('section', 'subtopic-frame', tag);
   if (box.width < (year ? 600 : 410)) area.classList.add('slim');
   if (year) area.classList.add('with-year');
-  area.dataset.subtopic = segment.name;
+  area.dataset.subtopic = label;
   area.setAttribute('aria-label', name);
   return place(area, box);
 }
@@ -63,7 +70,7 @@ function caption(e: StoredEvent) {
   let badge: string | undefined;
   if (proof) {
     const values = metric(proof);
-    badge = values?.find(v => v.includes('%')) ?? values?.[0] ?? '有依据';
+    badge = values?.find(v => v.includes('%')) ?? values?.[0] ?? t('有依据', 'Evidence');
   } else if (e.type === 'progress') {
     const value = metric(text)?.at(-1);
     if (value && !title.includes(value)) badge = value;
@@ -77,10 +84,10 @@ function caption(e: StoredEvent) {
 
 export function kind({ event, parent, closure }: TreeNode) {
   switch (event.type) {
-    case 'progress': return parent ? ('outcome' in event ? '结果' : '尝试') : '成果';
-    case 'problem': return closure ? '已闭环' : '排障中';
-    case 'finish': return event.result === 'done' ? '完成' : statuses[event.result];
-    case 'ask': return closure ? '已答复' : '提问';
+    case 'progress': return parent ? ('outcome' in event ? t('结果', 'Result') : t('尝试', 'Attempt')) : t('成果', 'Progress');
+    case 'problem': return closure ? t('已闭环', 'Resolved') : t('排障中', 'Issue');
+    case 'finish': return event.result === 'done' ? t('完成', 'Done') : statuses[event.result];
+    case 'ask': return closure ? t('已答复', 'Answered') : t('提问', 'Question');
     default: return types[event.type];
   }
 }
@@ -88,8 +95,8 @@ export function kind({ event, parent, closure }: TreeNode) {
 export function outcomeTag(node: TreeNode, compact = false) {
   if (!node.outcome) return;
   const adopted = node.outcome === 'adopted';
-  const text = adopted ? '采纳' : '舍弃';
-  const tag = el('span', 'outcome ' + node.outcome, (adopted ? '✓ ' : '✕ ') + (compact ? '' : '已') + text);
+  const text = adopted ? t(compact ? '采纳' : '已采纳', 'Adopted') : t(compact ? '舍弃' : '已舍弃', 'Dropped');
+  const tag = el('span', 'outcome ' + node.outcome, (adopted ? '✓ ' : '✕ ') + text);
   tag.dataset.outcome = node.outcome;
   return tag;
 }
@@ -131,12 +138,13 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   if ('subagent' in e && e.subagent) card.dataset.subagent = e.subagent;
   card.title = accessible;
   if (isBranch(node)) {
-    const action = (folded ? '展开' : '收起') + '分支 #' + e.seq;
-    const count = node.children.length + (e.type === 'problem' ? ' 个方案' : ' 条路径');
-    const fold = button('branch-toggle', action + '，' + count, () => toggle(e.event_id),
+    const action = (folded ? t('展开分支', 'Expand branch') : t('收起分支', 'Collapse branch')) + ' #' + e.seq;
+    const n = node.children.length;
+    const count = n + (e.type === 'problem' ? t(' 个方案', n === 1 ? ' option' : ' options') : t(' 条路径', n === 1 ? ' lane' : ' lanes'));
+    const fold = button('branch-toggle', action + t('，', ', ') + count, () => toggle(e.event_id),
       el('span', '', count), icon(folded ? 'right' : 'down'));
     fold.setAttribute('aria-expanded', String(!folded));
-    fold.title = action + (node.unread ? ` · ${node.unread} 个未读` : '');
+    fold.title = action + (node.unread ? ' · ' + node.unread + t(' 个未读', ' unread') : '');
     card.append(fold);
   }
   return place(card, box);

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { chromium, type Locator, type Page } from 'playwright';
+import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 import type { ReportEvent } from '../src/protocol.js';
 
@@ -44,8 +45,8 @@ async function setup(t: TestContext, staleSeconds = 1800) {
   const browser = await launch();
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
-  async function newPage(width = 1440, hasTouch = false, path = '/') {
-    const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch });
+  async function newPage(width = 1440, hasTouch = false, path = '/', locale = 'zh-CN') {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, locale });
     page.setDefaultTimeout(8500);
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => {
@@ -601,6 +602,9 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   const event = (await readTask(client, taskId)).events[6];
   assert.ok(event.type === 'resolve');
   assert.ok(event.detail && event.files?.length);
+  assert.equal(await panel.locator('.summary h2').innerText(), '总结');
+  assert.equal(await panel.locator('.summary .original').innerText(), event.text);
+  assert.equal(await panel.locator('.description h2').innerText(), '详细描述');
   assert.equal(await panel.locator('.detail').textContent(), event.detail);
   assert.deepEqual(await panel.locator('.file-chip').allTextContents(), event.files);
   assert.ok(!(await node(page, 'e07').textContent())!.includes(event.detail));
@@ -924,7 +928,8 @@ test('基础 v1 使用默认主题，ask/answer 单独展示于可选问答模�
   assert.ok((await panel.innerText()).includes(legacy[6].text));
   await panel.locator('[data-jump="e07"]').click();
   const legacyPanel = await inspector(page, 'e07');
-  assert.equal(await legacyPanel.locator('.technical, .files').count(), 0);
+  assert.equal(await legacyPanel.locator('.summary .original').innerText(), legacy[6].text);
+  assert.equal(await legacyPanel.locator('.description, .files').count(), 0);
 });
 
 test('嵌套方案按父节点分叉，跨层修复按原问题闭环，设置同步后仍保留选择', async t => {
@@ -1138,4 +1143,157 @@ test('连续子主题优先于会话分段，缺少子主题时可回退旧会�
   assert.ok((await camera(page)).x < first.x, '同名子主题的两个入口应分别定位到各段');
   assert.equal(await buttons.first().getAttribute('aria-pressed'), 'false');
   assert.equal(await buttons.last().getAttribute('aria-pressed'), 'true');
+});
+
+test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且保留原始主题', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...interleaved);
+  const page = await newPage();
+  await unread(page, 25);
+  const groups = [
+    [1, 2], [3, 4, 5, 6, 7, 9, 10, 12, 13, 15, 23], [8, 11], [14], [16], [17, 18, 20], [19, 21], [22, 24, 25],
+  ];
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settled(page);
+    const frames = page.locator('.subtopic-frame');
+    const labels = groups.map(([n]) => interleaved[n - 1].subtopic);
+    assert.deepEqual(await frames.evaluateAll(els => els.map(el => el.getAttribute('data-subtopic'))), labels);
+    assert.deepEqual(await page.locator('.subtopic-go').allTextContents(), labels);
+    const nodes: Rect[] = [];
+    for (const [i, group] of groups.entries()) {
+      const f = await box(frames.nth(i));
+      const h = await frames.nth(i).evaluate(el => (el as HTMLElement).offsetHeight);
+      if (i !== 1) approx(h, width === 1440 ? 268 : 192);
+      for (const seq of group) {
+        const b = await box(node(page, interleaved[seq - 1].event_id));
+        assert.ok(f.x < b.x && f.right > b.right && f.y < b.y && f.bottom > b.bottom, '#' + seq);
+        assert.ok(nodes.every(other => separate(other, b)), '节点重叠 #' + seq);
+        nodes.push(b);
+      }
+    }
+    if (width === 1440) {
+      await page.locator('.subtopic-go').nth(1).click();
+      await settled(page);
+      await node(page, 'e23').click();
+      const card = await inspector(page, 'e23');
+      assert.match(await card.locator('.signature').innerText(), /全量验收/);
+      await page.locator('#fit').click();
+      await settled(page);
+    }
+  }
+});
+
+test('溢出快捷条支持滚轮、拖拽与箭头，滚动不会缩放或定位画布', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...interleaved);
+  const page = await newPage();
+  await unread(page, 25);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const rail = page.locator('#subtopics');
+  const prev = page.locator('#topic-prev');
+  const next = page.locator('#topic-next');
+  const start = await camera(page);
+  await next.waitFor();
+  assert.ok(await prev.isDisabled());
+  const left = () => rail.evaluate(el => el.scrollLeft);
+  await rail.hover();
+  await page.mouse.wheel(0, 60);
+  await page.waitForFunction(() => document.querySelector('#subtopics')!.scrollLeft >= 59);
+  await page.mouse.wheel(-60, 0);
+  await page.waitForFunction(() => document.querySelector('#subtopics')!.scrollLeft === 0);
+  const first = await box(rail.locator('button').first());
+  const x = first.right - 12, y = first.y + first.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 40, y, { steps: 4 });
+  await page.mouse.up();
+  approx(await left(), 40);
+  const max = await rail.evaluate(el => el.scrollWidth - el.clientWidth);
+  for (const [arrow, end] of [[next, max], [prev, 0]] as const) {
+    while (Math.abs(await left() - end) > 1) {
+      const distance = Math.abs(await left() - end);
+      await arrow.click();
+      assert.ok(Math.abs(await left() - end) < distance);
+    }
+    await arrow.and(page.locator(':disabled')).waitFor();
+  }
+  approx(await left(), 0);
+  assert.deepEqual(await camera(page), start);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 2, y);
+  await page.mouse.up();
+  assert.notDeepEqual(await camera(page), start);
+  assert.equal(await rail.locator('button').first().getAttribute('aria-pressed'), 'true');
+});
+
+test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，刷新沿用偏好', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(1440, false, '/', 'en-US');
+  await mark(page).filter({ hasText: '+15 new' }).waitFor();
+  await settled(page);
+  const language = page.locator('#lang-toggle');
+  assert.equal(await language.innerText(), '中');
+  assert.equal(await page.title(), 'Task Canvas · sitrepd');
+  assert.equal(await page.locator('#demo').innerText(), 'Demo');
+  assert.equal(await page.locator('#connection').getAttribute('aria-label'), 'Service online');
+  assert.equal(await page.locator('#fit').innerText(), 'Fit');
+  assert.equal(await page.locator('#minimap').getAttribute('aria-label'), 'Canvas minimap');
+  assert.equal(await page.locator('#topic-prev').getAttribute('aria-label'), 'Scroll topics left');
+  assert.ok(await page.locator('#topic-prev').isHidden());
+  assert.ok(await page.locator('#topic-next').isHidden());
+  assert.match(await frame(page, topics[1]).innerText(), /Topic · 修复失效链接/);
+  const toggle = node(page, 'e08').locator('.branch-toggle');
+  assert.match(await toggle.innerText(), /3 lanes/);
+  assert.match(await node(page, 'e03').locator('.branch-toggle').innerText(), /2 options/);
+  for (const [id, label] of [['e01', 'Start'], ['e02', 'Progress'], ['e03', 'Resolved'], ['e07', 'Fix'], ['e15', 'Done']]) {
+    assert.equal(await node(page, id).locator('.type').textContent(), label);
+  }
+  await toggle.click();
+  await settled(page);
+  await node(page, 'e07').click();
+  const card = await inspector(page, 'e07');
+  const selected = await camera(page);
+  assert.deepEqual(await card.locator('h2').allInnerTexts(), ['Summary', 'Description']);
+  assert.equal(await card.locator('.original').innerText(), sample[6].text);
+  assert.equal(await card.locator('.detail').textContent(), sample[6].detail);
+  await language.click();
+  await unread(page, 15);
+  assert.equal(await language.innerText(), 'EN');
+  assert.equal(await page.title(), '任务画布 · sitrepd');
+  assert.deepEqual(await camera(page), selected);
+  await inspector(page, 'e07');
+  assert.deepEqual(await card.locator('h2').allInnerTexts(), ['总结', '详细描述']);
+  assert.equal(await card.locator('.detail').textContent(), sample[6].detail);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.ok(await node(page, 'e09').isHidden());
+  await moduleButton(page, 'problems').click();
+  await language.click();
+  assert.match(await page.locator('#hud-panel').innerText(), /Problems/);
+  await escape(page);
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#query').fill(taskId);
+  await language.click();
+  assert.equal(await page.locator('#query').inputValue(), taskId);
+  assert.match(await page.locator('#sidebar').innerText(), /任务主题/);
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#settings').click();
+  await page.getByRole('checkbox', { name: '问答', exact: true }).check();
+  await language.click();
+  assert.equal(await page.locator('#settings-title').innerText(), 'Module settings');
+  assert.ok(await page.getByRole('checkbox', { name: 'Q&A', exact: true }).isChecked());
+  await page.locator('#apply').click();
+  await checkViewport(page);
+  await language.click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'zh');
+  await page.reload();
+  await unread(page, 15);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+  await language.click();
+  for (const width of [1101, 931, 760, 541, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkViewport(page);
+  }
 });

@@ -12,13 +12,14 @@ export type Card = {
 // Bind the selector to its renderer here so modules can use different data shapes.
 export function defineModule<T>(spec: {
   id: string;
-  title: string;
+  title: string | (() => string);
   icon: Icon;
   select(ctx: ModuleContext): T;
   render(data: T): Card;
 }) {
   return {
-    id: spec.id, title: spec.title, icon: spec.icon,
+    id: spec.id, icon: spec.icon,
+    title: () => typeof spec.title === 'string' ? spec.title : spec.title(),
     card: (ctx: ModuleContext) => spec.render(spec.select(ctx)),
   };
 }

@@ -5,9 +5,15 @@
   "description": "Agent 自报的本地任务简报看板",
   "type": "module",
   "bin": { "sitrepd": "./dist/src/cli.js" },
+  "files": [
+    "dist/src/*.js", "dist/web/*.js",
+    "web/index.html", "web/style.css", "web/icon.svg", "web/manifest.webmanifest",
+    "demo/fusion.ndjson", "skills/agent-report/SKILL.md"
+  ],
   "engines": { "node": ">=22.19.0" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "dev": "npm run build && node dist/src/cli.js serve",
     "demo": "npm run build && node dist/src/cli.js serve --temp --demo --seed",
     "start": "node dist/src/cli.js serve",

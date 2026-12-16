@@ -15,12 +15,11 @@ English | [简体中文](zh/protocol.md)
   "subtopic": "迁移准备",
   "base_version": 0,
   "type": "start",
-  "text": "迁移团队帮助中心，保留 240 篇文章和全部旧链接，图片无缺失，站内搜索可用",
+  "text": "迁移帮助中心，保留 240 篇文章和全部旧链接",
+  "detail": "读者常从收藏夹和客服邮件打开旧网址，换站后仍要能找到原文。发布前还要逐张核验图片，并用常见提问验证站内搜索。",
   "next": "盘点文章、附件和旧网址"
 }
 ```
-
-*(Sample from [`demo/fusion.ndjson`](../demo/fusion.ndjson) starting task `docs-move` in sub-topic "Migration Prep", with goal "Migrate the team help center, preserving 240 articles and all legacy links, with zero missing images and working site search" and next step "Inventory articles, attachments, and legacy URLs".)*
 
 ### Core Constraints
 
@@ -36,9 +35,9 @@ All seven fields below are optional. Except for legacy `session` (compatible onl
 
 | Field | Allowed Event Types | Usage |
 |---|---|---|
-| `subtopic` | All | Short title for the current logical work phase (Unicode / Chinese supported). Consecutive events with the same `subtopic` group into one dashed frame on the canvas. |
-| `session` | All | Legacy grouping identifier compatible only with original v1 events, MCP, and NDJSON replay (no CLI `--session` flag). Used as a fallback when `subtopic` is omitted; if both are omitted, events fall into the default topic. |
-| `detail` | All | Longer supplementary note or verification summary (up to 4,000 UTF-16 code units, CLI `--detail`). Shown in the node detail card as plain text. |
+| `subtopic` | All | Short title for the current logical work phase. Sub-topic frames group consecutive main-trunk phases only. Branch nodes stay inside their main-trunk node's frame while keeping their own original `subtopic`. |
+| `session` | All | Legacy grouping identifier compatible only with original v1 events, MCP, and NDJSON replay (no CLI `--session` flag). Used as a fallback when `subtopic` is omitted. If both are omitted, events fall into the default topic. |
+| `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Strongly recommended (2–4 sentences) for key milestones, problems, decisions, fixes, and completion. Shown in the node detail card under **Description** as plain text. |
 | `files` | All | Array of up to 20 self-reported path strings (each up to 256 UTF-16 code units, non-whitespace, CLI `--files a,b`). Pure text only with zero disk probing. |
 | `parent_id` | All except `start` | `event_id` of an already committed event in the same task (CLI `--parent`). Parallel options attach to the same `problem` or dispatch node, and execution results attach to their respective option. |
 | `subagent` | All except `start` | Display name of the sub-agent executing a branch (CLI `--subagent`). Reuse the same name on both the sub-task start and its result node. |
@@ -54,6 +53,8 @@ The 15-event Help Center Migration sample in [`demo/fusion.ndjson`](../demo/fusi
 - **Parallel QA & Release (`并行验收与发布`)** — `e08` dispatches three parallel checks (`e09`, `e11`, `e13` all point to `e08`). Their results (`e10`, `e12`, `e14`) each point to their respective check node. Link Check (`e10`) and Image Audit (`e12`) are `"adopted"` and merge together into `e15`. Fuzzy Search (`e14`) is `"dropped"` and terminates cleanly.
 
 ### Event Types
+
+Write `text` as a one-sentence canvas **Summary** (recommended 10–25 Chinese characters or one short English conclusion sentence) in the same language as the user's current conversation. Put 2–4 sentences of background, concrete changes, observed failures, or comparison data into optional `detail` (**Description**) without exposing internal reasoning, raw logs, or private data.
 
 | `type` | Meaning of `text` | Type-Specific Fields | Resulting Task Status |
 |---|---|---|---|
@@ -92,7 +93,7 @@ Inside a SQLite `BEGIN IMMEDIATE` transaction, the service first looks up `(task
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`; only CLI `sitrepd resume` computes `base_version` and grouped stage summaries (and omits undecided branches).
+`after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`. Only CLI `sitrepd resume` computes `base_version` and grouped stage summaries (and omits undecided branches).
 
 | Field | Meaning |
 |---|---|
@@ -128,10 +129,10 @@ Against the full 15-event default demo, the query above returns `e13`, `e14`, an
 
 ## Local HTTP API
 
-- `GET /api/health` — Returns `ok`, `pid`, `port`, `data_dir`, `instance`, and `started_at`. Used by `sitrepd up`, `sitrepd down`, and `sitrepd status` to verify the managed local instance before reusing or stopping it.
+- `GET /api/health` — Returns `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, and `version` (compatible with older responses that omit `version`). Used by `sitrepd up`, `sitrepd restart`, `sitrepd down`, and `sitrepd status` to verify the managed local instance, and by `up` and `status` to prompt `sitrepd restart` when `version` differs or is missing.
 - `GET /api/tasks` — Returns task summaries, `server_time`, `stale_seconds`, `demo` flag, and a random server `instance` UUID. On service restart, the canvas reloads full history for the active task so restored backups are never spliced onto stale browser caches.
 - `GET /api/tasks/{task_id}` (optional `?after_seq=<n>`, e.g., `?after_seq=12` for incremental reads) — Backing endpoint for `get_task` (raw `version` and `events`, supporting incremental `after_seq`), browser polling, and `sitrepd resume` (which fetches full history without `after_seq`). `task_id` is URL-encoded.
 - `POST /api/events` — Backing endpoint for `report_event` and CLI reporting commands. Accepts `application/json` from local non-browser clients only, authenticated via `Authorization: Bearer <token>` read from `write.token`. There are no browser write endpoints, approval callbacks, or remote execution hooks.
-- `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` from local non-browser clients to shut down cleanly; validates both `Authorization: Bearer <token>` (from `write.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
+- `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` and `sitrepd restart` from local non-browser clients to shut down cleanly. Validates both `Authorization: Bearer <token>` (from `write.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
 
 See the [Help Center Migration Demo](../demo/README.md) for a full step-by-step replay walkthrough.

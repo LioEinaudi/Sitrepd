@@ -1,4 +1,5 @@
 import { isBranch, type TreeNode } from './tree.js';
+import { t } from './i18n.js';
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -34,8 +35,8 @@ export function branchDuration(node: TreeNode, precise = false) {
 
 export function elapsedLabel(node: TreeNode, previous?: TreeNode) {
   const duration = branchDuration(node, true);
-  if (duration) return (node.event.type === 'problem' ? '排障历时 ' : '分支历时 ') + duration;
+  if (duration) return (node.event.type === 'problem' ? t('排障历时 ', 'Issue duration ') : t('分支历时 ', 'Branch duration ')) + duration;
   if (!previous) return;
   const delta = interval(previous.event.received_at, node.event.received_at, true);
-  if (delta) return '距上一步 +' + delta;
+  if (delta) return t('距上一步 +', 'Since previous +') + delta;
 }

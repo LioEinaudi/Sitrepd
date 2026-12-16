@@ -1,3 +1,4 @@
+import { bindShell, t } from './i18n.js';
 import { registry } from './registry.js';
 import { button, el, icon, type Detail, type Summary } from './ui.js';
 
@@ -15,10 +16,38 @@ function save(key: string, value: string) {
   }
 }
 
+export function setupLanguage(refresh: () => void) {
+  const key = 'sitrepd:lang';
+  const toggle = document.getElementById('lang-toggle')!;
+  const translate = bindShell();
+  function sync() {
+    const saved = get(key);
+    const detected = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    translate(saved === 'en' || saved === 'zh' ? saved : detected);
+    toggle.textContent = t('EN', '中');
+    toggle.title = t('切换到英文', 'Switch to Chinese');
+    toggle.setAttribute('aria-label', toggle.title);
+    refresh();
+  }
+  toggle.onclick = () => {
+    save(key, t('en', 'zh'));
+    sync();
+  };
+  window.addEventListener('storage', e => {
+    if (e.key === key || e.key === null) sync();
+  });
+  sync();
+}
+
 export function setupTheme() {
   const key = 'sitrepd:theme';
   const system = matchMedia('(prefers-color-scheme: dark)');
   const toggle = document.getElementById('theme-toggle')!;
+  function labels() {
+    toggle.title = document.documentElement.dataset.theme === 'dark'
+      ? t('切换亮色模式', 'Switch to light mode') : t('切换暗夜模式', 'Switch to dark mode');
+    toggle.setAttribute('aria-label', toggle.title);
+  }
   function sync() {
     const saved = get(key);
     const dark = saved === 'dark' || (saved !== 'light' && system.matches);
@@ -26,7 +55,7 @@ export function setupTheme() {
     document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content =
       getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
     toggle.replaceChildren(icon(dark ? 'sun' : 'moon'));
-    toggle.title = dark ? '切换亮色模式' : '切换暗夜模式';
+    labels();
     toggle.setAttribute('aria-pressed', String(dark));
   }
   toggle.onclick = () => {
@@ -38,6 +67,7 @@ export function setupTheme() {
     if (e.key === key || e.key === null) sync();
   });
   sync();
+  return labels;
 }
 
 function cursor(task: Summary) {
@@ -78,11 +108,15 @@ export function setupSidebar(beforeOpen: () => void) {
   toggle.append(icon('sidebar'));
   const isMac = navigator.platform.startsWith('Mac');
   sidebar.querySelector('kbd')!.textContent = isMac ? '⌘ B' : 'Ctrl B';
+  function labels() {
+    toggle.title = t('切换主题栏 (Ctrl / ⌘ B)', 'Toggle tasks (Ctrl / ⌘ B)');
+    toggle.setAttribute('aria-label', sidebar.inert ? t('展开主题栏', 'Show tasks') : t('收起主题栏', 'Hide tasks'));
+  }
   function set(collapsed: boolean) {
     if (!collapsed) beforeOpen();
     sidebar.inert = collapsed;
     toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-label', collapsed ? '展开主题栏' : '收起主题栏');
+    labels();
   }
   set(get(key) !== 'expanded');
   toggle.onclick = () => {
@@ -100,6 +134,7 @@ export function setupSidebar(beforeOpen: () => void) {
       if (!event.repeat) toggle.click();
     }
   });
+  return labels;
 }
 
 export function modules() {
@@ -120,19 +155,21 @@ export function setupPreferences(update: () => void) {
   const dialog = document.querySelector('dialog')!;
   const settings = document.getElementById('settings')!;
   const close = document.getElementById('close')!;
+  const language = document.getElementById('lang-toggle')!;
   settings.prepend(icon('options'));
   close.append(icon('close'));
   let draft = modules();
 
   function render() {
     document.getElementById('preferences')!.replaceChildren(...draft.map((mod, i) => {
+      const title = mod.title();
       const input = el('input');
       input.type = 'checkbox';
       input.checked = mod.visible;
       input.onchange = () => { mod.visible = input.checked; };
       function arrow(direction: 'up' | 'down') {
         const target = i + (direction === 'up' ? -1 : 1);
-        const name = (direction === 'up' ? '上移' : '下移') + mod.title;
+        const name = direction === 'up' ? t('上移' + title, `Move ${title} up`) : t('下移' + title, `Move ${title} down`);
         const move = button('move', name, () => {
           [draft[i], draft[target]] = [draft[target], draft[i]];
           render();
@@ -140,10 +177,19 @@ export function setupPreferences(update: () => void) {
         move.disabled = !draft[target];
         return move;
       }
-      return el('div', 'line preference', el('label', 'line', input, mod.title), arrow('up'), arrow('down'));
+      return el('div', 'line preference', el('label', 'line', input, title), arrow('up'), arrow('down'));
     }));
   }
-  settings.onclick = () => { draft = modules(); render(); dialog.showModal(); };
+  settings.onclick = () => {
+    draft = modules();
+    render();
+    // Outside the modal the dock is inert. Keep the same language control reachable.
+    close.before(language);
+    dialog.showModal();
+  };
+  dialog.addEventListener('close', () => {
+    if (!dialog.open) document.getElementById('theme-toggle')!.before(language);
+  });
   close.onclick = () => dialog.close();
   document.getElementById('reset')!.onclick = () => {
     draft = registry.map(entry => ({ ...entry }));
@@ -154,4 +200,5 @@ export function setupPreferences(update: () => void) {
     dialog.close();
     update();
   };
+  return () => { if (dialog.open) render(); };
 }

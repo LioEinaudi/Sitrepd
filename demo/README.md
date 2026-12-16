@@ -2,9 +2,9 @@ English | [简体中文](../docs/zh/demo.md)
 
 # Help Center Migration Demo
 
-Run `npm ci` and `npm run demo` (or `node dist/src/cli.js serve --temp --demo --seed` after `npm run build`) from the repository root. Once all 15 briefings finish replaying, open the [local canvas](http://127.0.0.1:4317/) or jump directly to [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move). Both the [light screenshot](../docs/dashboard.png) and [dark screenshot](../docs/dashboard-dark.png) show the completed graph for task `docs-move`. Every node is a simulated self-report submitted directly from [`fusion.ndjson`](fusion.ndjson) via MCP with no LLM or human input required.
+Run `npm ci` and `npm run demo` (or `node dist/src/cli.js serve --temp --demo --seed` after `npm run build`) from the repository root. Once replay finishes, open the [local canvas](http://127.0.0.1:4317/) or jump directly to [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move). The default demo replays the 15 self-reported `docs-move` events from [`fusion.ndjson`](fusion.ndjson) over MCP with no LLM or human input required, organizing them into 3 sub-topic frames where every node pairs a short summary (`text`) with a 2–3 sentence description (`detail`). Both the [light screenshot](../docs/dashboard.png) and [dark screenshot](../docs/dashboard-dark.png) show the completed graph in the Chinese UI.
 
-> The sample dataset (`fusion.ndjson`) and current canvas UI labels are in Chinese, and the table below summarizes each phase in English so you can follow along node by node.
+> The canvas UI switches between English and Chinese via the top-right `EN / 中` toggle (following browser language on first open and saved in `sitrepd:lang`), while agent-reported text is never translated. The sample dataset (`fusion.ndjson`) remains in Chinese, and the table below summarizes each phase in English so you can follow along node by node.
 
 | Sub-Topic | Nodes | What to Inspect |
 |---|---|---|
@@ -12,7 +12,7 @@ Run `npm ci` and `npm run demo` (or `node dist/src/cli.js serve --temp --demo --
 | Fix Broken Links (`修复失效链接`) | `#3–#7` | Click `#3` to compare two options. Title matching misrouted 6 duplicate-title pages and stopped at `#5` (`dropped`). Rebuilding redirects by article ID (`#6 → #7`) fixed all 36 broken links and merged into `#8`. |
 | Parallel QA & Release (`并行验收与发布`) | `#8–#15` | Click `#8` to compare three parallel sub-agent tracks. Link Check (`#10`, 862 references verified) and Image Audit (`#12`, 518 images matched) both fan into `#15`. Fuzzy search expansion (`#14`, 8 false positives) was `dropped`, preserving exact search. |
 
-Try navigating with the keyboard by clicking result `#10` inside `#8`'s comparison list, pressing `↓` to jump to `#12`, and pressing `↓` again for `#14`. Press `↑` to step back up parallel lanes, and `←` / `→` to step sequentially by commit order. Click **全图** (Fit All) to return to the full graph. Collapse the branches on `#3` or `#8` to restore a straight trunk, then expand again to see how only adopted results fan into downstream nodes.
+Try navigating with the keyboard by clicking result `#10` inside `#8`'s comparison list, pressing `↓` to jump to `#12`, and pressing `↓` again for `#14`. Press `↑` to step back up parallel lanes, and `←` / `→` to step sequentially by report sequence. Click any node to inspect its **Summary** and optional **Description**. Use the mouse wheel, horizontal drag, or left and right arrows when the bottom-right sub-topic rail overflows. Click **Fit** (or **全图**) to return to the full graph. Collapse the branches on `#3` or `#8` to restore a straight trunk, then expand again to see how only adopted results fan into downstream nodes.
 
 ## Step-by-Step Replay from an Empty Store
 
