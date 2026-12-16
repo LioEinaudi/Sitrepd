@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { config } from './config.js';
+import { registerDaemon } from './daemon.js';
 import { startService } from './server.js';
 
 async function run(args: string[]) {
@@ -12,6 +13,7 @@ async function run(args: string[]) {
     port: { type: 'string' },
     'data-dir': { type: 'string' },
     'stale-seconds': { type: 'string' },
+    daemon: { type: 'boolean' },
     temp: { type: 'boolean' },
     demo: { type: 'boolean' },
     seed: { type: 'boolean' },
@@ -21,14 +23,28 @@ async function run(args: string[]) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 ||
       !Number.isSafeInteger(staleSeconds) || staleSeconds < 1 ||
       (values.temp && values['data-dir'] !== undefined) || values['data-dir'] === '' ||
+      (values.daemon && (values.temp || values.demo)) ||
       (values.seed && !(values.temp && values.demo))) {
     throw new Error('参数无效');
   }
   const dataDir = values.temp ? mkdtempSync(join(tmpdir(), 'sitrepd-'))
     : resolve(values['data-dir'] ?? defaults.dataDir);
-  const service = await startService({ port, dataDir, staleSeconds, demo: values.demo });
+  const service = await startService({
+    port, dataDir, staleSeconds, demo: values.demo, onShutdown: values.daemon ? shutdown : undefined,
+  });
+  if (values.daemon) {
+    try {
+      registerDaemon({ port, dataDir }, service.started_at);
+    } catch (error) {
+      await service.close();
+      throw error;
+    }
+  }
   console.log(`Agent 简报  http://127.0.0.1:${service.port}/\n数据目录  ${dataDir}`);
+  let stopping = false;
   function shutdown() {
+    if (stopping) return;
+    stopping = true;
     process.off('SIGINT', shutdown);
     process.off('SIGTERM', shutdown);
     void service.close();
@@ -54,6 +70,7 @@ export async function serve(args: string[]) {
     await run(args);
   } catch (err) {
     console.error((err as NodeJS.ErrnoException).code === 'EADDRINUSE' ? '端口已占用，请改用 --port 指定端口' :
+      (err as { errcode?: number }).errcode === 5 ? '数据目录已被其他服务占用，请复用已有服务或指定其他 --data-dir。' :
       '启动失败，请检查端口、数据目录、数据库版本及参数。--temp 与 --data-dir 互斥。');
     process.exitCode = 1;
   }

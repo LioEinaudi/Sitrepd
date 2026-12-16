@@ -23,6 +23,8 @@ export function setupTheme() {
     const saved = get(key);
     const dark = saved === 'dark' || (saved !== 'light' && system.matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content =
+      getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
     toggle.replaceChildren(icon(dark ? 'sun' : 'moon'));
     toggle.title = dark ? '切换亮色模式' : '切换暗夜模式';
     toggle.setAttribute('aria-pressed', String(dark));

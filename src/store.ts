@@ -6,9 +6,12 @@ import { advance, AppError, parseEvent, type Receipt, type StoredEvent, type Tas
 export class Store {
   private readonly db: DatabaseSync;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, { exclusive = false } = {}) {
     this.db = new DatabaseSync(dbPath);
     try {
+      // The HTTP service owns this file for its lifetime, including in WAL
+      // mode. Acquire before migrations. The OS releases the lock on a crash.
+      if (exclusive) this.db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
       this.db.exec('PRAGMA busy_timeout = 1000; PRAGMA foreign_keys = ON;');
       this.transaction(true, () => {
         const version = this.db.prepare('PRAGMA user_version').get()!.user_version;

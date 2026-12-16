@@ -336,6 +336,14 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 .archive-head { margin: 0 -20px; padding: 13px 18px; font-size: 13px; gap: 10px }
 .archive-head .elapsed { font-size: 12px; padding: 2px 7px; white-space: normal }
 .original { margin: 10px 0 16px; font-size: 16px; line-height: 1.65; font-weight: 550; white-space: pre-wrap }
+.technical, .files { margin-bottom: 14px; font-size: 13px }
+.technical b, .files b { color: var(--sub); gap: 5px }
+.detail { margin-top: 5px; white-space: pre-wrap; line-height: 1.75; tab-size: 2 }
+.file-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px }
+.file-chip {
+  max-width: 100%; padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); font-size: 12px; white-space: pre-wrap;
+}
 .resolution { padding-block: 12px 0; border-top: 1px solid var(--line) }
 .resolution b { font-size: 13px; color: var(--teal) }
 .resolution p { margin-top: 4px; white-space: pre-wrap }

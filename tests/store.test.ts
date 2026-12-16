@@ -53,6 +53,21 @@ test('strict v1 fields, sizes and query cursors', () => {
   }
 });
 
+test('detail and files are optional on every v1 event, with strict field and total limits', () => {
+  const fields = { detail: 'x'.repeat(4000), files: Array(20).fill('a'.repeat(256)) };
+  for (const event of sample) {
+    const input = { ...event, ...fields };
+    assert.deepEqual(parseEvent(input), input);
+    assert.deepEqual(parseEvent(event), event);
+  }
+  for (const extra of [
+    { detail: '  ' }, { detail: 1 }, { detail: fields.detail + 'x' },
+    { files: 'a' }, { files: [' '] }, { files: [1] }, { files: [null] },
+    { files: ['a'.repeat(257)] }, { files: Array(21).fill('a') }, { file: 'a' },
+  ]) assert.throws(() => parseEvent({ ...start, ...extra }), { code: 'INVALID_EVENT' });
+  assert.throws(() => parseEvent({ ...start, ...fields, detail: '字'.repeat(4000) }), { code: 'PAYLOAD_TOO_LARGE' });
+});
+
 test('子主题、子智能体支持中文短标题，结局标记仅限分支事件', () => {
   const max = '甲'.repeat(64);
   for (const key of ['subtopic', 'subagent']) {
