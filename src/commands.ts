@@ -1,12 +1,13 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { basename, relative, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { SitrepClient, type Endpoint, type Task } from './client.js';
 import { defaultConfig } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon, type Health } from './daemon.js';
 import { actorSchema, AppError, assertMainControl, idSchema, parseEvent, type ReportEvent } from './protocol.js';
-import { buildBrief, currentSubtopic, formatBrief, serviceHint } from './resume.js';
+import { buildBrief, buildCompactBrief, currentSubtopic, formatBrief, serviceHint } from './resume.js';
 import { build, version } from './version.js';
 import { readPointer, syncSubtopic, writePointer, type Pointer } from './workspace.js';
 
@@ -125,15 +126,47 @@ async function submit(client: SitrepClient, event: ReportEvent, automatic: boole
   }
 }
 
+// Keep a single iterator so answers piped together are not lost between prompts.
+// Read all three values before opening a connection or starting a daemon.
+async function promptReport(type: ReportEvent['type']) {
+  const input = createInterface({ input: process.stdin, output: process.stderr, crlfDelay: Infinity,
+    terminal: !!process.stdin.isTTY && !!process.stderr.isTTY });
+  const lines = input[Symbol.asyncIterator]();
+  async function read(label: string) {
+    if (process.stdin.isTTY) process.stderr.write(label + ' > ');
+    const line = await lines.next();
+    if (line.done || !line.value.trim()) throw new Error(`--prompt 缺少${label}，未提交。`);
+    return line.value;
+  }
+  try {
+    const actor = await read('上报者');
+    const text = await read(type === 'answer' ? '用户的真实答复' : type === 'start' ? '新目标' : '阶段进展');
+    const next = await read(type === 'start' ? '第一步' : '下一步');
+    return { actor, text, next };
+  } finally {
+    input.close();
+  }
+}
+
 export async function report(type: ReportEvent['type'], args: string[]) {
   const start = type === 'start';
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...location, task: string, actor: string, subtopic: string, detail: string, files: string,
     'base-version': string, 'event-id': string, parent: string, subagent: string, outcome: string,
     next: string, ref: string, evidence: string, result: string,
+    ...((start || type === 'progress' || type === 'answer') && { prompt: flag }),
     ...(start && { open: flag, 'no-open': flag, 'no-bind': flag, project: string, 'parent-task': string }),
   } });
-  const { workspace = process.cwd(), task, actor, subtopic, files, parent,
+  if (values.prompt) {
+    if (positionals.length || values.actor !== undefined || values.next !== undefined) {
+      throw new Error('--prompt 不能同时指定文本、--actor 或 --next。');
+    }
+    const result = await promptReport(type);
+    values.actor = result.actor;
+    positionals.push(result.text);
+    values.next = result.next;
+  }
+  const { workspace = process.cwd(), task, actor, subtopic, files, parent, prompt,
     'event-id': requestedId, 'base-version': pinned, port, 'data-dir': dataDir,
     open, 'no-open': noOpen, 'no-bind': noBind, 'parent-task': parentTask, ...fields } = values;
   if (positionals.length !== 1 || (open && noOpen)) throw new Error('请提供一段文本，--open 与 --no-open 互斥。');
@@ -216,11 +249,16 @@ export async function report(type: ReportEvent['type'], args: string[]) {
 export async function handoff(command: 'use' | 'resume' | 'brief', args: string[]) {
   const use = command === 'use';
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    ...location, actor: string, subtopic: string, json: flag,
+    ...location, actor: string, subtopic: string, json: flag, compact: flag, full: flag, recent: string,
   } });
-  if (positionals.length > 1 || (use && (!positionals.length || values.json)) ||
+  const compact = values.compact || values.recent !== undefined;
+  if (values.recent !== undefined && !/^(?:[1-9]|1\d|20)$/.test(values.recent)) {
+    throw new Error('--recent 必须为 1–20 的正整数。');
+  }
+  if (compact && values.full) throw new Error('--full 与 --compact 或 --recent 互斥。');
+  if (positionals.length > 1 || (use && (!positionals.length || values.json || compact || values.full)) ||
       (!use && (values.actor !== undefined || values.subtopic !== undefined))) {
-    throw new Error('用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--json]');
+    throw new Error('用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--compact [--recent N] | --full] [--json]');
   }
   const workspace = values.workspace ?? process.cwd();
   const target = pinnedTask(positionals[0]);
@@ -232,7 +270,9 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   }
   const { client } = connect(values, use || target === undefined ? pointer : undefined);
   const binding = matchingPointer(client.endpoint, pointer);
-  if ((use || binding || values['data-dir'] !== undefined) && !await getHealth(client.endpoint)) {
+  // A read can succeed by port alone, but a generated write command must
+  // point to the same service's credentials, even with no workspace binding.
+  if ((compact || use || binding || values['data-dir'] !== undefined) && !await getHealth(client.endpoint)) {
     throw new Error('服务离线，请先执行 sitrepd up。');
   }
   let id = target ?? binding?.task_id;
@@ -254,7 +294,10 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   }
   // An explicit ID is a historical lookup, even when it matches the binding.
   const fromBinding = !positionals.length && binding?.task_id === id;
-  const brief = buildBrief(task, client.dashboard(id), fromBinding, { ...client.endpoint, workspace: values.workspace });
+  const context = { ...client.endpoint, workspace: compact && fromBinding ? workspace : values.workspace };
+  const brief = compact
+    ? buildCompactBrief(task, client.dashboard(id), fromBinding, context, Number(values.recent ?? 5))
+    : buildBrief(task, client.dashboard(id), fromBinding, context, values.full);
   console.log(values.json ? JSON.stringify(brief) : formatBrief(brief));
 }
 
