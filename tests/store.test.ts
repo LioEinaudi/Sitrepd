@@ -216,6 +216,17 @@ test('旧快照带分支尾节点时从主干恢复阶段、汇报者和下一�
   assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 1);
 });
 
+test('无 parent_id 的子代理不增加阶段计数，也不改变下一条主干的分段依据', t => {
+  const store = setup(t);
+  store.report({ ...start, subtopic: '阶段A' });
+  store.report({ ...progress, subagent: '链接', subtopic: '阶段B' });
+  assert.equal(store.list()[0].stage_count, 1);
+  store.report({ ...problem, subtopic: '阶段A' });
+  assert.equal(store.get(task_id).stage_count, 1);
+  store.report({ ...decision, subtopic: '阶段B' });
+  assert.equal(store.get(task_id).stage_count, 2);
+});
+
 test('主干阶段和计划跨分支保留，问题、版本和最新分支结果分别更新', t => {
   const store = setup(t);
   store.report({ ...start, subtopic: '准备' });

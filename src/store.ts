@@ -9,7 +9,7 @@ type Counts = { last_stage: string | null; stage_count: number; problem_counts: 
 type Snapshot = TaskState & Counts;
 
 function tally(previous: Counts | undefined, event: ReportEvent): Counts {
-  const branch = ('parent_id' in event && event.parent_id) || 'ref' in event;
+  const branch = ('parent_id' in event && event.parent_id) || 'ref' in event || ('subagent' in event && event.subagent);
   const stage = branch ? previous?.last_stage ?? null : event.subtopic ?? event.session ?? null;
   const { open, closed } = previous?.problem_counts ?? { open: 0, closed: 0 };
   const resolved = Number(event.type === 'resolve');

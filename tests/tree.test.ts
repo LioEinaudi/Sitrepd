@@ -38,6 +38,17 @@ test('阶段按主干分段，分叉按直接子节点计数，未读沿祖先�
   assert.equal(buildTree(sample.slice(0, 6)).nodes.get('e03')!.closure, undefined);
 });
 
+test('子代理未指定 parent_id 时保留自身主题，不拆分当前主干阶段', () => {
+  const branch = { ...legacy[1], subagent: '链接', subtopic: '阶段B' };
+  const { segments, nodes } = buildTree([
+    { ...legacy[0], subtopic: '阶段A' }, branch, { ...legacy[2], subtopic: '阶段A' },
+  ]);
+  assert.deepEqual(segments.map(segment => segment.name), ['阶段A']);
+  assert.deepEqual(ids(segments[0].roots), ['e01', 'e02', 'e03']);
+  assert.equal(nodes.get('e02')!.event.subtopic, '阶段B');
+  assert.equal(buildTree([branch]).segments[0].name, '默认阶段');
+});
+
 test('四路异步汇报跟随祖先，不中断当前主干主题，也不篡改原始主题', () => {
   const reports = interleaved.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
   const { segments, nodes } = buildTree(reports, 22);
