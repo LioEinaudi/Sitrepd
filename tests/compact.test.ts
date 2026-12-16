@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { promisify } from 'node:util';
+import { SitrepClient } from '../src/client.js';
+import { parseEvent, type ReportEvent } from '../src/protocol.js';
+import { startService } from '../src/server.js';
+
+const run = promisify(execFile);
+const bin = resolve('dist/src/cli.js');
+const goal = '迁移帮助中心并验证旧链接';
+const next = '按批次核对发布清单';
+
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'sitrepd compact-'));
+  const dataDir = join(root, 'service');
+  const service = await startService({ port: 0, dataDir });
+  t.after(async () => {
+    await service.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const client = new SitrepClient({ port: service.port, dataDir });
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root };
+  const cli = async (command: string, ...args: string[]) => {
+    const { stdout, stderr } = await run(process.execPath, [
+      bin, command, 'release', '--port', String(service.port), '--data-dir', dataDir, ...args,
+    ], { cwd: root, env, windowsHide: true, timeout: 15000 });
+    assert.equal(stderr, '');
+    return stdout.trim();
+  };
+  const resume = (...args: string[]) => cli('resume', ...args);
+  let version = 0;
+  async function add(type: ReportEvent['type'], event_id: string, text: string, extra: Record<string, unknown> = {}) {
+    const ack = await client.report(parseEvent({
+      v: 1, task_id: 'release', base_version: version, actor: 'main', subtopic: '盘点', type, event_id, text,
+      ...(type !== 'finish' && { next }), ...extra,
+    }));
+    version = ack.version;
+  }
+  await add('start', 'start', goal, { project: '帮助中心' });
+  return { cli, resume, add, url: client.dashboard('release') };
+}
+
+test('compact bounds 100 and 200 detailed progress reports while retaining every current blocker and branch', async t => {
+  const { add, resume, url } = await fixture(t);
+  await add('progress', 'rejected', '按标题跳转会误匹配', { outcome: 'dropped' });
+  await add('problem', 'redirect', '重定向循环');
+  await add('problem', 'anchors', '锚点失效');
+  await add('progress', 'images', '核对图片', { subagent: '图片组', next: '抽查缩略图' });
+  await add('progress', 'links', '回放短链', { subagent: '链接组', next: '重试短链' });
+
+  const stages = ['盘点', '映射', '导入', '验收'];
+  const milestone = (i: number) => ({
+    actor: `worker-${i}`, subtopic: stages[Math.floor((i - 1) / 25) % stages.length],
+    detail: `第 ${i} 批附件核对通过，28/28 tests passed`.padStart(300, '验'),
+    files: [`reports/${i}.csv`],
+    ...(i % 100 === 99 && { subagent: '抽检组', outcome: 'adopted' }),
+  });
+  for (let i = 1; i <= 200; i++) {
+    await add('progress', `batch-${i}`, `完成第 ${i} 批`, milestone(i));
+    if (i !== 100 && i !== 200) continue;
+
+    const compact = await resume('--compact');
+    const full = await resume('--full');
+    const saving = 1 - compact.length / full.length;
+    console.log(`compact benchmark ${i} × 300 chars — compact=${compact.length} full=${full.length} saved=${(saving * 100).toFixed(1)}%`);
+    assert.ok(compact.length < 8_000);
+    if (i === 200) assert.ok(saving >= 0.85);
+    assert.ok(full.includes(milestone(1).detail));
+    assert.ok(!compact.includes(milestone(1).detail));
+    for (const text of [goal, url, '按标题跳转会误匹配', '重定向循环', '锚点失效', '图片组', '抽查缩略图',
+      '链接组', '重试短链', '抽检组', `省略较早 ${i - 5} 条进展`, 'sitrepd resume release --full']) {
+      assert.ok(compact.includes(text), text);
+    }
+    assert.ok(compact.endsWith(next));
+
+    const data = JSON.parse(await resume('--compact', '--json'));
+    assert.partialDeepStrictEqual(data, {
+      mode: 'compact', task_id: 'release', project: '帮助中心', goal, next, status: 'running',
+      version: i + 6, base_version: i + 6, actor: `worker-${i}`, subtopic: '验收', url,
+      omitted_adopted: i - 5, omitted_dropped: 0,
+    });
+    assert.ok(!('adopted' in data));
+    const ids = (entries: { event_id: string }[]) => entries.map(item => item.event_id);
+    assert.deepEqual(ids(data.dropped), ['rejected']);
+    assert.deepEqual(ids(data.open_problems), ['redirect', 'anchors']);
+    assert.deepEqual(ids(data.active_subagents), ['images', 'links']);
+    assert.equal(data.stage_summary.length, stages.length);
+    for (const [index, subtopic] of stages.entries()) {
+      const stage = data.stage_summary[index];
+      const latest = `完成第 ${i - (3 - index) * 25} 批`;
+      assert.partialDeepStrictEqual(stage, { subtopic, progress_count: i / 4, resolved_count: 0 });
+      assert.ok(stage.latest.includes(latest));
+      const lines = compact.split('\n').filter(line => line.includes(subtopic) && line.includes('条进展'));
+      assert.equal(lines.length, 1);
+      assert.ok(lines[0].includes(latest));
+    }
+    assert.equal(data.recent.length, 5);
+    for (let n = i - 4; n <= i; n++) {
+      const expected = { ...milestone(n), text: `完成第 ${n} 批`, event_id: `batch-${n}`, seq: n + 6 };
+      assert.partialDeepStrictEqual(data.recent[n - i + 4], expected);
+      for (const text of [expected.actor, expected.detail, expected.event_id, ...expected.files]) {
+        assert.ok(compact.includes(text), text);
+      }
+    }
+  }
+});
+
+test('compact keeps the last eight dead ends, merges path files and separates accepted milestones from Q&A', async t => {
+  const { resume, add } = await fixture(t);
+  const detail = '📚'.repeat(400);
+  await add('progress', 'worker', '整理数据', { subagent: '核查组', next: '整理清单', detail });
+  await add('problem', 'issue', '附件缺失', { detail, files: ['source.csv'] });
+  await add('decision', 'plan', '按来源分类\n' + '🔎'.repeat(130), {
+    subtopic: '排查', outcome: 'adopted', parent_id: 'issue', files: ['plan.md'],
+  });
+  for (let n = 1; n <= 11; ++n) {
+    await add('progress', `path-${n}`, `排除方案 ${n} 号`, {
+      parent_id: 'plan', outcome: 'dropped', detail, files: ['plan.md', 'trial.csv'],
+    });
+  }
+  await add('ask', 'ask', '允许重新导出吗', { detail });
+  const data = JSON.parse(await resume('--compact', '--json'));
+  assert.equal(data.omitted_dropped, 3);
+  assert.deepEqual(data.dropped.map((item: { event_id: string }) => item.event_id),
+    Array.from({ length: 8 }, (_, i) => `path-${i + 4}`));
+  assert.deepEqual(data.dropped[0].files, ['source.csv', 'plan.md', 'trial.csv']);
+  assert.ok(data.dropped[0].context.some((step: { event_id: string }) => step.event_id === 'plan'));
+  assert.equal(data.pending_ask.event_id, 'ask');
+  assert.equal(data.open_problems[0].event_id, 'issue');
+  assert.equal(data.active_subagents[0].event_id, 'worker');
+  for (const item of [...data.dropped, data.open_problems[0], data.pending_ask, data.active_subagents[0]]) {
+    assert.match(item.detail, /^📚+…?$/u);
+    assert.ok(Array.from(item.detail).length <= (item.event_id.startsWith('path-') ? 160 : 300));
+  }
+  const markdown = await resume('--compact');
+  assert.match(markdown, /省略.*3.*--full/);
+  assert.doesNotMatch(markdown, /排除方案 3 号/);
+  assert.match(markdown, /允许重新导出吗/);
+  const full = JSON.parse(await resume('--full', '--json'));
+  assert.equal(full.dropped.length, 11);
+  assert.equal(full.dropped[0].detail, detail);
+
+  await add('answer', 'answer', '已确认重新导出', { ref: 'ask' });
+  await add('progress', 'checked', '整理完成', { subagent: '核查组', outcome: 'dropped' });
+  await add('resolve', 'fix', '附件已恢复', { ref: 'issue', evidence: '28/28 pass', subagent: '修复组' });
+  await add('finish', 'done', '发布完成', { evidence: '线上复测通过', result: 'done' });
+  const ended = JSON.parse(await resume('--compact', '--json'));
+  assert.deepEqual(ended.recent.map((item: { type: string }) => item.type), ['decision', 'resolve', 'finish']);
+  assert.partialDeepStrictEqual(ended.recent[1], { event_id: 'fix', evidence: '28/28 pass', subagent: '修复组' });
+  assert.equal(ended.recent[2].evidence, '线上复测通过');
+  assert.equal(ended.stage_summary[0].resolved_count, 1);
+  const latest = ended.stage_summary[1].latest;
+  assert.ok(latest.startsWith('按来源分类') && Array.from(latest).length <= 120);
+  assert.doesNotMatch(latest, /[\r\n]/);
+  assert.deepEqual(ended.active_subagents, []);
+});
+
+test('resume and brief validate recent limits and only suggest compact above 30 events in default mode', async t => {
+  const { cli, resume, add } = await fixture(t);
+  for (let i = 2; i <= 30; ++i) await add('progress', `e${i}`, `批次 ${i}`);
+  assert.doesNotMatch(await resume(), /事件较多/);
+  assert.ok(!('notice' in JSON.parse(await resume('--json'))));
+  await add('progress', 'e31', '批次 31');
+  assert.match((await resume()).split('\n')[0], /事件较多.*sitrepd resume --compact/);
+  assert.match(JSON.parse(await resume('--json')).notice, /sitrepd resume --compact/);
+  for (const option of ['--compact', '--full']) assert.doesNotMatch(await resume(option), /事件较多/);
+  const one = JSON.parse(await cli('brief', '--recent', '1', '--json'));
+  assert.equal(one.mode, 'compact');
+  assert.equal(one.recent.length, 1);
+  assert.equal(one.recent[0].event_id, 'e31');
+  assert.equal(one.omitted_adopted, 29);
+  const many = JSON.parse(await resume('--compact', '--recent=20', '--json'));
+  assert.equal(many.recent.length, 20);
+  assert.equal(many.recent[0].event_id, 'e12');
+  for (const value of ['0', '-1', '21', '1.5', '1e1', 'abc']) {
+    await assert.rejects(resume(`--recent=${value}`), /--recent/);
+  }
+  await assert.rejects(resume('--recent'), /--recent/);
+  await assert.rejects(resume('--full', '--compact'), /--compact|--full/);
+  await assert.rejects(resume('--full', '--recent', '3'), /--recent|--full/);
+  await assert.rejects(cli('use', '--compact'), /--compact|用法/);
+});

@@ -37,9 +37,10 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
   assert.equal(read(claude), block);
   assert.ok(preview.includes(block.trimEnd()));
   for (const term of [begin, end, 'sitrepd Continuous Task Tracking', '.sitrepd/current.json',
-    'sitrepd resume', '--actor', '--parent-task', 'sitrepd untrack', '--outcome dropped', 'finish']) {
+    'sitrepd resume --compact', 'CLI-generated command', 'linked follow-up', '`finish` only when the user explicitly']) {
     assert.ok(block.includes(term), term);
   }
+  assert.doesNotMatch(block, /SITREPD_TASK|--(?:port|data-dir|actor|parent-task|outcome)/);
   const stamp = new Date('2001-01-01T00:00:00Z');
   for (const file of [agents, claude]) utimesSync(file, stamp, stamp);
   const repeat = run('--agents', '--claude');
@@ -74,18 +75,24 @@ test('init 从子目录选取最近的 Git 根，单选宿主时只追加指定�
   assert.deepEqual(readdirSync(cwd).sort(), ['.git', 'nested repo']);
 });
 
-test('init 原地更新旧围栏，保留 BOM、CRLF、用户前后文及末尾空格', t => {
+test('init 将旧版 resume 围栏幂等升级为 --compact，保留 BOM、CRLF、用户前后文及末尾空格', t => {
   const { run, agents, claude } = fixture(t);
   run('--claude');
   const block = read(claude).trimEnd().replace(/\r?\n/g, '\r\n');
   const prefix = '\uFEFF# 规则\r\n\r\n', suffix = '\r\n\r\n## 其他\r\n保留  ';
-  const old = prefix + begin + '\r\nold\r\n' + end + suffix;
+  const old = prefix + [
+    begin, '## sitrepd Continuous Task Tracking', '',
+    '- If present, run `sitrepd resume` first.',
+    '- After `done`, start linked work with `sitrepd start "<goal>" --parent-task <previous_task_id>`.',
+    end,
+  ].join('\r\n') + suffix;
   writeFileSync(agents, old);
   run('--agents', '--dry-run');
   assert.equal(read(agents), old);
   assert.ok(run('--agents').includes('updated ' + agents));
   assert.equal(read(agents), prefix + block + suffix);
   assert.ok(run('--agents').includes('up-to-date ' + agents));
+  assert.equal(read(agents), prefix + block + suffix);
 });
 
 test('init 拒绝缺失、倒置或重复的围栏，不覆盖原始规则', t => {
