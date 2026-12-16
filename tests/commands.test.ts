@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { SitrepClient } from '../src/client.js';
 import { getHealth, stopDaemon } from '../src/daemon.js';
 import { parseEvent } from '../src/protocol.js';
-import { startService } from '../src/server.js';
+import { cliName, executable, prefix, startService } from './backend.js';
 
 const bin = resolve('dist/src/cli.js');
 const run = promisify(execFile);
@@ -27,7 +27,7 @@ async function workspace(t: TestContext) {
     SSH_CONNECTION: 'test' };
   await run('git', ['init', '-q'], { cwd: dir, env, windowsHide: true });
   const session = (task?: string, endpoint?: { port: number; dataDir?: string }) => async (...args: string[]) => {
-    const { stdout, stderr } = await run(process.execPath, [bin, ...args],
+    const { stdout, stderr } = await run(executable, [...prefix(bin), ...args],
       { cwd: sub, env: { ...env, SITREPD_TASK: task, SITREPD_PORT: endpoint?.port.toString(),
         SITREPD_DATA_DIR: endpoint?.dataDir }, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
@@ -394,7 +394,7 @@ test('resume hands the same running task to another actor and preserves pending 
     const running = await report('resume');
     assert.match(running, /--actor/);
     assert.match(running, /标题不唯一/);
-    assert.doesNotMatch(running, /sitrepd start/);
+    assert.doesNotMatch(running, /sitrepd(?:-rust)? start/);
     assert.partialDeepStrictEqual(JSON.parse(await report('brief', '--json')), {
       task_id: 'move', ended: false, follow_up_hint: null, status: 'running', base_version: 2,
     });
@@ -407,7 +407,7 @@ test('resume hands the same running task to another actor and preserves pending 
     const waiting = await report('brief');
     assert.match(waiting, /--actor/);
     assert.match(waiting, /--ref when/);
-    assert.doesNotMatch(waiting, /sitrepd start/);
+    assert.doesNotMatch(waiting, /sitrepd(?:-rust)? start/);
     assert.partialDeepStrictEqual(JSON.parse(await report('resume', '--json')), {
       status: 'waiting', pending_ask: { event_id: 'when' }, ended: false, follow_up_hint: null,
     });
@@ -419,7 +419,7 @@ test('resume hands the same running task to another actor and preserves pending 
 function copyCommand(command: string) {
   const tokens = command.match(/(?:[^\s"]+|"[^"]*")+/g)!;
   assert.equal(tokens.join(' '), command);
-  assert.equal(tokens[0], 'sitrepd');
+  assert.equal(tokens[0], cliName);
   return tokens.slice(1).map(token => token.replaceAll('"', ''));
 }
 
@@ -436,14 +436,14 @@ async function compactWorkspace(t: TestContext) {
     const [markdown, json] = await Promise.all([report(...args), report(...args, '--json')]);
     const body = markdown.replace(/^> /gm, '');
     assert.equal(body.match(/^```/gm)?.length, 2, 'one executable block');
-    const command = body.match(/^```sh\r?\n(sitrepd .+)\r?\n```$/m)?.[1];
+    const command = body.match(new RegExp('^```sh\\r?\\n(' + cliName + ' .+)\\r?\\n```$', 'm'))?.[1];
     assert.ok(command, markdown);
     checkLocation(command);
     const brief = JSON.parse(json);
     assert.equal(brief.status, status);
     if (id) {
       assert.equal(brief.follow_up_hint, null);
-      assert.match(command, /^sitrepd resume .*--full/);
+      assert.match(command, new RegExp('^' + cliName + ' resume .*--full'));
     } else {
       assert.match(command, / --prompt\b/);
       assert.doesNotMatch(command, /[<>]/);
@@ -452,7 +452,7 @@ async function compactWorkspace(t: TestContext) {
         assert.ok(command.includes(`--project "${brief.project}"`));
         assert.ok(command.includes(`--parent-task "${brief.task_id}"`));
         const untrack = brief.follow_up_hint.untrack_command;
-        assert.match(untrack, /^sitrepd untrack /);
+        assert.match(untrack, new RegExp('^' + cliName + ' untrack '));
         assert.ok(markdown.includes(untrack));
         checkLocation(untrack);
       } else {
@@ -463,7 +463,7 @@ async function compactWorkspace(t: TestContext) {
     // a shell. Use a different cwd and no service settings in the environment.
     const argv = copyCommand(command);
     return async (input = '') => {
-      const child = run(process.execPath, [bin, ...argv], {
+      const child = run(executable, [...prefix(bin), ...argv], {
         cwd: root, env: { ...env, SITREPD_TASK: brief.ended ? brief.task_id : 'other' },
         windowsHide: true, timeout: 15000,
       });
@@ -565,7 +565,7 @@ test('compact commands round-trip special paths, project text and leading dashes
       assert.match(line, /--workspace-b64=/);
       assert.match(line, /--data-dir-b64=/);
     }
-    const invoke = (line: string) => run(process.execPath, [bin, ...copyCommand(line)], {
+    const invoke = (line: string) => run(executable, [...prefix(bin), ...copyCommand(line)], {
       env, cwd: root, timeout: 15000, windowsHide: true,
     });
     assert.match((await invoke(brief.full_command)).stdout, /本期整理/);
@@ -595,20 +595,20 @@ test('resume suggests a linked follow-up only for a terminal task selected by th
         task_id: id, status: result, ended: true, base_version: 2, follow_up_hint: { parent_task: id, project },
       });
       const command: string = brief.follow_up_hint.command;
-      const expected = 'sitrepd start "<新目标>"' + (project ? ` --project "${project}"` : '') +
+      const expected = cliName + ' start "<新目标>"' + (project ? ` --project "${project}"` : '') +
         ` --parent-task "${id}" --actor "<your-agent>" --next "<第一步>"`;
       assert.ok(command.startsWith(expected), command);
       if (!project) assert.doesNotMatch(command, /--project/);
       const markdown = await report('brief');
       const header = markdown.split('## 阶段进展')[0];
       assert.ok(header.includes(command));
-      assert.match(header, /sitrepd untrack/);
+      assert.match(header, new RegExp(cliName + ' untrack'));
       assert.equal((await pointer()).task_id, id);
     }
     assert.partialDeepStrictEqual(JSON.parse(await report('resume', 'task-done', '--json')), {
       ended: true, follow_up_hint: null,
     });
-    assert.doesNotMatch(await report('brief', 'task-failed'), /sitrepd start|sitrepd untrack/);
+    assert.doesNotMatch(await report('brief', 'task-failed'), /sitrepd(?:-rust)? (?:start|untrack)/);
     assert.equal((await client.list()).length, 3, 'reading a handoff must not start a task');
     const { follow_up_hint: hint } = JSON.parse(await report('resume', '--json'));
     await report('start', '发布文档', '--parent-task', hint.parent_task, '--project', hint.project,
@@ -632,7 +632,7 @@ test('start creates a linked task despite a stale session pin and warns before t
     await report('finish', '已核对', '--evidence', '10/10');
     const pinned = session(old, client.endpoint);
     const brief = await pinned('resume');
-    assert.match(brief, /sitrepd start .*--parent-task "old-ended-task"/);
+    assert.match(brief, new RegExp(cliName + ' start .*--parent-task "old-ended-task"'));
     assert.doesNotMatch(brief, /请先清除|unset SITREPD_TASK/);
     const output = await pinned('start', '续单任务', '--parent-task', old, '--actor', 'claude-code', '--next', '第一步');
     const { task_id } = JSON.parse(output.split('\n')[0]);
@@ -673,7 +673,7 @@ test('handoff, follow-up and untrack commands retain the resolved endpoint and e
     location(follow_up_hint.command);
     const markdown = await cli('resume', ...workspace);
     assert.ok(markdown.includes(follow_up_hint.command));
-    location(markdown.split('\n').find(line => line.includes('sitrepd untrack')) ?? '');
+    location(markdown.split('\n').find(line => line.includes(cliName + ' untrack')) ?? '');
     const otherPort = service.port === 5181 ? 5182 : 5181;
     await assert.rejects(cli('untrack', '--port', String(otherPort), ...workspace), /不匹配/);
     await assert.rejects(cli('untrack', '--data-dir', join(dataDir, 'other'), ...workspace), /不匹配/);

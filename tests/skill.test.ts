@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { executable, prefix } from './backend.js';
 
 const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const source = await readFile(new URL('../../skills/agent-report/SKILL.md', import.meta.url));
@@ -19,7 +20,7 @@ async function fixture(t: TestContext) {
   const env = { HOME: home, USERPROFILE: home, TMP: root, TEMP: root, TMPDIR: root,
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
   const run = async (args: string[], entry = bin) => {
-    const { stdout } = await promisify(execFile)(process.execPath, [entry, 'install-skill', ...args],
+    const { stdout } = await promisify(execFile)(executable, [...prefix(entry), 'install-skill', ...args],
       { cwd: root, windowsHide: true, env, timeout: 10_000 });
     return stdout.trim().split(/\r?\n/);
   };

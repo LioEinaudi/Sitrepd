@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { chromium, type Locator, type Page } from 'playwright';
 import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
+import { executable, prefix } from './backend.js';
 import type { ReportEvent } from '../src/protocol.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -41,7 +42,7 @@ async function launch() {
 }
 
 async function setup(t: TestContext, staleSeconds = 1800) {
-  const { port, clients: [client], restart, dataDir } = await mcpFixture(t, 1, { staleSeconds, demo: true });
+  const { port, pid, clients: [client], restart, dataDir } = await mcpFixture(t, 1, { staleSeconds, demo: true });
   const browser = await launch();
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
@@ -67,8 +68,8 @@ async function setup(t: TestContext, staleSeconds = 1800) {
     }
   }
   async function replay(flag: '--from' | '--to', line: number) {
-    await promisify(execFile)(process.execPath, [
-      'dist/src/cli.js', 'replay', 'demo/fusion.ndjson', flag, String(line), '--port', String(port), '--data-dir', dataDir,
+    await promisify(execFile)(executable, [
+      ...prefix('dist/src/cli.js'), 'replay', 'demo/fusion.ndjson', flag, String(line), '--port', String(port), '--data-dir', dataDir,
     ], { windowsHide: true, timeout: 15_000, env: {
       HOME: dataDir, USERPROFILE: dataDir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     } });
@@ -77,7 +78,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
     await browser.close();
     assert.deepEqual(errors, []);
   });
-  return { newPage, client, restart, submit, replay, dataDir, detailRequests };
+  return { newPage, client, restart, submit, replay, dataDir, detailRequests, pid };
 }
 
 async function box(locator: Locator) {
@@ -260,7 +261,7 @@ function openProblem() {
 }
 
 test('同源健康检查与独立窗口清单可从浏览器读取，安装图标可解码', async t => {
-  const { newPage, dataDir } = await setup(t);
+  const { newPage, dataDir, pid } = await setup(t);
   const page = await newPage();
   const { health, instance, manifest, mime, icon } = await page.evaluate(async () => {
     const health = await (await fetch('/api/health')).json();
@@ -276,7 +277,7 @@ test('同源健康检查与独立窗口清单可从浏览器读取，安装图�
   });
   const url = new URL(page.url());
   assert.equal(health.ok, true);
-  assert.equal(health.pid, process.pid);
+  assert.equal(health.pid, pid);
   assert.equal(health.port, Number(url.port));
   assert.equal(health.data_dir, dataDir);
   assert.ok(health.instance && health.instance === instance);
