@@ -1,6 +1,6 @@
 English | [简体中文](../docs/zh/demo.md)
 
-# Help Center Migration Demo
+# Sitrepd · Help Center Migration Demo
 
 Run `npm ci` and `npm run demo:en` (or `node dist/src/cli.js serve --temp --demo --seed --lang en` after `npm run build`) from the repository root. Wait until the terminal prints `Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.`, then open the [local Project Task Map](http://127.0.0.1:4317/) or jump directly to `docs-move`'s L2 Execution Canvas at [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move).
 
@@ -35,7 +35,7 @@ Try navigating with the keyboard by clicking result `#10` inside `#8`'s comparis
 
 To watch live updates, unread counters, silence warnings, idempotent retries, and project tree assembly unfold in real time, open two terminals at the repository root.
 
-In **Terminal 1**, start `sitrepd` with a fresh demo directory and a 15-second silence threshold, then open [`http://127.0.0.1:4318/?task=docs-move`](http://127.0.0.1:4318/?task=docs-move).
+In **Terminal 1**, start Sitrepd with a fresh demo directory and a 15-second silence threshold, then open [`http://127.0.0.1:4318/?task=docs-move`](http://127.0.0.1:4318/?task=docs-move).
 
 ```sh
 npm run dev -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15

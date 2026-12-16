@@ -1,8 +1,8 @@
 [English](../hosts.md) | 简体中文
 
-# 在项目中接入 Claude Code 和 Codex
+# 在 Claude Code 和 Codex 中接入 Sitrepd
 
-在开发机（如 Linux 开发主机）上运行 `sitrepd`，并在同一台机器、同一个本地用户下启动宿主 CLI。主 Agent 和子 Agent 既可以使用 `sitrepd` CLI，也可以使用 stdio MCP 适配器。所有客户端都统一通过本机 HTTP 接口和 `write.token` 向唯一的本地 `sitrepd` 服务提交简报，由该服务写库。浏览器以只读画布展示任务，远程访问见 [README](./README.md)。
+在开发机（如 Linux 开发主机）上运行 Sitrepd，并在同一台机器、同一个本地用户下启动宿主 CLI。主 Agent 和子 Agent 既可以使用 Sitrepd CLI，也可以使用 stdio MCP 适配器。所有客户端都统一通过本机 HTTP 接口和 `write.token` 向唯一的本地 Sitrepd 服务提交简报，由该服务写库。浏览器以只读画布展示任务，远程访问见 [README](./README.md)。
 
 ## 构建与按需启停
 
@@ -164,7 +164,7 @@ node /opt/sitrepd/dist/src/cli.js start \
 随后在 Claude Code 中把下面提示词里的 `<DRILL_DIR>` 替换为上面打印出的唯一临时路径，不要假设另一个会话有相同的环境变量，并输入下列整行（若安装路径不同请同步替换 `/opt/sitrepd`）。Codex CLI 请将开头的 `/agent-report` 换成 `$agent-report`。由于这是一次独立的单次演练，提示词明确要求在验证后结案。
 
 ```text
-/agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），每条汇报命令都通过 node /opt/sitrepd/dist/src/cli.js 并显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 resume --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据，完成后提交 finish。
+/agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 Sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），每条汇报命令都通过 node /opt/sitrepd/dist/src/cli.js 并显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 resume --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据，完成后提交 finish。
 ```
 
 打开 [`http://127.0.0.1:4318/`](http://127.0.0.1:4318/) 在 L2 任务执行画布核对阶段框（阶段标题只显示名称和时间，SVG 虚线按节点紧致包边）和两条方案。练习任务未指定项目，在按项目展开和折叠的抽屉中归入**独立任务**（点项目标题进入 L1 项目任务树，点任务行直接进 L2 画布）。在 L1 点击项目卡片可进入画布，点眼睛按钮或右键可预览摘要。在 L2 点左上角项目面包屑返回 L1，`Esc` 优先关闭浮窗，再按一次适配全图，再按一次返回项目树。页面也支持 `?project=<name>`、`?project=<name>&task=<id>` 与旧 `?task=<id>`（同时传入时任务优先）。两个方案都应指向同一问题，各自的结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点在 L3 节点详情核对复测依据及可选的 `detail`、`files`，确认只有成功路径合流至完成节点。

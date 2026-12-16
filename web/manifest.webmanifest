@@ -1,6 +1,6 @@
 {
-  "name": "sitrepd · 任务画布",
-  "short_name": "sitrepd",
+  "name": "Sitrepd · 任务画布",
+  "short_name": "Sitrepd",
   "description": "通过本机画布查看 Agent 自报的进展、排障路径与验证依据。",
   "lang": "zh-CN",
   "id": "/",

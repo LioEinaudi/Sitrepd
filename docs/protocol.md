@@ -1,8 +1,8 @@
 English | [简体中文](zh/protocol.md)
 
-# Agent Self-Report Protocol v1
+# Sitrepd Agent Self-Report Protocol v1
 
-`sitrepd` accepts only structured facts explicitly reported by an agent. Both the `sitrepd` CLI and the MCP stdio adapter talk to the same local HTTP service using `write.token` and follow the same v1 schema. Both MCP tools take flat JSON objects as arguments. On success, read `structuredContent`. On failure, `isError` is `true` and the error object sits in `structuredContent.error`. For text-only MCP hosts, `content` also carries the serialized JSON payload.
+Sitrepd accepts only structured facts explicitly reported by an agent. Both the Sitrepd CLI and the MCP stdio adapter talk to the same local HTTP service using `write.token` and follow the same v1 schema. Both MCP tools take flat JSON objects as arguments. On success, read `structuredContent`. On failure, `isError` is `true` and the error object sits in `structuredContent.error`. For text-only MCP hosts, `content` also carries the serialized JSON payload.
 
 ## `report_event`
 
