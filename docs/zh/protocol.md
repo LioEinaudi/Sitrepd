@@ -1,8 +1,8 @@
 [English](../protocol.md) | 简体中文
 
-# Agent 自报协议 v1
+# Sitrepd Agent 自报协议 v1
 
-服务只接受 Agent 主动提交的结构化事实。`sitrepd` CLI 与 MCP stdio 适配器统一通过本机 HTTP 接口和 `write.token` 通信，共享同一套 v1 校验规则。两个 MCP 工具的参数都是扁平 JSON 对象，成功时读取 `structuredContent`，失败时 `isError=true` 并读取 `structuredContent.error`。`content` 同时携带文本 JSON，便于只支持文本的宿主使用。
+服务只接受 Agent 主动提交的结构化事实。Sitrepd CLI 与 MCP stdio 适配器统一通过本机 HTTP 接口和 `write.token` 通信，共享同一套 v1 校验规则。两个 MCP 工具的参数都是扁平 JSON 对象，成功时读取 `structuredContent`，失败时 `isError=true` 并读取 `structuredContent.error`。`content` 同时携带文本 JSON，便于只支持文本的宿主使用。
 
 ## report_event
 

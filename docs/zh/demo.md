@@ -1,6 +1,6 @@
 [English](../../demo/README.md) | 简体中文
 
-# 帮助中心迁移演示
+# Sitrepd · 帮助中心迁移演示
 
 在仓库根目录执行 `npm ci` 和 `npm run demo`（构建后也可用 `node dist/src/cli.js serve --temp --demo --seed`）。等终端显示 `已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。`，打开[本机项目树](http://127.0.0.1:4317/)，或通过深链接直达 `docs-move` 的 L2 任务执行画布 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move)。
 

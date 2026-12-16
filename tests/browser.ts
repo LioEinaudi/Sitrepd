@@ -283,7 +283,9 @@ test('同源健康检查与独立窗口清单可从浏览器读取，安装图�
   assert.ok(Number.isFinite(Date.parse(health.started_at)));
   assert.equal(await page.locator('link[rel=manifest]').getAttribute('href'), '/manifest.webmanifest');
   assert.match(mime ?? '', /^application\/manifest\+json/);
-  assert.equal(manifest.short_name, 'sitrepd');
+  assert.equal(manifest.name, 'Sitrepd · 任务画布');
+  assert.equal(manifest.short_name, 'Sitrepd');
+  assert.equal(manifest.id, '/');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.scope, '/');
@@ -1300,7 +1302,8 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   await settled(page);
   const language = page.locator('#lang-toggle');
   assert.equal(await language.innerText(), '中');
-  assert.equal(await page.title(), 'Task Canvas · sitrepd');
+  assert.equal(await page.title(), 'Task Canvas · Sitrepd');
+  assert.equal(await page.locator('#help .mono').innerText(), 'Sitrepd');
   assert.equal(await page.locator('#demo').innerText(), 'Demo');
   assert.equal(await page.locator('#connection').getAttribute('aria-label'), 'Service online');
   assert.equal(await page.locator('#fit').innerText(), 'Fit');
@@ -1326,7 +1329,8 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   await language.click();
   await unread(page, 15);
   assert.equal(await language.innerText(), 'EN');
-  assert.equal(await page.title(), '任务画布 · sitrepd');
+  assert.equal(await page.title(), '任务画布 · Sitrepd');
+  assert.equal(await page.locator('#help .mono').innerText(), 'Sitrepd');
   assert.deepEqual(await camera(page), selected);
   await inspector(page, 'e07');
   assert.deepEqual(await card.locator('h2').allInnerTexts(), ['总结', '详细描述']);
