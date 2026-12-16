@@ -163,7 +163,8 @@ test('resume selects an explicit ID, a binding or one active task and otherwise 
     assert.equal(first.pending_ask.event_id, 'ask1');
     assert.equal(first.base_version, 2);
     assert.equal(first.url, client.dashboard('first'));
-    await report({ task_id: 'second' });
+    const legacySession = 's'.repeat(128);
+    await report({ task_id: 'second', session: legacySession, subtopic: undefined });
     const choices = JSON.parse(await cli('resume', '--json', ...endpoint));
     assert.deepEqual(choices.tasks.map((t: { task_id: string }) => t.task_id).sort(), ['first', 'second']);
     assert.match(await cli('resume', ...endpoint), /指定任务/);
@@ -173,7 +174,10 @@ test('resume selects an explicit ID, a binding or one active task and otherwise 
     assert.equal(JSON.parse(await cli('resume', 'second', '--json')).task_id, 'second');
     assert.match(await cli('status'), /工作区任务 first · waiting/);
     await cli('use', 'second', '--workspace', dir);
-    assert.equal(JSON.parse(await cli('resume', '--json')).task_id, 'second');
+    assert.partialDeepStrictEqual(JSON.parse(await cli('resume', '--json')), {
+      task_id: 'second', subtopic: legacySession,
+    });
+    assert.equal((await pointer()).subtopic, undefined);
     await assert.rejects(cli('use', 'missing'), /未找到此任务/);
     assert.equal((await pointer()).task_id, 'second');
     const rules = await readFile(join(dir, '.git/info/exclude'), 'utf8');

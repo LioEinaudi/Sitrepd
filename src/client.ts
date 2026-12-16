@@ -39,8 +39,9 @@ export class SitrepClient {
     return this.request('api/tasks', data => index.parse(data).tasks);
   }
 
-  async get(taskId: string, afterSeq = 0): Promise<Task> {
-    return this.request('api/tasks/' + encodeURIComponent(taskId) + '?after_seq=' + afterSeq, data => {
+  async get(taskId: string, afterSeq?: number): Promise<Task> {
+    const query = afterSeq === undefined ? '' : '?after_seq=' + afterSeq;
+    return this.request('api/tasks/' + encodeURIComponent(taskId) + query, data => {
       const state = task.parse(data);
       if (state.task_id === taskId) return state as Task;
     });

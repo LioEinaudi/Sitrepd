@@ -153,7 +153,10 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   }
   const task = await client.get(validId(id));
   if (use) {
-    const topic = task.last_event.subtopic ?? task.last_event.session;
+    // Legacy session IDs allow 128 characters. Don't turn a long valid ID
+    // into an invalid subtopic when binding an older v1 task.
+    const { subtopic, session } = task.last_event;
+    const topic = subtopic ?? (actorSchema.safeParse(session).success ? session : undefined);
     bind(workspace, client, id, values.actor ?? task.actor, values.subtopic ?? topic);
     return console.log(`已绑定 ${id} · ${task.status}\n${client.dashboard(id)}`);
   }
