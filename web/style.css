@@ -212,6 +212,8 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
   gap: 3px; line-height: 18px; font-size: 13px; padding: 7px 5px;
 }
 .branch-toggle svg { width: 15px; height: 15px }
+:lang(en).node .type { padding-inline: 5px; font-size: 12px }
+:lang(en).node .branch-toggle { font-size: 12px; gap: 1px; padding-inline: 3px }
 .node:has(.branch-toggle) .metric, .node[data-outcome]:has(.branch-toggle) .type { display: none }
 .node:has(.branch-toggle) .outcome { margin-left: 0 }
 [data-lod=far] .node-open { padding: 11px; gap: 3px }
@@ -244,7 +246,8 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 }
 .square { width: var(--row); padding: 0; flex-shrink: 0 }
 .square svg { width: 18px; height: 18px }
-#hud-top-left { max-width: min(620px, calc(100vw - 620px)) }
+#lang-toggle { font-size: 13px; font-weight: 650 }
+#hud-top-left { max-width: min(620px, calc(100vw - 680px)) }
 .task-pill { min-width: 0; gap: 11px; padding-inline: 8px 14px }
 #task-summary { min-width: 0; padding-inline: 6px; border-radius: 20px }
 #task-summary[aria-expanded=true] { background: var(--hover) }
@@ -485,6 +488,8 @@ button.primary { padding-inline: 18px }
   .node.with-year .node-head time { font-size: 10px; order: 2; flex-basis: 100%; letter-spacing: normal }
   .unread-dot { width: 5px; height: 5px; margin-left: auto }
   .branch-toggle { font-size: 10px; padding: 2px; bottom: 4px; right: 4px; gap: 0 }
+  :lang(en).node .branch-toggle, :lang(en).node .type { font-size: 10px; padding-inline: 2px }
+  :lang(en).node .branch-toggle svg { display: none }
   .branch-toggle svg, .node .subagent svg, .metric svg { width: 11px; height: 11px }
   .node :is(.type,.duration,.subagent,.outcome) { padding: 1px 2px; font-size: 10px; gap: 2px; line-height: 13px }
   .subtopic-label { left: 11px; right: 8px; gap: 5px; top: 12px }
