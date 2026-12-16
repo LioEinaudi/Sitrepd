@@ -10,7 +10,7 @@
   --glass: rgb(255 255 255 / 94%);
   --rim: var(--line);
   --dots: #ccd4dc;
-  --frame: #fafbfc90;
+  --frame: rgb(255 255 255 / 35%);
   --dash: #a7b3c0;
   --wire: #738297;
   --halo: #11141814;
@@ -41,7 +41,7 @@
   --glass: rgb(22 27 34 / 92%);
   --rim: #30363d;
   --dots: #252c35;
-  --frame: rgb(22 27 34 / 55%);
+  --frame: rgb(22 27 34 / 32%);
   --dash: #374151;
   --wire: #8996a7;
   --halo: #e6edf328;
@@ -98,7 +98,7 @@ svg:where(:not(#canvas-edges, #minimap)) {
 kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; color: var(--sub); font-weight: 400 }
 
 
-#canvas-stage, .subtopic-frame, .pill, .floating, dialog, .archive-head, .panel-title, .type, .point {
+#canvas-stage, .pill, .floating, dialog, .archive-head, .panel-title, .type, .point {
   transition: color .2s, border-color .2s, background-color .2s;
 }
 
@@ -110,26 +110,30 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
 }
 #canvas-stage.dragging, #canvas-stage.dragging * { cursor: grabbing }
 #canvas-world { transform-origin: 0 0; position: absolute; top: 0; left: 0 }
-#canvas-edges, .subtopic-frame { position: absolute; pointer-events: none }
-.subtopic-frame {
-  background: var(--frame); border: 1.5px dashed var(--dash); border-radius: 24px;
+#canvas-edges, .stage-frame { position: absolute; pointer-events: none }
+.stage-frame > svg {
+  /* Scale the SVG viewBox instead of its CSS pixels. This lets the SVG
+     non-scaling stroke compensate for the camera on its HTML ancestor. */
+  position: absolute; inset: 0; overflow: visible; fill: var(--frame);
+  width: calc(100% * var(--frame-scale, 1)); height: calc(100% * var(--frame-scale, 1));
+  transform-origin: top left; transform: scale(calc(1 / var(--frame-scale, 1)));
+  stroke: color-mix(in srgb, var(--dash) 80%, transparent); stroke-linecap: round;
 }
-.subtopic-label {
-  position: absolute; top: 20px; left: 26px; right: 19px; font-size: 16px; gap: 10px;
+.stage-label {
+  position: absolute; top: 14px; left: 26px; right: 19px; font-size: 16px; gap: 10px;
   color: var(--ink); white-space: nowrap; overflow: hidden;
 }
-.subtopic-label b, .range, #task-name > *, .task-info .mono, .subtopic-go {
+.stage-label b, .range, #task-name > *, .task-info .mono, .subtopic-go {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.subtopic-label svg { color: var(--sky); width: 19px; height: 19px }
-.subtopic-label b { font-size: 17px }
-.subtopic-label .range { flex: none; color: var(--sub); font-size: 14px }
+.stage-label b { font-size: 17px; pointer-events: auto }
+.stage-label .range { flex: none; color: var(--sub); font-size: 14px }
 .range::before { content: "·"; margin-right: 10px }
-.slim .subtopic-label { display: block; top: 11px; left: 16px; right: 12px; line-height: 21px }
-.slim .subtopic-label b, .slim .range { display: block }
-.slim .subtopic-label .range { font-size: 13px }
-.slim.with-year .subtopic-label .range { font-size: 10px }
-.slim .subtopic-label svg, .slim .range::before { display: none }
+.slim .stage-label { display: block; top: 8px; left: 16px; right: 12px; line-height: 20px }
+.slim .stage-label b, .slim .range { display: block }
+.slim .stage-label .range { font-size: 13px }
+.slim.with-year .stage-label .range { font-size: 10px }
+.slim .range::before { display: none }
 
 #canvas-edges {
   inset: 0 auto auto 0; overflow: visible; fill: none; stroke-width: 1.9; stroke: var(--wire);
@@ -492,12 +496,12 @@ button.primary { padding-inline: 18px }
   :lang(en).node .branch-toggle svg { display: none }
   .branch-toggle svg, .node .subagent svg, .metric svg { width: 11px; height: 11px }
   .node :is(.type,.duration,.subagent,.outcome) { padding: 1px 2px; font-size: 10px; gap: 2px; line-height: 13px }
-  .subtopic-label { left: 11px; right: 8px; gap: 5px; top: 12px }
-  .subtopic-label b { font-size: 13px }
-  .subtopic-label .range { font-size: 11px }
-  .slim .subtopic-label { left: 8px; right: 6px; top: 4px; line-height: 16px }
-  .slim .subtopic-label .range { font-size: 10px; white-space: normal }
-  .slim .range time { white-space: nowrap }
+  .stage-label { left: 11px; right: 8px; gap: 5px; top: 12px }
+  .stage-label b { font-size: 13px }
+  .stage-label .range { font-size: 11px }
+  .slim .stage-label { left: 10px; right: 8px; top: 6px; line-height: 16px }
+  .slim .stage-label .range { font-size: 10px }
+  .single-date .range-end { display: none }
 }
 @media (max-width: 460px) {
   #hud-top-right { max-width: calc(100vw - 20px) }

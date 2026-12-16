@@ -44,8 +44,8 @@ function checkLayout({ tiles, edges, frames, bounds }: Layout) {
     assert.ok(frame.y >= bounds.y && bottom(frame) <= bottom(bounds));
     const inside = visible.filter(t => t.node.segment === frame.segment);
     const narrow = inside[0].width === 114;
-    assert.equal(frame.y, Math.min(...inside.map(t => t.y)) - (narrow ? 58 : 78));
-    assert.equal(bottom(frame), Math.max(...inside.map(bottom)) + (narrow ? 20 : 38));
+    assert.equal(frame.y, Math.min(...inside.map(t => t.y)) - (narrow ? 48 : 54));
+    assert.equal(bottom(frame), Math.max(...inside.map(bottom)) + (narrow ? 14 : 24));
   }
   for (const [i, a] of visible.entries()) {
     const frame = frames.find(f => f.segment === a.node.segment)!;
@@ -198,7 +198,7 @@ test('25 条交替汇报仅并行开发占五行，其余主题紧贴主干，�
   const reports = interleaved.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
   const tree = buildTree(reports);
   for (const narrow of [false, true]) {
-    const single = narrow ? 192 : 268;
+    const single = narrow ? 176 : 230;
     const tallest = single + 4 * (narrow ? 154 : 216);
     const scene = layoutTree(tree, new Set(), narrow);
     checkLayout(scene);

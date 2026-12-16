@@ -8,8 +8,8 @@ export type Edge = {
   via?: number; exit?: number; inlet?: number;
 };
 
-const desktop = { width: 178, height: 152, gap: 34, fork: 62, rowGap: 64, pad: 26, head: 78, foot: 38, gutter: 20 };
-const compact = { width: 114, height: 114, gap: 14, fork: 28, rowGap: 40, pad: 10, head: 58, foot: 20, gutter: 10 };
+const desktop = { width: 178, height: 152, gap: 34, fork: 62, rowGap: 64, pad: 26, head: 54, foot: 24, gutter: 20 };
+const compact = { width: 114, height: 114, gap: 14, fork: 28, rowGap: 40, pad: 10, head: 48, foot: 14, gutter: 10 };
 
 // A stage owns one horizontal interval from its root to its widest branch.
 type Stage = { tracks: Track[]; index: number; right: number };
