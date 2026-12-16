@@ -160,6 +160,38 @@ test('new starts inherit only the project on the selected service and can replac
   }
 });
 
+async function trackedWorkspace(t: TestContext) {
+  const ws = await workspace(t);
+  const service = await startService({ port: 0, dataDir: ws.dataDir });
+  const client = new SitrepClient({ port: service.port, dataDir: ws.dataDir });
+  const report = (...args: string[]) => ws.cli(...args, '--port', String(service.port), '--data-dir', ws.dataDir);
+  return { ...ws, service, client, report };
+}
+
+test('untrack removes only the validated binding, preserving history and neighboring files', async t => {
+  const { cli, dir, pointer, report, client, service } = await trackedWorkspace(t);
+  try {
+    await report('start', '整理指南', '--task', 'guide', '--next', '检查目录');
+    await report('progress', '目录已核对', '--next', '检查链接');
+    const before = await client.get('guide');
+    const neighbor = join(dir, '.sitrepd', 'keep.txt');
+    await writeFile(neighbor, 'keep');
+    await writeFile(join(dir, 'AGENTS.md'), 'project rules');
+    assert.equal((await pointer()).task_id, 'guide');
+    const message = await cli('untrack', '--workspace', join(dir, 'nested'));
+    assert.match(message, /持续追踪已关闭/);
+    assert.match(message, /历史.*保留/);
+    assert.match(message, /不再自动上报/);
+    await assert.rejects(pointer(), { code: 'ENOENT' });
+    assert.match(await cli('untrack'), /当前工作区未开启持续追踪/);
+    assert.equal(await readFile(neighbor, 'utf8'), 'keep');
+    assert.equal(await readFile(join(dir, 'AGENTS.md'), 'utf8'), 'project rules');
+    assert.deepEqual(await client.get('guide'), before);
+  } finally {
+    await service.close();
+  }
+});
+
 test('parallel CLI sub-agents rebase rejected versions without dropping or duplicating events', async t => {
   const { cli, dataDir } = await workspace(t);
   const service = await startService({ port: 0, dataDir });

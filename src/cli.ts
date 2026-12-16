@@ -7,6 +7,10 @@ sitrepd serve --temp --demo --seed [--lang zh|en] [--port 4317] [--stale-seconds
 sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd down | status [--port 4317] [--data-dir 目录]
+sitrepd init [--workspace 目录] [--agents] [--claude] [--dry-run]
+  默认向 AGENTS.md 和 CLAUDE.md 写入追踪围栏，--dry-run 仅预览，不开启追踪。
+sitrepd untrack [--workspace 目录]
+  仅移除 .sitrepd/current.json，保留项目指令和历史记录。
 sitrepd use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
 sitrepd resume | brief [task_id] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
 sitrepd start <目标> --next <下一步> [--task ID] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
@@ -32,6 +36,9 @@ async function main(args: string[]) {
       return (await import('./main.js')).serve(args);
     case 'replay':
       return (await import('./replay.js')).replay(args);
+    case 'init':
+    case 'untrack':
+      return (await import('./tracking.js'))[command](args);
     case 'up':
     case 'restart':
     case 'down':
