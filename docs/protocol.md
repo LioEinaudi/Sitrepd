@@ -11,13 +11,14 @@ English | [简体中文](zh/protocol.md)
   "v": 1,
   "task_id": "docs-move",
   "event_id": "e01",
+  "project": "Help Center Migration",
   "actor": "codex",
-  "subtopic": "迁移准备",
+  "subtopic": "Preparation",
   "base_version": 0,
   "type": "start",
-  "text": "迁移帮助中心，保留 240 篇文章和全部旧链接",
-  "detail": "读者常从收藏夹和客服邮件打开旧网址，换站后仍要能找到原文。发布前还要逐张核验图片，并用常见提问验证站内搜索。",
-  "next": "盘点文章、附件和旧网址"
+  "text": "Move 240 help articles",
+  "detail": "Readers rely on bookmarks and links in support emails. Keep those URLs working, then check every image and test common searches before launch.",
+  "next": "Inventory articles, images and old URLs"
 }
 ```
 
@@ -25,32 +26,34 @@ English | [简体中文](zh/protocol.md)
 
 - `v`, `task_id`, `event_id`, `actor`, `base_version`, `type`, and `text` are always required. Only the additional fields allowed for each event type are permitted, and unknown properties are rejected under the strict v1 allow-list. Choose a fresh `task_id` for every new task, and preserve every original field verbatim when retrying.
 - `v` must be the integer `1`. `base_version` is the last known task version (`0` for the initial `start` event). Versions and cursors must be non-negative safe integers.
-- `task_id`, `event_id`, `ref`, `session`, and `parent_id` must be 1–128 characters matching `[A-Za-z0-9._:-]`, and must not be literal `.` or `..`. `event_id` must be unique within a task.
-- `actor`, `subtopic`, and `subagent` are capped at **64 UTF-16 code units**. `text`, `next`, and `evidence` are each capped at **1,000 UTF-16 code units**. `detail` is capped at **4,000 UTF-16 code units**. `files` accepts up to **20** strings, each capped at **256 UTF-16 code units**. None of these strings may be empty or whitespace-only.
+- `task_id`, `event_id`, `parent_task`, `ref`, `session`, and `parent_id` must be 1–128 characters matching `[A-Za-z0-9._:-]`, and must not be literal `.` or `..`. `event_id` must be unique within a task.
+- `actor`, `project`, `subtopic`, and `subagent` are capped at **64 UTF-16 code units**. `text`, `next`, and `evidence` are each capped at **1,000 UTF-16 code units**. `detail` is capped at **4,000 UTF-16 code units**. `files` accepts up to **20** strings, each capped at **256 UTF-16 code units**. None of these strings may be empty or whitespace-only.
 - Maximum serialized JSON payload size remains **16 KiB** (`16,384` bytes). Both `evidence` and `files` are stored and rendered strictly as plain text, and the service never probes, reads, opens, or executes paths or links on disk.
 
 ### Optional Context, Branching, and Outcomes
 
-All seven fields below are optional. Except for legacy `session` (compatible only with original v1 events, MCP, and NDJSON replay—the CLI has no `--session` flag), all fields are shared across CLI and MCP. Legacy v1 events omitting them remain valid without backfilling, and no SQLite schema migration is needed.
+All nine fields below are optional. Except for legacy `session` (compatible only with original v1 events, MCP, and NDJSON replay, with no CLI `--session` flag), all fields are shared across CLI and MCP. Legacy v1 tasks and events omitting them remain valid without backfilling, tasks without `project` are grouped under **Standalone**, and SQLite `user_version` stays `1` with read-only compatibility for older snapshots.
 
 | Field | Allowed Event Types | Usage |
 |---|---|---|
-| `subtopic` | All | Short title for the current logical work phase. Sub-topic frames group consecutive main-trunk phases only. Branch nodes stay inside their main-trunk node's frame while keeping their own original `subtopic`. |
-| `session` | All | Legacy grouping identifier compatible only with original v1 events, MCP, and NDJSON replay (no CLI `--session` flag). Used as a fallback when `subtopic` is omitted. If both are omitted, events fall into the default topic. |
-| `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Strongly recommended (2–4 sentences) for key milestones, problems, decisions, fixes, and completion. Shown in the node detail card under **Description** as plain text. |
+| `project` | `start` only | Short project name (up to 64 UTF-16 code units, CLI `--project <name>`) used to group tasks in the L1 Project / Task Map. Distinct from `sitrepd install-skill --project <dir>`, which takes a filesystem directory. |
+| `parent_task` | `start` only | `task_id` of an existing prerequisite task (CLI `--parent-task <task_id>`). Links tasks across the L1 Project / Task Map. When both tasks specify `project`, they must share the same project or the service rejects with HTTP `409` `INVALID_PARENT_TASK`. Distinct from intra-task `parent_id` (`--parent`). |
+| `subtopic` | All | Short title for the current logical stage (CLI `--subtopic`). The L2 Execution Canvas groups consecutive main-trunk events into tight dashed Stage frames displaying only the stage name and time. Branch nodes stay inside their main-trunk stage frame while keeping their own original `subtopic`. |
+| `session` | All | Legacy grouping identifier compatible only with original v1 events, MCP, and NDJSON replay (no CLI `--session` flag). Used as a fallback when `subtopic` is omitted. If both are omitted, events fall into the default stage. |
+| `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Strongly recommended (2–4 sentences) for key milestones, problems, decisions, fixes, and completion. Shown in the L3 Node Inspector as plain text. |
 | `files` | All | Array of up to 20 self-reported path strings (each up to 256 UTF-16 code units, non-whitespace, CLI `--files a,b`). Pure text only with zero disk probing. |
-| `parent_id` | All except `start` | `event_id` of an already committed event in the same task (CLI `--parent`). Parallel options attach to the same `problem` or dispatch node, and execution results attach to their respective option. |
+| `parent_id` | All except `start` | `event_id` of an already committed event in the same task (CLI `--parent`). Parallel options attach to the same `problem` or dispatch node, and execution results attach to their respective option. Distinct from cross-task `parent_task`. |
 | `subagent` | All except `start` | Display name of the sub-agent executing a branch (CLI `--subagent`). Reuse the same name on both the sub-task start and its result node. |
 | `outcome` | `progress`, `decision`, `problem`, `resolve` only | `"adopted"` marks an accepted path, and `"dropped"` marks a dead-end path (CLI `--outcome`). `resolve` defaults to adopted. Explicitly setting `"dropped"` on a `resolve` prevents canvas fan-in while still closing the referenced `problem`. |
 
-`actor` and `subagent` are display-only labels and confer no authorization. `parent_id` controls visual branch attachment, whereas `resolve` and `answer` **must** also provide `ref` to explicitly close an open `problem` or pending `ask`. When `parent_id` is omitted, the canvas places a `resolve` beneath its referenced `problem` and an `answer` beneath its referenced `ask`.
+`actor` and `subagent` are display-only labels and confer no authorization. `parent_task` connects tasks on the L1 Project / Task Map, whereas `parent_id` controls visual branch attachment inside a task on the L2 Execution Canvas. `resolve` and `answer` **must** also provide `ref` to explicitly close an open `problem` or pending `ask`. When `parent_id` is omitted, the canvas places a `resolve` beneath its referenced `problem` and an `answer` beneath its referenced `ask`.
 
 **Branch outcomes are independent from task status.** Marking `outcome` as `"adopted"` or `"dropped"` never closes a `problem`. Every `problem` requires its own `resolve` with re-test `evidence`. Dropping an option allows trying other approaches. Only submit `finish` with `result: "failed"` when the entire task has definitively failed.
 
-The 15-event Help Center Migration sample in [`demo/fusion.ndjson`](../demo/fusion.ndjson) illustrates both patterns.
+The 24-event English **Help Center Migration** sample in [`demo/project-en.ndjson`](../demo/project-en.ndjson) (loaded by `npm run demo:en`, equivalent to `sitrepd serve --temp --demo --seed --lang en`) spans 4 tasks (`docs-move` → `docs-index` → `docs-localize`, plus the cancelled experiment `docs-suggest` branching from `docs-move`). Within `docs-move` (15 nodes across 3 stages), two stages illustrate intra-task branching and parallel work.
 
-- **Fix Broken Links (`修复失效链接`)** — Both `e04` and `e06` set `parent_id: "e03"`. The failed title-matching attempt `e05` points to `e04` with `outcome: "dropped"` and terminates there. The article-ID redirect fix `e07` sets `parent_id: "e06"` (linking to its option) and `ref: "e03"` (closing the problem).
-- **Parallel QA & Release (`并行验收与发布`)** — `e08` dispatches three parallel checks (`e09`, `e11`, `e13` all point to `e08`). Their results (`e10`, `e12`, `e14`) each point to their respective check node. Link Check (`e10`) and Image Audit (`e12`) are `"adopted"` and merge together into `e15`. Fuzzy Search (`e14`) is `"dropped"` and terminates cleanly.
+- **Link repair** — Both `e04` and `e06` set `parent_id: "e03"`. The failed title-matching attempt `e05` points to `e04` with `outcome: "dropped"` and terminates there. The article-ID redirect fix `e07` sets `parent_id: "e06"` (linking to its option) and `ref: "e03"` (closing the problem).
+- **QA and release** — `e08` dispatches three parallel checks (`e09`, `e11`, `e13` all point to `e08`). Their results (`e10`, `e12`, `e14`) each point to their respective check node. Links (`e10`) and Images (`e12`) are `"adopted"` and merge together into `e15`. Search (`e14`) is `"dropped"` and terminates cleanly.
 
 ### Event Types
 
@@ -58,7 +61,7 @@ Write `text` as a one-sentence canvas **Summary** (recommended 10–25 Chinese c
 
 | `type` | Meaning of `text` | Type-Specific Fields | Resulting Task Status |
 |---|---|---|---|
-| `start` | Goal and acceptance criteria | `next` | Created, `running` |
+| `start` | Goal and acceptance criteria | `next`, optional `project`, optional `parent_task` | Created, `running` |
 | `progress` | Concrete milestone or branch result | `next` | `running` |
 | `problem` | Failed attempt and observed symptom | `next` | `running`, appended to `open_problems` |
 | `resolve` | Fix applied | `next`, `ref`, `evidence` | `running`, closes referenced `problem` |
@@ -70,6 +73,7 @@ Write `text` as a one-sentence canvas **Summary** (recommended 10–25 Chinese c
 State-machine rules apply on every write.
 
 - Only `start` can create a task. A `running` task cannot accept another `start` or an unsolicited `answer`.
+- `start.parent_task` must point to an already existing task. When both the new task and the parent task specify `project`, they must match.
 - `resolve.ref` must target an unresolved `problem` in the same task, and `answer.ref` must target the current `pending_ask`.
 - While `waiting`, the task accepts only a matching `answer`, or `finish` with `result: "failed"` or `"cancelled"`.
 - Any unresolved `open_problems` blocks `finish` with `result: "done"`. `failed` and `cancelled` never fabricate resolutions or answers.
@@ -84,8 +88,8 @@ State-machine rules apply on every write.
 Inside a SQLite `BEGIN IMMEDIATE` transaction, the service first looks up `(task_id, event_id)`.
 
 1. If an event with the same ID already exists and has the exact same validated payload (independent of wire JSON key order), the service returns the original `seq`, the current task `version`, and `duplicate: true`.
-2. If an event with the same ID exists in that task and **any** field differs (including `subtopic`, `session`, `detail`, `files`, `parent_id`, `subagent`, or `outcome`), the service rejects with `EVENT_ID_CONFLICT`.
-3. For new event IDs, the service validates `base_version`, `parent_id` existence, state transitions, and `ref` targets in order, and commits before returning the receipt. A task's `version` always equals its highest committed `seq`. Duplicates and rejections never mutate history or `updated_at`.
+2. If an event with the same ID exists in that task and **any** field differs (including `project`, `parent_task`, `subtopic`, `session`, `detail`, `files`, `parent_id`, `subagent`, or `outcome`), the service rejects with `EVENT_ID_CONFLICT`.
+3. For new event IDs, the service validates `base_version`, `parent_task` (on `start`), `parent_id` (on follow-up events), state transitions, and `ref` targets in order, and commits before returning the receipt. A task's `version` always equals its highest committed `seq`. Duplicates and rejections never mutate history or `updated_at`.
 
 ## `get_task`
 
@@ -93,17 +97,19 @@ Inside a SQLite `BEGIN IMMEDIATE` transaction, the service first looks up `(task
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`. Only CLI `sitrepd resume` computes `base_version` and grouped stage summaries (and omits undecided branches).
+`after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`. Only CLI `sitrepd resume` (alias `brief`) computes `base_version` and grouped stage summaries (while displaying `project` and `parent_task`, and omitting undecided branches). Older v1 snapshots stored before project maps remain read-only compatible, with counters computed on read without mutating history.
 
 | Field | Meaning |
 |---|---|
 | `task_id`, `version`, `status` | Task identifier, latest sequence number, and last self-reported status |
+| `project`, `parent_task` | Optional project name and prerequisite task ID from `start` |
+| `stage_count`, `problem_counts` | Count of main-trunk stages and `{ open, closed }` problem counters |
 | `goal`, `actor`, `next` | Initial goal text, most recent reporter label, and next action (`null` once ended) |
 | `started_at`, `updated_at` | Server-side UTC timestamps for the first and most recent accepted events |
-| `open_problems`, `pending_ask` | Array of currently unresolved `problem` events, and current unanswered `ask` event or `null` |
+| `open_problems`, `pending_ask` | Array of currently unresolved `problem` events (detail responses keep this as an array), and current unanswered `ask` event or `null` |
 | `last_event`, `events` | Latest event plus incremental list sorted ascending by `seq` (each with original fields, `seq`, and `received_at`) |
 
-Against the full 15-event default demo, the query above returns `e13`, `e14`, and `e15`, with `status: "done"`, `version: 15`, `open_problems: []`, `pending_ask: null`, and `next: null`.
+Against `demo/project-en.ndjson`, the query above returns `e13`, `e14`, and `e15`, with `project: "Help Center Migration"`, `status: "done"`, `version: 15`, `stage_count: 3`, `problem_counts: { "open": 0, "closed": 1 }`, `open_problems: []`, `pending_ask: null`, and `next: null`.
 
 ## Rejections and Retries
 
@@ -115,10 +121,11 @@ Against the full 15-event default demo, the query above returns `e13`, `e14`, an
 
 | Error Code | Recommended Handling |
 |---|---|
-| `UNSUPPORTED_VERSION`, `INVALID_EVENT`, `INVALID_QUERY`, `PAYLOAD_TOO_LARGE` | Verify `v=1`, event type, strict allow-list, field limits (`detail`, `files`, strings), 16 KiB size cap, and query cursor. |
+| `UNSUPPORTED_VERSION`, `INVALID_EVENT`, `INVALID_QUERY`, `PAYLOAD_TOO_LARGE` | Verify `v=1`, event type, strict allow-list, field limits (`project`, `detail`, `files`, strings), 16 KiB size cap, and query cursor. |
 | `TASK_NOT_FOUND`, `TASK_EXISTS` | Check `task_id` and whether the task has already been initialized with `start`. |
 | `VERSION_CONFLICT` | Call `get_task` (or `sitrepd resume`) to sync state up to `error.version`, then decide whether a new event is still needed. The CLI retries version conflicts automatically within bounds unless `--base-version` is explicitly pinned. |
 | `EVENT_ID_CONFLICT` | This `event_id` was already committed with different fields. Inspect the original receipt and history. |
+| `INVALID_PARENT_TASK` | HTTP `409` when `start.parent_task` does not exist on the service, or when both the new task and the parent task specify `project` with different values. Passing `project` or `parent_task` on non-`start` events, or passing malformed values, returns HTTP `400` `INVALID_EVENT`. |
 | `INVALID_PARENT_ID` | HTTP `409` when `parent_id` does not exist in this task. Verify delivery and ID via `get_task` (do not rely on `sitrepd resume`, which omits undecided branches). Passing `parent_id`, `subagent`, or `outcome` on `start`, or passing malformed IDs, returns HTTP `400` `INVALID_EVENT`. |
 | `TASK_ENDED`, `WAITING_FOR_ANSWER`, `INVALID_REF`, `OPEN_PROBLEMS` | Reconcile against the latest task state without fabricating events to bypass guards. |
 | `BAD_HOST`, `BAD_ORIGIN`, `READ_ONLY`, `UNAUTHORIZED` | Check port, `Host`/`Origin` headers, data directory, and `write.token`. Browsers are strictly read-only. |
@@ -130,9 +137,10 @@ Against the full 15-event default demo, the query above returns `e13`, `e14`, an
 ## Local HTTP API
 
 - `GET /api/health` — Returns `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, and `version` (compatible with older responses that omit `version`). Used by `sitrepd up`, `sitrepd restart`, `sitrepd down`, and `sitrepd status` to verify the managed local instance, and by `up` and `status` to prompt `sitrepd restart` when `version` differs or is missing.
-- `GET /api/tasks` — Returns task summaries, `server_time`, `stale_seconds`, `demo` flag, and a random server `instance` UUID. On service restart, the canvas reloads full history for the active task so restored backups are never spliced onto stale browser caches.
-- `GET /api/tasks/{task_id}` (optional `?after_seq=<n>`, e.g., `?after_seq=12` for incremental reads) — Backing endpoint for `get_task` (raw `version` and `events`, supporting incremental `after_seq`), browser polling, and `sitrepd resume` (which fetches full history without `after_seq`). `task_id` is URL-encoded.
+- `GET /api/tasks` — Returns task summaries alongside `server_time`, `stale_seconds`, `demo` flag, and a random server `instance` UUID. Each task summary includes `task_id`, `goal`, `actor`, `version`, `status`, `started_at`, `updated_at`, optional `project`, optional `parent_task`, `next`, `stage_count`, numeric `open_problems`, numeric `closed_problems`, and optional `evidence` (present only when `status` is `"done"`, capped at 120 characters). Legacy v1 snapshots are read-only compatible without changing SQLite `user_version` (`1`). On service restart, the UI reloads full history for the active task so restored backups are never spliced onto stale browser caches.
+- `GET /api/tasks/{task_id}` (optional `?after_seq=<n>`, e.g., `?after_seq=12` for incremental reads) — Backing endpoint for `get_task` (raw `version`, `stage_count`, `problem_counts`, array `open_problems`, and incremental `events`), browser polling, and `sitrepd resume` (which fetches full history without `after_seq`). `task_id` is URL-encoded, and older snapshots remain read-only compatible.
 - `POST /api/events` — Backing endpoint for `report_event` and CLI reporting commands. Accepts `application/json` from local non-browser clients only, authenticated via `Authorization: Bearer <token>` read from `write.token`. There are no browser write endpoints, approval callbacks, or remote execution hooks.
 - `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` and `sitrepd restart` from local non-browser clients to shut down cleanly. Validates both `Authorization: Bearer <token>` (from `write.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
+- Browser URLs support `?project=<name>` (L1 Project / Task Map), `?project=<name>&task=<id>`, and legacy `?task=<id>` (L2 Execution Canvas), with `task` taking precedence when both are present. Tasks without `project` belong to **Standalone**.
 
 See the [Help Center Migration Demo](../demo/README.md) for a full step-by-step replay walkthrough.
