@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
-import { AppError, getTaskSchema, parseEvent, type ReportEvent } from '../src/protocol.js';
+import { advance, AppError, eventSchema, getTaskSchema, parseEvent, type ReportEvent } from '../src/protocol.js';
 import { Store } from '../src/store.js';
 import { interleaved } from './interleaved.js';
 
@@ -81,7 +81,8 @@ test('阶段、子智能体支持中文短标题，结局标记仅限分支事�
     ...['', 'Adopted', 'done', 'failed', null, true].map(outcome => ({ ...progress, outcome })),
   ]) assert.throws(() => parseEvent(invalid), { code: 'INVALID_EVENT' });
   for (const event of sample) {
-    const input = { ...event, subtopic: max, ...(event.type !== 'start' && { subagent: max }) };
+    const branch = [progress, problem, decision, resolve].includes(event);
+    const input = { ...event, subtopic: max, ...(branch && { subagent: max }) };
     assert.deepEqual(parseEvent(input), input);
   }
   for (const event of [progress, problem, decision, resolve]) {
@@ -89,6 +90,26 @@ test('阶段、子智能体支持中文短标题，结局标记仅限分支事�
       assert.deepEqual(parseEvent({ ...event, outcome }), { ...event, outcome });
     }
   }
+});
+
+test('parseEvent and advance independently reject branch control events before other validation', t => {
+  const store = setup(t);
+  store.report(start);
+  const before = store.get(task_id);
+  const forbidden = {
+    status: 403, code: 'SUBAGENT_FORBIDDEN',
+    message: '子 Agent 不能直接结束主任务或变更主任务待答状态，请提交分支进展并由主 Agent 汇总',
+  };
+  for (const event of [ask, answer, done]) {
+    assert.equal(eventSchema.safeParse({ ...event, subagent: 'worker' }).success, false);
+    for (const subagent of ['worker', '', null]) {
+      assert.throws(() => parseEvent({ ...event, subagent }), forbidden);
+      const stored = { ...event, seq: 2, received_at: before.updated_at };
+      Object.assign(stored, { subagent });
+      assert.throws(() => advance(before, stored), forbidden);
+    }
+  }
+  assert.deepEqual(before, store.get(task_id));
 });
 
 test('项目与父任务只允许在 start 声明，事件重试保持原始归属', t => {

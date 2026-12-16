@@ -116,6 +116,26 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   assert.partialDeepStrictEqual(state.events[1], child);
 });
 
+test('MCP 子代理不能结案、提问或回答，主任务和历史保持不变', async t => {
+  const { clients: [client] } = await mcpFixture(t, 1);
+  const tools = (await client.listTools()).tools;
+  assert.match(tools.find(tool => tool.name === 'report_event')!.description!, /SUBAGENT_FORBIDDEN/);
+  const report = (event: Record<string, unknown>) => client.callTool({ name: 'report_event', arguments: event });
+  const reject = async (event: object) => {
+    const before = await readTask(client, start.task_id);
+    const result = await report({ ...event, subagent: 'worker' });
+    assert.equal(result.isError, true);
+    assert.partialDeepStrictEqual(result.structuredContent, { error: { status: 403, code: 'SUBAGENT_FORBIDDEN' } });
+    assert.deepEqual(await readTask(client, start.task_id), before);
+  };
+  assert.equal((await report(start)).isError, false);
+  const ask = { ...start, type: 'ask', event_id: 'check', base_version: 1 };
+  await reject(ask);
+  await reject({ ...ask, type: 'finish', result: 'cancelled', next: undefined });
+  assert.equal((await report(ask)).isError, false);
+  await reject({ ...start, type: 'answer', event_id: 'reply', base_version: 2, ref: ask.event_id });
+});
+
 test('MCP 全量回放无任何扩展字段的旧版 v1 简报', async t => {
   const { clients: [client] } = await mcpFixture(t, 1);
   const legacy = (await readFile('tests/fixtures/legacy.ndjson', 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line));

@@ -82,6 +82,6 @@ async function main(args: string[]) {
 }
 
 main(process.argv.slice(2)).catch(error => {
-  console.error(error.name === 'AppError' ? error.code + ' · ' + error.message : error.message);
+  console.error(error.name === 'AppError' ? `${error.status} ${error.code} · ${error.message}` : error.message);
   process.exitCode = 1;
 });
