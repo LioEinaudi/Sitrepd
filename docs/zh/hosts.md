@@ -6,9 +6,9 @@
 
 ## 构建与按需启停
 
-按 [README](./README.md) 在 Node.js 22.19+ 环境下执行 `npm ci` 和 `npm run build`，确保生成 `dist/src/cli.js` 和 `dist/src/mcp.js`。未全局安装或在其他仓库运行 CLI 时，使用绝对路径 `node /path/to/sitrepd/dist/src/cli.js`（例如 `node /opt/sitrepd/dist/src/cli.js`）。日常可用 `sitrepd up` 按需静默启动或复用本地服务，或在开工时直接执行 `sitrepd start <目标> --next <第一步>` 自动拉起服务并绑定任务。用 `sitrepd status` 查看在线信息与工作区任务，用 `sitrepd down` 核对身份后停止托管实例。
+按 [README](./README.md) 在 Node.js 22.19+ 环境下执行 `npm ci` 和 `npm run build`，确保生成 `dist/src/cli.js` 和 `dist/src/mcp.js`。未全局安装或在其他仓库运行 CLI 时，使用绝对路径 `node /path/to/sitrepd/dist/src/cli.js`（例如 `node /opt/sitrepd/dist/src/cli.js`）。日常可用 `sitrepd up` 按需静默启动或复用本地服务，或在开工时直接执行 `sitrepd start <目标> --next <第一步>` 自动拉起服务并绑定任务。用 `sitrepd restart` 在离线时直接启动或在线重启核验后的托管服务（不停止前台 `serve`），用 `sitrepd status` 查看在线信息与工作区任务，用 `sitrepd down` 核对身份后停止托管实例。`up` 与 `status` 发现 `/api/health` 返回的版本不同或缺失时，会提示执行 `sitrepd restart`。
 
-`up` 与 `start` 默认不弹窗，显式加 `--open` 才尝试在桌面环境打开画布；在 SSH 或无桌面环境中始终不弹窗，并始终打印端口转发命令 `ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`。
+`up`、`restart` 与 `start` 默认不弹窗，显式加 `--open` 才尝试在桌面环境打开画布。在 SSH 或无桌面环境中始终不弹窗，并始终打印端口转发命令 `ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`。
 
 ## 准备 MCP 适配器
 
@@ -16,14 +16,27 @@
 
 在**需要汇报的那个项目**中合并配置，目标文件存在时保留原有条目。示例只配置一个名为 `sitrepd` 的服务，使用端口 `4317` 和默认数据目录 `~/.local/share/sitrepd`。适配器从该目录自行读取写入凭据，不要把凭据放进配置、提示词或工具参数里。
 
-| 宿主 | 项目根目录下的配置文件 | 复制 [Skill](../../skills/agent-report/SKILL.md) 到 | 在交互会话开头输入 |
+### 安装或同步 `agent-report` Skill
+
+推荐使用 `sitrepd install-skill`（未全局安装时运行 `node /opt/sitrepd/dist/src/cli.js install-skill`）同步两个宿主的全局 `agent-report` `SKILL.md`。
+
+```sh
+sitrepd install-skill
+```
+
+- **宿主筛选** — 默认使用 `--all` 同时同步 Claude Code 与 Codex。传入 `--claude` 只同步 Claude Code，传入 `--codex` 只同步 Codex。
+- **全局路径（默认）** — 分别写入 `~/.claude/skills/agent-report/SKILL.md`（Claude Code）与 `~/.agents/skills/agent-report/SKILL.md`（Codex）。
+- **项目级目录** — 传入 `--project <目录>` 可改为写入指定目录下的 `.claude/skills/agent-report/SKILL.md` 与 `.agents/skills/agent-report/SKILL.md`。
+- **安全更新** — 命令按目标显示 `installed`、`updated` 或 `up-to-date`。更新只会替换同名 `SKILL.md` 文件，其他 Skill 和宿主配置均不改动。
+
+| 宿主 | 项目根目录下的配置文件 | 全局 [Skill](../../skills/agent-report/SKILL.md) 路径（`install-skill`） | 在交互会话开头输入 |
 |---|---|---|---|
-| Claude Code | [`.mcp.json`](../../examples/claude/.mcp.json) | `.claude/skills/agent-report/SKILL.md` | `/agent-report` |
-| Codex CLI | [`.codex/config.toml`](../../examples/codex/.codex/config.toml) | `.agents/skills/agent-report/SKILL.md` | `$agent-report` |
+| Claude Code | [`.mcp.json`](../../examples/claude/.mcp.json) | `~/.claude/skills/agent-report/SKILL.md` | `/agent-report` |
+| Codex CLI | [`.codex/config.toml`](../../examples/codex/.codex/config.toml) | `~/.agents/skills/agent-report/SKILL.md` | `$agent-report` |
 
 使用自定义目录或 `--temp` 时，将服务启动时显示的**绝对目录**填入适配器环境，并同步端口。两个值都用字符串，不依赖宿主展开 `~`。
 
-MCP 自动拉起服务**默认关闭**。如果希望仅在 `report_event` 遇到连接拒绝时按需自举本地服务，使用 `node /opt/sitrepd/dist/src/cli.js mcp`（或 `sitrepd mcp`）时可传 `--auto-start`；直接启动示例配置中的 `dist/src/mcp.js` 入口时，则应在环境变量中设置 `SITREPD_AUTO_START` 为 `"1"`。
+MCP 自动拉起服务**默认关闭**。如果希望仅在 `report_event` 遇到连接拒绝时按需自举本地服务，使用 `node /opt/sitrepd/dist/src/cli.js mcp`（或 `sitrepd mcp`）时可传 `--auto-start`。直接启动示例配置中的 `dist/src/mcp.js` 入口时，则应在环境变量中设置 `SITREPD_AUTO_START` 为 `"1"`。
 
 Claude Code 在 `mcpServers.sitrepd` 中更新 `env` 的值。
 
@@ -58,7 +71,7 @@ SITREPD_AUTO_START = "1"
 
 仅在用户明确要求使用 `sitrepd` 记录长任务，或工作区已存在活跃指针 `.sitrepd/current.json` 时启用汇报。仅安装 Skill 无法保证模型每次主动上报。
 
-日常长任务中，主 Agent 和子 Agent 都可以用 CLI（`sitrepd` 或绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP 汇报。`start` 无 `--task` 默认新建任务，在仓库根或指定工作区写入 `.sitrepd/current.json`；在 Git 仓库内绑定会自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`，并需要 `git` 可用以验证已忽略。`up`、`down`、`start`、`mcp` 和 `replay` 均不会从指针选服务；后续上报命令省略 `--task` 时仅从匹配当前服务的指针选任务。跨会话接力先运行 `sitrepd resume`（优先显式 ID、再指针、再唯一活跃任务，否则列候选）或调用 MCP `get_task`。严格把握五个汇报节点，即开工、测试或基准后、遇坑或推翻方案并标 `dropped`、派发或回收子代理、最终交卷。
+日常长任务中，主 Agent 和子 Agent 都可以用 CLI（`sitrepd` 或绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP 汇报。`start` 无 `--task` 默认新建任务，在仓库根或指定工作区写入 `.sitrepd/current.json`。在 Git 仓库内绑定会自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`，并需要 `git` 可用以验证已忽略。`up`、`restart`、`down`、`start`、`mcp` 和 `replay` 均不会从指针选服务。后续上报命令省略 `--task` 时仅从匹配当前服务的指针选任务。跨会话接力先运行 `sitrepd resume`（优先显式 ID、再指针、再唯一活跃任务，否则列候选）或调用 MCP `get_task`。严格把握五个汇报节点，即开工、测试或基准后、遇坑或推翻方案并标 `dropped`、派发或回收子代理、最终交卷。
 
 下面的自主排障练习需要真实模型会话，使用独立的演练工作区、数据目录和端口，不改动原仓库的 `.sitrepd/current.json` 绑定与正式数据。无需模型的固定回放见 [README](./README.md)。
 
@@ -96,7 +109,7 @@ node /opt/sitrepd/dist/src/cli.js down --data-dir "$drill/data" --port 4318
 
 若要练习接力恢复，选一项尚未结案的任务并记下或绑定 `task_id`。在新会话显式调用 Skill，要求先运行 `sitrepd resume` 读取 `base_version`、按阶段分组的采纳成果、已证伪路径、未解问题、待回答与下一步，或在 MCP 通道调用 `get_task` 读取原始 `version`、`status`、`open_problems`、`pending_ask`、`next` 与 `events`，再按当前工作阶段继续汇报。若排查 `INVALID_PARENT_ID`，应使用 `get_task`（因 `resume` 会省略未定分支）。
 
-需要长期采用时，可将[项目指令](../../examples/project-instructions.md)合并到项目的 `CLAUDE.md` 或 `AGENTS.md`。卸载时只移除本次加入的条目、Skill、指令以及 `.sitrepd/current.json` 指针，然后重开会话。服务数据保留在本机目录。
+需要长期采用时，可将[项目指令](../../examples/project-instructions.md)合并到项目的 `CLAUDE.md` 或 `AGENTS.md`。卸载时只移除本次加入的条目、已安装的 Skill（全局或项目目录）、指令以及 `.sitrepd/current.json` 指针，然后重开会话。服务数据保留在本机目录。
 
 ## 开发自测范围
 

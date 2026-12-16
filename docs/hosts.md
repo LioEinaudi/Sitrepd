@@ -6,9 +6,9 @@ Run `sitrepd` on your development machine (such as a Linux dev host) and launch 
 
 ## Build and Start on Demand
 
-Follow the [README](../README.md) to install dependencies with `npm ci` and build with `npm run build` on Node.js 22.19+ so `dist/src/cli.js` and `dist/src/mcp.js` exist. When running CLI commands from another repository without a global `sitrepd` binary on `PATH`, invoke it by absolute path: `node /path/to/sitrepd/dist/src/cli.js` (for example, `node /opt/sitrepd/dist/src/cli.js`). You can start or reuse the local service silently with `sitrepd up` (or let `sitrepd start <goal> --next <step>` start it automatically on demand), inspect active tasks with `sitrepd status`, and stop the managed instance cleanly with `sitrepd down`.
+Follow the [README](../README.md) to install dependencies with `npm ci` and build with `npm run build` on Node.js 22.19+ so `dist/src/cli.js` and `dist/src/mcp.js` exist. When running CLI commands from another repository without a global `sitrepd` binary on `PATH`, invoke `node /path/to/sitrepd/dist/src/cli.js` directly (such as `node /opt/sitrepd/dist/src/cli.js`). You can start or reuse the local service silently with `sitrepd up` (or let `sitrepd start <goal> --next <step>` start it automatically on demand), restart a verified managed daemon (or start when offline) with `sitrepd restart`, inspect active tasks with `sitrepd status`, and stop the managed instance cleanly with `sitrepd down`. If `up` or `status` detects a different or missing `version` from `/api/health`, it prompts you to run `sitrepd restart`.
 
-Neither `up` nor `start` opens a browser window by default; pass `--open` to attempt opening the canvas on a desktop host. Inside SSH or a headless session without a desktop, `sitrepd` never pops up a browser window and always prints the tunnel command `ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`.
+Neither `up`, `restart`, nor `start` opens a browser window by default. Pass `--open` to attempt opening the canvas on a desktop host. Inside SSH or a headless session without a desktop, `sitrepd` never pops up a browser window and always prints the tunnel command `ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`.
 
 ## Configure the MCP Adapter
 
@@ -16,16 +16,29 @@ The examples below assume `sitrepd` is installed at `/opt/sitrepd`. Replace that
 
 Merge the sample configuration into the **target project being reported on**, preserving any existing entries if the config file already exists. Each example registers a single MCP server named `sitrepd` targeting port `4317` and the default data directory `~/.local/share/sitrepd`. The adapter reads `write.token` directly from that directory. Never put the write token into config files, prompts, or tool arguments.
 
-| Host | Config file in target project root | Copy [Skill](../skills/agent-report/SKILL.md) to | Invoke at session start |
-|---|---|---|---|
-| Claude Code | [`.mcp.json`](../examples/claude/.mcp.json) | `.claude/skills/agent-report/SKILL.md` | `/agent-report` |
-| Codex CLI | [`.codex/config.toml`](../examples/codex/.codex/config.toml) | `.agents/skills/agent-report/SKILL.md` | `$agent-report` |
+### Install or Sync the `agent-report` Skill
 
-> Both [`skills/agent-report/SKILL.md`](../skills/agent-report/SKILL.md) and [`examples/project-instructions.md`](../examples/project-instructions.md) are currently authored in Chinese. You can use them as-is or adapt their wording to match your team's reporting language while keeping the exact CLI commands, tool names, and field names intact.
+Use `sitrepd install-skill` (or `node /opt/sitrepd/dist/src/cli.js install-skill` when `sitrepd` is not on `PATH`) to sync the global `agent-report` `SKILL.md` for both hosts.
+
+```sh
+sitrepd install-skill
+```
+
+- **Host selection** — Defaults to `--all` (syncing both Claude Code and Codex). Pass `--claude` to sync Claude Code only, or `--codex` to sync Codex only.
+- **Global paths (default)** — Writes to `~/.claude/skills/agent-report/SKILL.md` for Claude Code and `~/.agents/skills/agent-report/SKILL.md` for Codex.
+- **Project scope** — Pass `--project <dir>` to write to `<dir>/.claude/skills/agent-report/SKILL.md` and `<dir>/.agents/skills/agent-report/SKILL.md` instead.
+- **Safe updates** — Prints `installed`, `updated`, or `up-to-date` for each target. Updating replaces only the same-named `SKILL.md` file and never touches other Skills or host config files.
+
+| Host | Config file in target project root | Global [Skill](../skills/agent-report/SKILL.md) path (`install-skill`) | Invoke at session start |
+|---|---|---|---|
+| Claude Code | [`.mcp.json`](../examples/claude/.mcp.json) | `~/.claude/skills/agent-report/SKILL.md` | `/agent-report` |
+| Codex CLI | [`.codex/config.toml`](../examples/codex/.codex/config.toml) | `~/.agents/skills/agent-report/SKILL.md` | `$agent-report` |
+
+> Both [`skills/agent-report/SKILL.md`](../skills/agent-report/SKILL.md) and [`examples/project-instructions.md`](../examples/project-instructions.md) instruct agents to match the user's current conversation language (concise Chinese in Chinese conversations and concise English in English conversations). Keep the exact CLI commands, tool names, and field names intact if you adapt them.
 
 When running with a custom `--data-dir` or `--temp`, pass the **absolute directory path** printed at service startup to the adapter environment, and keep the port in sync. Both values must be strings, and you should not rely on the host expanding `~`.
 
-MCP auto-start is **disabled by default**. If you want the stdio adapter to bootstrap the local service automatically when `report_event` hits connection refused, pass `--auto-start` to `node /opt/sitrepd/dist/src/cli.js mcp` (or `sitrepd mcp`); when launching the direct `dist/src/mcp.js` entry point (as in the sample host configs), set `SITREPD_AUTO_START` to `"1"` instead.
+MCP auto-start is **disabled by default**. If you want the stdio adapter to bootstrap the local service automatically when `report_event` hits connection refused, pass `--auto-start` to `node /opt/sitrepd/dist/src/cli.js mcp` (or `sitrepd mcp`). When launching the direct `dist/src/mcp.js` entry point (as in the sample host configs), set `SITREPD_AUTO_START` to `"1"` instead.
 
 For **Claude Code**, update `env` inside `mcpServers.sitrepd`.
 
@@ -60,7 +73,7 @@ Both hosts should discover `report_event` and `get_task`. Tool discovery only co
 
 Enable `sitrepd` only when you explicitly ask the agent to track a long task, or when an active `.sitrepd/current.json` pointer already exists in the workspace. Installing the Skill alone does not guarantee that a model will report proactively on every run.
 
-In daily long tasks, both main agents and sub-agents can report via CLI (`sitrepd` or `node /path/to/sitrepd/dist/src/cli.js`) or MCP. `start` without `--task` creates a new task by default, writes `.sitrepd/current.json` at the repo root (or `--workspace`), and inside a Git repository appends `/.sitrepd/` to local `.git/info/exclude` (requiring `git` to be available to verify `.sitrepd/` is ignored). `up`, `down`, `start`, `mcp`, and `replay` never pick a service from the pointer; follow-up reporting commands select the task from a matching pointer when `--task` is omitted. On session handover, start by running `sitrepd resume` (resolving explicit `task_id`, then a matching pointer, then the sole active task, or listing candidates) or calling MCP `get_task`. Keep reports anchored on five mandatory checkpoints — kickoff, after tests or benchmarks, blockers or falsified approaches marked `dropped`, sub-agent dispatch and collection, and final handoff.
+In daily long tasks, both main agents and sub-agents can report via CLI (`sitrepd` or `node /path/to/sitrepd/dist/src/cli.js`) or MCP. `start` without `--task` creates a new task by default, writes `.sitrepd/current.json` at the repo root (or `--workspace`), and inside a Git repository appends `/.sitrepd/` to local `.git/info/exclude` (requiring `git` to be available to verify `.sitrepd/` is ignored). `up`, `restart`, `down`, `start`, `mcp`, and `replay` never pick a service from the pointer. Follow-up reporting commands select the task from a matching pointer when `--task` is omitted. On session handover, start by running `sitrepd resume` (resolving explicit `task_id`, then a matching pointer, then the sole active task, or listing candidates) or calling MCP `get_task`. Keep reports anchored on five mandatory checkpoints — kickoff, after tests or benchmarks, blockers or falsified approaches marked `dropped`, sub-agent dispatch and collection, and final handoff.
 
 The live troubleshooting drill below uses a real model session and runs against an isolated workspace, data directory, and port so it never alters your original repository's `.sitrepd/current.json` binding or production data. For a deterministic replay without an LLM, see the [README](../README.md).
 
@@ -102,7 +115,7 @@ Use `ask` only when a human decision is genuinely required, and submit `answer` 
 
 To practice cross-session resumption, bind or note the `task_id` of an unfinished task, open a new session, invoke the Skill explicitly, and ask the agent to run `sitrepd resume` first (which returns `base_version`, grouped adopted stage outcomes, dropped paths, open problems, pending questions, and `next`)—or call `get_task` over MCP to read raw `version`, `status`, `open_problems`, `pending_ask`, `next`, and `events`—before continuing. When diagnosing `INVALID_PARENT_ID`, use `get_task` because `resume` omits undecided branches.
 
-For ongoing adoption, merge [`examples/project-instructions.md`](../examples/project-instructions.md) into your project's `CLAUDE.md` or `AGENTS.md`. To uninstall, remove only the added MCP entry, Skill file, instruction section, and `.sitrepd/current.json` pointer, then start a fresh session. Existing service data remains in your local data directory.
+For ongoing adoption, merge [`examples/project-instructions.md`](../examples/project-instructions.md) into your project's `CLAUDE.md` or `AGENTS.md`. To uninstall, remove only the added MCP entry, installed Skill file (global or project), instruction section, and `.sitrepd/current.json` pointer, then start a fresh session. Existing service data remains in your local data directory.
 
 ## Development Verification Scope
 
