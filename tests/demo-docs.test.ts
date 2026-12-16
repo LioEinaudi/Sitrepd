@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+test('Sitrepd 保留小写 npm 包名与 CLI 入口', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.name, 'sitrepd');
+  assert.equal(pkg.bin.sitrepd, './dist/src/cli.js');
+});
+
 for (const [lang, root, images, sample] of [
   ['en', '.', 'docs', 'project-en.ndjson'],
   ['zh', 'docs/zh', '', 'fusion.ndjson'],
@@ -15,6 +21,7 @@ for (const [lang, root, images, sample] of [
     assert.deepEqual(JSON.parse(example[1]), JSON.parse(start));
 
     const readme = readFileSync(join(root, 'README.md'), 'utf8');
+    assert.match(readme, /^# Sitrepd(?: · .+)?$/m);
     const pictures = readme.match(/<picture>[\s\S]*?<\/picture>/g) ?? [];
     for (const name of ['project-map', 'dashboard']) {
       const prefix = images ? images + '/' + name : name;

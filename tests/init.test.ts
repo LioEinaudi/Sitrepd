@@ -37,7 +37,7 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
   const block = read(agents);
   assert.equal(read(claude), block);
   assert.ok(preview.includes(block.trimEnd()));
-  for (const term of [begin, end, 'sitrepd Continuous Task Tracking', '.sitrepd/current.json',
+  for (const term of [begin, end, '## Sitrepd Continuous Task Tracking', '.sitrepd/current.json',
     'sitrepd resume --compact', 'CLI-generated command', 'linked follow-up', '`finish` only when the user explicitly']) {
     assert.ok(block.includes(term), term);
   }

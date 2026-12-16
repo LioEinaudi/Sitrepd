@@ -1,6 +1,6 @@
 [English](../verification.md) | 简体中文
 
-# 画布与服务验证记录
+# Sitrepd 画布与服务验证记录
 
 以下记录对应 2026-12-16 在 Windows 上完成的最新 Phase 3 全量验证。环境为 Node.js 22.19.0、npm 10.9.3、SQLite 3.50.4、MCP SDK 1.32.2、Playwright 1.66.0 与本机 Chrome 158.0.8127.108。两套测试均先构建 TypeScript，在临时目录、独立 `HOME`/`USERPROFILE`、临时数据库和随机本机端口验证。Node 22 会输出 SQLite 实验性 API 提示。
 
