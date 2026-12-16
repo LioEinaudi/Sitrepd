@@ -32,8 +32,10 @@ function workspaceRoot(workspace: string) {
 }
 
 function gitMetadata(root: string, ...args: string[]) {
-  // Git can inherit an unrelated index or worktree from a parent shell.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  // Drop repository overrides, but retain user configuration (including the
+  // safe.directory entries provided by isolated development environments).
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete env[key];
   return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
     cwd: root, encoding: 'utf8', env, windowsHide: true, stdio: 'pipe',
   }).trimEnd();
