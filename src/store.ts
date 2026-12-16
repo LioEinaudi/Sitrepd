@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import { advance, AppError, parseEvent, type Receipt, type ReportEvent, type StoredEvent, type TaskState } from './protocol.js';
+import {
+  advance, AppError, parseEvent, subagentState, type Receipt, type ReportEvent, type StoredEvent, type TaskState,
+} from './protocol.js';
 
 // last_stage is a private cursor. Branch events may report different stages
 // and should never split a run of equal stages on the execution canvas.
@@ -18,16 +20,15 @@ function tally(previous: Counts | undefined, event: ReportEvent): Counts {
   };
 }
 
-function publicState({ last_stage, problem_counts, ...state }: Snapshot) {
-  // Never expose a mutable reference to the legacy counter cache.
-  return { ...state, problem_counts: { ...problem_counts } };
+function publicState({ last_stage, ...state }: Snapshot) {
+  return state;
 }
 
 // Only the HTTP service opens this database. Events and the current snapshot
 // share a transaction, so reads don't need to replay older events.
 export class Store {
   private readonly db: DatabaseSync;
-  private readonly legacyCounts = new Map<string, { version: number; counts: Counts }>();
+  private readonly legacySnapshots = new Map<string, Snapshot>();
 
   constructor(dbPath: string, { exclusive = false } = {}) {
     this.db = new DatabaseSync(dbPath);
@@ -83,23 +84,44 @@ export class Store {
 
   private decode(value: string): Snapshot {
     const state = JSON.parse(value) as Snapshot;
-    if (state.stage_count !== undefined && state.problem_counts && state.last_stage !== undefined) return state;
+    // New snapshots store null for a main thread without a phase. Missing
+    // means an old writer that didn't separate branch and main progress.
+    const legacy = !('subtopic' in state);
+    if (state.subtopic === null) delete state.subtopic;
+    if (!legacy && state.stage_count !== undefined && state.problem_counts && state.last_stage !== undefined) return state;
 
-    // Version 1 snapshots written before project maps have no counters.
     // Recover once per version without rewriting any historical data on read.
-    const cached = this.legacyCounts.get(state.task_id);
-    if (cached?.version === state.version) return { ...state, ...cached.counts };
+    const cached = this.legacySnapshots.get(state.task_id);
+    if (cached?.version === state.version) return structuredClone(cached);
     let counts: Counts | undefined;
-    const history = this.db.prepare('SELECT payload FROM events WHERE task_id = ? AND seq <= ? ORDER BY seq');
+    const branches = new Map<string, ReturnType<typeof subagentState>>();
+    const history = this.db.prepare('SELECT payload, seq, received_at FROM events WHERE task_id = ? AND seq <= ? ORDER BY seq');
     for (const row of history.iterate(state.task_id, state.version)) {
-      counts = tally(counts, JSON.parse(String(row.payload)));
+      const event: ReportEvent = JSON.parse(String(row.payload));
+      counts = tally(counts, event);
+      if (!legacy) continue;
+      if ('subagent' in event && event.subagent) {
+        // A historical finish could carry subagent, but has no branch next.
+        if (event.next) branches.set(event.subagent, subagentState({
+          ...event, seq: Number(row.seq), received_at: String(row.received_at),
+        }));
+      } else {
+        const phase = event.subtopic ?? event.session;
+        if (phase) state.subtopic = phase;
+        if (state.status === 'running' && event.type !== 'finish') {
+          state.actor = event.actor;
+          state.next = event.next;
+        }
+      }
     }
+    if (branches.size) state.subagent_states = Object.fromEntries(branches);
     // A surviving snapshot still has a last event and its full list of
     // open problems even if an old export did not include every payload.
     counts ??= tally(undefined, state.last_event);
     counts.problem_counts.open = state.open_problems.length;
-    this.legacyCounts.set(state.task_id, { version: state.version, counts });
-    return { ...state, ...counts };
+    const restored = { ...state, ...counts };
+    this.legacySnapshots.set(state.task_id, structuredClone(restored));
+    return restored;
   }
 
   private snapshot(taskId: string): Snapshot | undefined {
@@ -152,7 +174,8 @@ export class Store {
         INSERT INTO tasks(task_id, updated_at, snapshot) VALUES(?, ?, ?)
         ON CONFLICT(task_id) DO UPDATE SET
           updated_at = excluded.updated_at, snapshot = excluded.snapshot
-      `).run(task_id, received_at, JSON.stringify(state));
+      `).run(task_id, received_at, JSON.stringify({ ...state, subtopic: state.subtopic ?? null }));
+      this.legacySnapshots.delete(task_id);
       return { task_id, event_id, seq, version: seq, duplicate: false };
     });
   }

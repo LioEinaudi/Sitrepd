@@ -9,12 +9,13 @@ sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--dat
 sitrepd down | status [--port 4317] [--data-dir 目录]
 sitrepd init [--workspace 目录] [--agents] [--claude] [--dry-run]
   默认向 AGENTS.md 和 CLAUDE.md 写入追踪围栏，--dry-run 仅预览，不开启追踪。
-sitrepd untrack [--workspace 目录]
-  仅移除 .sitrepd/current.json，保留项目指令和历史记录。
+sitrepd untrack [--workspace 目录] [--port 4317] [--data-dir 目录]
+  仅移除 .sitrepd/current.json，保留项目指令和历史记录。服务参数仅用于核对绑定。
 sitrepd use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
 sitrepd resume | brief [task_id] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
   只读交接。进行中用自己的 --actor 续报，绑定任务已结案时提示用 --parent-task 续单。
-sitrepd start <目标> --next <下一步> [--task ID] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
+sitrepd start <目标> --next <下一步> [--task ID] [--no-bind] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
+  并行任务用 --no-bind 保留工作区绑定。start 未传 --task 且未设置 SITREPD_TASK 时生成新 ID。
 sitrepd progress | problem | decision | ask <文本> --next <下一步>
 sitrepd resolve <文本> --ref <问题 ID> --evidence <依据> --next <下一步>
 sitrepd answer <文本> --ref <提问 ID> --next <下一步>
@@ -22,6 +23,9 @@ sitrepd finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
   上报选项  --task --actor --subtopic 阶段 --detail --files a,b --event-id --base-version
             --parent 父节点ID --subagent --outcome adopted|dropped（按事件类型）
             --workspace --data-dir --port
+  续报依次使用 --task、SITREPD_TASK、同服务工作区绑定。resume 和 brief 的位置 ID 优先于环境变量。
+  --subagent 仅限 progress、problem、decision、resolve，须用 --task 或 SITREPD_TASK 固定任务。
+  子代理不得 finish、ask 或 answer（403 SUBAGENT_FORBIDDEN）。
 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
 sitrepd install-skill [--claude] [--codex] [--all] [--project 目录]
 sitrepd replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]`;
@@ -82,6 +86,6 @@ async function main(args: string[]) {
 }
 
 main(process.argv.slice(2)).catch(error => {
-  console.error(error.name === 'AppError' ? error.code + ' · ' + error.message : error.message);
+  console.error(error.name === 'AppError' ? `${error.status} ${error.code} · ${error.message}` : error.message);
   process.exitCode = 1;
 });

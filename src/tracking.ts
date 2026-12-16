@@ -69,8 +69,14 @@ export function init(args: string[]) {
 }
 
 export function untrack(args: string[]) {
-  const { values } = parseArgs({ args, options: { workspace: { type: 'string' } } });
-  console.log(removePointer(values.workspace ?? process.cwd())
+  const string = { type: 'string' } as const;
+  const { values } = parseArgs({ args, options: { workspace: string, port: string, 'data-dir': string } });
+  const port = values.port === undefined ? undefined : Number(values.port);
+  const dataDir = values['data-dir'];
+  if ((port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) || dataDir === '') {
+    throw new Error('请指定有效的 --port 和 --data-dir。');
+  }
+  console.log(removePointer(values.workspace ?? process.cwd(), { port, dataDir })
     ? '工作区持续追踪已关闭。历史记录仍完整保留在本地画布中，后续普通对话不再自动上报。'
     : '当前工作区未开启持续追踪。');
 }

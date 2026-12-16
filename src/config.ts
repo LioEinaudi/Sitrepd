@@ -3,10 +3,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+export function defaultConfig() {
+  return { port: 4317, dataDir: join(homedir(), '.local', 'share', 'sitrepd') };
+}
+
 export function config() {
-  const port = Number(process.env.SITREPD_PORT ?? 4317);
+  const defaults = defaultConfig();
+  const port = Number(process.env.SITREPD_PORT ?? defaults.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效端口');
-  const dataDir = resolve(process.env.SITREPD_DATA_DIR || join(homedir(), '.local', 'share', 'sitrepd'));
+  const dataDir = resolve(process.env.SITREPD_DATA_DIR || defaults.dataDir);
   return { port, dataDir };
 }
 

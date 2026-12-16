@@ -1,18 +1,30 @@
-import type { StoredEvent, TaskState } from './protocol.js';
+import { relative, resolve } from 'node:path';
+import type { Endpoint, Task } from './client.js';
+import { defaultConfig } from './config.js';
+import { idSchema, type StoredEvent, type TaskState } from './protocol.js';
 
 const stage = (event: StoredEvent) => event.subtopic ?? event.session ?? '默认阶段';
-const summary = ({ event_id, type, text }: StoredEvent) => ({ event_id, type, text });
+const summary = ({ seq, event_id, type, actor, text }: StoredEvent) => ({ seq, event_id, type, actor, text });
+const recentLimit = 5;
 
-// Keep the short report and proof. Long notes are useful for avoiding a failed
-// attempt but repeating every node's full detail would drown the handoff.
+export function currentSubtopic(task: Task) {
+  if (task.subtopic !== undefined) return task.subtopic;
+  // Older services omit the main stage. Incremental reads may have only
+  // last_event, which is useful here only when it belongs to the main agent.
+  const main = (event: StoredEvent) => !('subagent' in event && event.subagent) && (event.subtopic || event.session);
+  const latest = main(task.last_event) ? task.last_event : task.events.findLast(main);
+  return latest?.subtopic ?? latest?.session;
+}
+
 function entry(event: StoredEvent, index: Map<string, StoredEvent>) {
   const target = 'ref' in event && index.get(event.ref);
   return {
     ...summary(event),
+    detail: event.detail,
+    files: event.files,
     ...('subagent' in event && event.subagent && { subagent: event.subagent }),
     ...('evidence' in event && event.evidence && { evidence: event.evidence }),
     ...(target && { ref: target.event_id, reference: summary(target) }),
-    ...(event.files?.length && { files: event.files }),
   };
 }
 
@@ -34,23 +46,55 @@ function deadEnd(event: StoredEvent, index: Map<string, StoredEvent>) {
   event.files?.forEach(file => files.add(file));
   const context = path.filter(step => step.event_id !== item.ref &&
     (step === path.at(-1) || step.type === 'decision' || step.type === 'problem')).map(summary);
-  return { ...item, subtopic: stage(event), context, detail: event.detail, files: [...files] };
+  return { ...item, subtopic: stage(event), context, files: [...files] };
 }
 
-function followUp(task: TaskState) {
+type Location = Endpoint & { workspace?: string };
+
+function option(name: string, value: string) {
+  return ` --${name}${value.startsWith('-') ? '=' : ' '}"${value}"`;
+}
+
+function pathOption(name: string, path: string, placeholder: string) {
+  // Allow drive letters and spaces, but no shell substitutions, controls or
+  // trailing backslashes that would escape the closing quote on Windows.
+  const value = process.platform === 'win32' ? resolve(path).replace(/\\$/, '/') : resolve(path);
+  const safe = /^[\p{L}\p{M}\p{N} ._:+/\\-]+$/u.test(value) && !value.endsWith('\\');
+  return option(name, safe ? value : placeholder);
+}
+
+function locationOptions(context?: Location) {
+  if (!context) return '';
+  // Another session may not share this process's environment overrides.
+  const defaults = defaultConfig();
+  const { port, dataDir, workspace } = context;
+  return (port !== defaults.port ? ` --port ${port}` : '') +
+    (relative(defaults.dataDir, dataDir) ? pathOption('data-dir', dataDir, '<原数据目录>') : '') +
+    (workspace && relative(process.cwd(), workspace) ? pathOption('workspace', workspace, '<原工作区>') : '');
+}
+
+function followUp(task: TaskState, options: string) {
   const { task_id, project } = task;
   // A project name is untrusted report text. Never interpolate shell syntax,
   // terminal controls or Markdown delimiters into a copyable command.
   const title = project && /^[\p{L}\p{M}\p{N} ._:+/-]+$/u.test(project) ? project : '<原项目名>';
-  const option = (name: string, value: string) => ` --${name}${value.startsWith('-') ? '=' : ' '}"${value}"`;
   const command = 'sitrepd start "<新目标>"' + (project ? option('project', title) : '') +
-    option('parent-task', task_id) + ' --actor "<your-agent>" --next "<第一步>"';
-  return { parent_task: task_id, project: project ?? null, command };
+    option('parent-task', task_id) + ' --actor "<your-agent>" --next "<第一步>"' + options;
+  return { parent_task: task_id, project: project ?? null, command, untrack_command: 'sitrepd untrack' + options };
 }
 
-export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: string, fromBinding = false) {
+function handoff(task: TaskState, options: string) {
+  const ref = idSchema.safeParse(task.pending_ask?.event_id);
+  const report = task.status === 'waiting'
+    ? 'answer "<真实答复>"' + option('ref', ref.success ? ref.data : '<提问 ID>')
+    : 'progress "<阶段进展>"';
+  return `sitrepd ${report} --task=${task.task_id} --actor "<your-agent>" --next "<下一步>"${options}`;
+}
+
+export function buildBrief(task: Task, url: string, fromBinding = false, context?: Location) {
   const index = new Map(task.events.map(event => [event.event_id, event]));
   const groups = new Map<string, ReturnType<typeof entry>[]>();
+  const milestones: ReturnType<typeof entry>[] = [];
   const dropped: ReturnType<typeof deadEnd>[] = [];
   // An unmarked root decision whose only children were abandoned is context
   // for the dead end, not an accepted route. Never invent a dropped outcome.
@@ -75,18 +119,36 @@ export function buildBrief(task: TaskState & { events: StoredEvent[] }, url: str
         (event.parent_id || event.subagent || (abandoned.has(event.event_id) && !continuing.has(event.event_id)))) continue;
     const name = stage(event);
     if (!groups.has(name)) groups.set(name, []);
-    groups.get(name)!.push(entry(event, index));
+    const item = entry(event, index);
+    groups.get(name)!.push(item);
+    // Count accepted milestones across stages. An answer or a late branch
+    // update should not evict an earlier validation result.
+    if (event.type !== 'answer') milestones.push(item);
+    if (milestones.length > recentLimit) {
+      const older = milestones.shift()!;
+      const chars = Array.from(older.detail ?? '');
+      if (chars.length > 240) older.detail = chars.slice(0, 240).join('') + '…';
+    }
   }
 
-  const { task_id, project, parent_task, status, version, goal, updated_at, open_problems, pending_ask, next } = task;
+  const { task_id, project, parent_task, status, version, goal, actor, updated_at, open_problems, pending_ask, next } = task;
+  const subtopic = currentSubtopic(task) ?? '默认阶段';
+  const active_subagents = Object.entries(task.subagent_states ?? {})
+    .filter(([, state]) => !state.outcome)
+    .map(([subagent, state]) => ({ subagent, ...state }));
+  const recent = task.events.slice(-recentLimit).filter(event => event.type !== 'start').map(event => ({
+    ...entry(event, index), subtopic: stage(event), ...('outcome' in event && { outcome: event.outcome }),
+  }));
   const ended = status !== 'running' && status !== 'waiting';
+  const options = locationOptions(context);
   return {
-    task_id, project, parent_task, status, version, base_version: version, goal, subtopic: stage(task.last_event), updated_at, url,
-    ended, follow_up_hint: ended && fromBinding ? followUp(task) : null,
+    task_id, project, parent_task, status, version, base_version: version, goal, actor, subtopic, updated_at, url,
+    ended, follow_up_hint: ended && fromBinding ? followUp(task, options) : null,
+    handoff_command: ended ? null : handoff(task, options),
     adopted: Array.from(groups, ([subtopic, events]) => ({ subtopic, events })),
-    dropped,
-    open_problems: open_problems.map(event => ({ ...entry(event, index), detail: event.detail })),
-    pending_ask: pending_ask && { ...entry(pending_ask, index), detail: pending_ask.detail },
+    dropped, recent, active_subagents,
+    open_problems: open_problems.map(event => entry(event, index)),
+    pending_ask: pending_ask && entry(pending_ask, index),
     next,
   };
 }
@@ -97,10 +159,14 @@ function plain(text: string) {
   return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').replace(/[\\`<>\[\]]/g, '\\$&');
 }
 
-function line(item: ReturnType<typeof entry> & { detail?: string }) {
+function byline({ seq, event_id, actor }: Pick<StoredEvent, 'seq' | 'event_id' | 'actor'>) {
+  return `#${seq} \`${event_id}\` by ${plain(actor)}`;
+}
+
+function line(item: ReturnType<typeof entry>) {
   return [
-    item.reference && `\`${item.ref}\` ${plain(item.reference.text)} →`,
-    `\`${item.event_id}\``,
+    item.reference && `${byline(item.reference)} ${plain(item.reference.text)} →`,
+    byline(item),
     item.subagent && `【${plain(item.subagent)}】`,
     plain(item.text),
     item.detail && `· ${plain(item.detail)}`,
@@ -113,21 +179,22 @@ export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
   const lines = [`# 交接简报 · ${brief.task_id} · ${brief.status}`];
   if (brief.follow_up_hint) {
     lines.push('', '> [!IMPORTANT]', '> **工作区绑定任务已结案。** 有新工作时，请在同一工作区和服务上续单。',
-      '> 替换占位符后执行。自定义服务请补上原来的 `--port` 和 `--data-dir`，必要时指定 `--workspace`。',
+      '> 替换占位符后执行。若已设置 `SITREPD_TASK`，请先清除或用 `--task` 指定新 ID。',
       '>', '> ```sh', '> ' + brief.follow_up_hint.command, '> ```', '>',
-      '> 若本次工作不再需要持续追踪，请先运行 `sitrepd untrack`。', '');
-  } else if (!brief.ended) {
-    lines.push('', `> **跨 Agent 接力** · 在同一服务续报时指定 \`--task=${brief.task_id}\` 和自己的 \`--actor codex\` 或 \`--actor claude-code\`。`,
+      `> 若不再需要持续追踪，请运行 \`${brief.follow_up_hint.untrack_command}\`。`, '');
+  } else if (brief.handoff_command) {
+    lines.push('', `> **跨 Agent 接力** · 每次上报固定 \`--task=${brief.task_id}\` 或设置 \`SITREPD_TASK=${brief.task_id}\`，用 \`--actor\` 标明自己的身份。`,
       brief.status === 'waiting'
         ? '> 等待原会话的真实答复，再用 `answer --ref` 记录后继续。'
-        : '> 阶段性提交用 `progress` 记录验证结果和下一步，保留任务供后续迭代。', '');
+        : '> 阶段性提交用 `progress` 记录验证结果和下一步，保留任务供后续迭代。',
+      '>', '> ```sh', '> ' + brief.handoff_command, '> ```', '');
   }
   lines.push(
     ...(brief.project ? [`- 项目 · ${plain(brief.project)}`] : []),
     ...(brief.parent_task ? [`- 父任务 · ${plain(brief.parent_task)}`] : []),
     `- version=${brief.version} · ${brief.ended ? '已结束，不再提交' : '下一次提交使用'} base_version=${brief.base_version}`,
     `- 目标 · ${plain(brief.goal)}`,
-    `- 当前阶段 · ${plain(brief.subtopic)} · 最后汇报 ${brief.updated_at} · [执行画布](${brief.url})`,
+    `- 当前阶段 · ${plain(brief.subtopic)} · 主干汇报者 ${plain(brief.actor)} · 最后汇报 ${brief.updated_at} · [执行画布](${brief.url})`,
     '', '## 阶段进展与已采纳结论（Adopted）',
   );
   for (const { subtopic, events } of brief.adopted) {
@@ -139,13 +206,19 @@ export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
   if (brief.dropped.length) lines.push('切勿重复尝试已被证伪的路线。');
   else lines.push('无');
   for (const item of brief.dropped) {
-    const context = item.context.map(step => `\`${step.event_id}\` ${plain(step.text)} → `).join('');
+    const context = item.context.map(step => `${byline(step)} ${plain(step.text)} → `).join('');
     lines.push(`- ${plain(item.subtopic)} · ${context}${line(item)}`);
   }
   lines.push('', '## 🔴 未解决问题（Open Problems）');
   if (!brief.open_problems.length) lines.push('无');
   for (const item of brief.open_problems) lines.push(`- ${line(item)} · --parent ${item.event_id} / --ref ${item.event_id}`);
   if (brief.pending_ask) lines.push('', '## 待答问题', `- ${line(brief.pending_ask)} · --ref ${brief.pending_ask.event_id}`);
+  if (brief.active_subagents.length) {
+    lines.push('', '## 🤖 进行中的子代理分支（Active Sub-Agents）');
+    for (const branch of brief.active_subagents) {
+      lines.push(`- ${byline(branch)} 【${plain(branch.subagent)}】 ${plain(branch.text)} · 下一步 ${plain(branch.next)}`);
+    }
+  }
   lines.push('', '## ▶ 当前下一步（Next）', brief.next ? plain(brief.next) : '任务已结束');
   return lines.join('\n');
 }

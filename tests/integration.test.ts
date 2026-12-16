@@ -46,7 +46,14 @@ test('MCP 逐条回放 15 条自主简报，服务重启、并行路径与终态
     assert.equal(state.version, seq);
     assert.equal(state.goal, sample[0].text);
     assert.equal(state.status, seq === 15 ? 'done' : 'running');
-    assert.equal(state.next, event.type === 'finish' ? null : event.next);
+    const main = agent ? sample[7] : event;
+    assert.equal(state.next, main.type === 'finish' ? null : main.next);
+    assert.equal(state.actor, main.actor);
+    if (agent && event.type !== 'finish') {
+      assert.partialDeepStrictEqual(state.subagent_states?.[agent], {
+        seq, event_id: event.event_id, actor: event.actor, next: event.next,
+      });
+    }
     const open = seq >= 3 && seq <= 6 ? [state.events[2]] : [];
     assert.deepEqual(state.open_problems, open);
     assert.equal(state.pending_ask, null);
