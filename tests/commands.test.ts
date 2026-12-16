@@ -34,7 +34,7 @@ async function workspace(t: TestContext) {
     return stdout.trim();
   };
   const pointer = async () => JSON.parse(await readFile(join(dir, '.sitrepd', 'current.json'), 'utf8'));
-  return { cli: session(), session, root, dir, dataDir, pointer };
+  return { cli: session(), session, root, dir, dataDir, pointer, env };
 }
 
 test('semantic CLI creates a managed task, replays exact events and hands off open and dropped paths', async t => {
@@ -411,6 +411,172 @@ test('resume hands the same running task to another actor and preserves pending 
     assert.partialDeepStrictEqual(JSON.parse(await report('resume', '--json')), {
       status: 'waiting', pending_ask: { event_id: 'when' }, ended: false, follow_up_hint: null,
     });
+  } finally {
+    await service.close();
+  }
+});
+
+function copyCommand(command: string) {
+  const tokens = command.match(/(?:[^\s"]+|"[^"]*")+/g)!;
+  assert.equal(tokens.join(' '), command);
+  assert.equal(tokens[0], 'sitrepd');
+  return tokens.slice(1).map(token => token.replaceAll('"', ''));
+}
+
+async function compactWorkspace(t: TestContext) {
+  const ws = await trackedWorkspace(t);
+  const { report, root, dir, env, service, dataDir } = ws;
+  const checkLocation = (command: string) => {
+    for (const option of [`--port ${service.port}`, `--data-dir "${dataDir}"`, `--workspace "${dir}"`]) {
+      assert.ok(command.includes(option), `${option} missing from ${command}`);
+    }
+  };
+  const action = async (status: string, id?: string) => {
+    const args = ['resume', ...(id ? [id] : []), '--compact', '--workspace', dir];
+    const [markdown, json] = await Promise.all([report(...args), report(...args, '--json')]);
+    const body = markdown.replace(/^> /gm, '');
+    assert.equal(body.match(/^```/gm)?.length, 2, 'one executable block');
+    const command = body.match(/^```sh\r?\n(sitrepd .+)\r?\n```$/m)?.[1];
+    assert.ok(command, markdown);
+    checkLocation(command);
+    const brief = JSON.parse(json);
+    assert.equal(brief.status, status);
+    if (id) {
+      assert.equal(brief.follow_up_hint, null);
+      assert.match(command, /^sitrepd resume .*--full/);
+    } else {
+      assert.match(command, / --prompt\b/);
+      assert.doesNotMatch(command, /[<>]/);
+      assert.equal(command, brief.handoff_command ?? brief.follow_up_hint.command);
+      if (brief.ended) {
+        assert.ok(command.includes(`--project "${brief.project}"`));
+        assert.ok(command.includes(`--parent-task "${brief.task_id}"`));
+        const untrack = brief.follow_up_hint.untrack_command;
+        assert.match(untrack, /^sitrepd untrack /);
+        assert.ok(markdown.includes(untrack));
+        checkLocation(untrack);
+      } else {
+        assert.ok(command.includes(`--task=${brief.task_id}`));
+      }
+    }
+    // Exercise the printed arguments verbatim, without passing report text to
+    // a shell. Use a different cwd and no service settings in the environment.
+    const argv = copyCommand(command);
+    return async (input = '') => {
+      const child = run(process.execPath, [bin, ...argv], {
+        cwd: root, env: { ...env, SITREPD_TASK: brief.ended ? brief.task_id : 'other' },
+        windowsHide: true, timeout: 15000,
+      });
+      child.child.stdin!.end(input);
+      return (await child).stdout;
+    };
+  };
+  return { ...ws, action };
+}
+
+test('compact progress and answer commands require real input and pin the original task and ask', async t => {
+  const { report, client, service, action } = await compactWorkspace(t);
+  try {
+    await report('start', '文档迁移', '--task', 'move', '--next', '验证链接');
+    const progress = await action('running');
+    await assert.rejects(progress('reviewer\n链接正常\n'), { code: 1 }); // EOF before the next step
+    assert.equal((await client.get('move')).version, 1);
+    await progress('reviewer\n链接正常\n确认时间\n');
+    assert.partialDeepStrictEqual((await client.get('move')).last_event, {
+      type: 'progress', actor: 'reviewer', text: '链接正常', next: '确认时间',
+    });
+    await report('ask', '何时上线？', '--event-id', 'publish', '--next', '等待确认');
+    const answer = await action('waiting');
+    await assert.rejects(answer('owner\n  \n发布\n'), { code: 1 });
+    assert.partialDeepStrictEqual(await client.get('move'), { status: 'waiting', version: 3 });
+    await answer('owner\n明天上午\n准备发布\n');
+    assert.partialDeepStrictEqual(await client.get('move'), {
+      status: 'running', version: 4,
+      last_event: { type: 'answer', ref: 'publish', actor: 'owner', text: '明天上午', next: '准备发布' },
+    });
+  } finally {
+    await service.close();
+  }
+});
+
+test('compact refuses to generate a command for an unverified service directory', async t => {
+  const { cli, report, service, client } = await trackedWorkspace(t);
+  try {
+    await report('start', '独立任务', '--no-bind', '--task', 'solo', '--next', '继续');
+    const port = String(service.port);
+    assert.match(await cli('resume', 'solo', '--port', port), /独立任务/);
+    await assert.rejects(cli('resume', 'solo', '--compact', '--port', port), /--data-dir/);
+    const { handoff_command } = JSON.parse(await report('resume', 'solo', '--compact', '--json'));
+    assert.ok(handoff_command.includes(`--port ${port}`));
+    assert.ok(handoff_command.includes(`--data-dir "${client.endpoint.dataDir}"`));
+    assert.equal((await client.get('solo')).version, 1);
+  } finally {
+    await service.close();
+  }
+});
+
+test('compact follow-ups run with stale pins for all terminal states while historical lookups stay read-only', async t => {
+  const { report, pointer, client, service, action } = await compactWorkspace(t);
+  try {
+    const project = '文档 QA';
+    await report('start', '检查文档', '--task', 'draft', '--project', project, '--next', '核对');
+    for (const status of ['done', 'failed', 'cancelled']) {
+      const { task_id } = await pointer();
+      await report('finish', '结束检查', '--result', status, '--evidence', '已复核');
+      const start = await action(status);
+      if (status === 'done') {
+        await assert.rejects(start(' \n更新文档\n校对\n'), { code: 1 });
+        assert.equal((await pointer()).task_id, task_id);
+      }
+      await start('author\n更新文档\n校对\n');
+      const next = await pointer();
+      assert.notEqual(next.task_id, task_id);
+      assert.partialDeepStrictEqual(await client.get(next.task_id), {
+        status: 'running', actor: 'author', goal: '更新文档', next: '校对', project, parent_task: task_id,
+      });
+      assert.equal((await client.get(task_id)).version, 2);
+    }
+    const before = await pointer();
+    const history = await action('done', 'draft');
+    assert.match(await history(), /检查文档/);
+    assert.deepEqual(await pointer(), before);
+    assert.equal((await client.list()).length, 4);
+  } finally {
+    await service.close();
+  }
+});
+
+test('compact commands round-trip special paths, project text and leading dashes as data', async t => {
+  const { root, cli, env } = await workspace(t);
+  const workspacePath = join(root, 'docs $(work)');
+  const dataDir = join(root, 'data %TEMP%');
+  await mkdir(workspacePath);
+  const service = await startService({ port: 0, dataDir });
+  try {
+    const client = new SitrepClient({ port: service.port, dataDir });
+    const opts = ['--port', String(service.port), '--data-dir', dataDir, '--workspace', workspacePath];
+    const project = 'notes "$(sample)"\n```sh';
+    await cli('start', '本期整理', '--task=-old', '--project', project, '--next', '检查', ...opts);
+    await cli('finish', '已完成', '--evidence', '核对通过', ...opts);
+    const brief = JSON.parse(await cli('resume', '--compact', '--json', '--workspace', workspacePath));
+    const { command, untrack_command } = brief.follow_up_hint;
+    for (const line of [command, untrack_command, brief.full_command]) {
+      assert.doesNotMatch(line, /sample|%TEMP%|\$|[<>\r\n`]/);
+      assert.match(line, /--workspace-b64=/);
+      assert.match(line, /--data-dir-b64=/);
+    }
+    const invoke = (line: string) => run(process.execPath, [bin, ...copyCommand(line)], {
+      env, cwd: root, timeout: 15000, windowsHide: true,
+    });
+    assert.match((await invoke(brief.full_command)).stdout, /本期整理/);
+    const child = invoke(command);
+    child.child.stdin!.end('editor\n下一期整理\n编目\n');
+    await child;
+    const pointer = join(workspacePath, '.sitrepd', 'current.json');
+    const { task_id } = JSON.parse(await readFile(pointer, 'utf8'));
+    assert.partialDeepStrictEqual(await client.get(task_id), { project, parent_task: '-old', actor: 'editor' });
+    await invoke(untrack_command);
+    await assert.rejects(readFile(pointer), { code: 'ENOENT' });
   } finally {
     await service.close();
   }

@@ -70,7 +70,7 @@ SITREPD_AUTO_START = "1"
 ## 持续防断报追踪与跨 Agent 接力
 
 > [!NOTE]
-> 执行 `sitrepd init` 会向当前目标项目的 `AGENTS.md` 和 `CLAUDE.md` 写入或原地更新带围栏的简短追踪指令，围栏标记为 `<!-- sitrepd:begin -->` 与 `<!-- sitrepd:end -->`。可先用 `sitrepd init --dry-run` 预览目标路径和内容而不写盘，用 `--agents` 或 `--claude` 单选其中一个文件，或从 [examples/project-instructions.md](../../examples/project-instructions.md) 手动复制。
+> 执行 `sitrepd init` 会向当前目标项目的 `AGENTS.md` 和 `CLAUDE.md` 写入或原地更新带围栏的简短追踪指令，围栏标记为 `<!-- sitrepd:begin -->` 与 `<!-- sitrepd:end -->`。围栏仅触发追踪、按 `sitrepd resume --compact` 给出的单一命令继续或续单，并限定仅在用户明确结案或换大阶段时执行 `finish`。已有围栏须重新运行 `sitrepd init` 更新。可先用 `sitrepd init --dry-run` 预览目标路径和内容而不写盘，用 `--agents` 或 `--claude` 单选其中一个文件，或从 [examples/project-instructions.md](../../examples/project-instructions.md) 手动复制。
 
 由于 `SKILL.md` 按需加载，多轮迭代或切换宿主时容易漏报。Codex 和 Claude Code 会自动读取各自的项目指令文件（`AGENTS.md` 和 `CLAUDE.md`），让支持的 Agent 在新会话开始时先检查 `.sitrepd/current.json`，配合工作区指针持续上报。此方式仍依赖 Agent 遵循规则，无日志扫描、钩子、自动执行或无条件保证。若工作区无指针且用户未明确要求，不得自行启动追踪。
 
@@ -81,26 +81,29 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 ```
 
 - **目录定位** — 从 `--workspace <目录>` 或当前目录向上寻找最近的 Git 根；无 Git 仓库时使用所选目录。
-- **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令，跳过已最新内容，保留文件其余规则。`--agents` / `--claude` 可单选，`--dry-run` 仅输出路径和内容不写盘。
+- **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令。已有围栏须重新运行 `sitrepd init` 以更新为精简后的 compact 入口规则。命令跳过已最新内容并保留文件其余规则。`--agents` / `--claude` 可单选，`--dry-run` 仅输出路径和内容不写盘。
 - **文件归属与边界** — `AGENTS.md` 和 `CLAUDE.md` 属于项目文件，是否提交由用户自行决定。`init` 不会创建 `.sitrepd/current.json` 指针或开始追踪，`install-skill` 仅安装 Skill。
 
 ### 跨 Agent 接力、续单与随时停报
 
-日常长任务中，主 Agent 和子 Agent 都可以用 CLI（`sitrepd` 或绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP 汇报。后续 CLI 上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK`（选中的环境值无效即报错）> 匹配服务的工作区指针。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段，未固定的续报保持原工作区绑定。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。`start` 支持可选 `--project <项目名>` 和 `--parent-task <父任务ID>`，始终忽略 `SITREPD_TASK`，仅显式传 `--task` 时采用指定 ID，否则总是新建任务 ID，绝不根据指针选服务或复用任务 ID。旧的 `SITREPD_TASK` 即使无效也不阻止 `start`。若该环境变量与新建任务 ID 不同，`start` 会输出提醒，因为 `SITREPD_TASK` 仍会影响后续上报与 `resume`，后续命令须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。`start` 会在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（同时记录 `project`），并在 Git 仓库内自动向本地 `.git/info/exclude` 追加 `/.sitrepd/`（需 `git` 可用验证已忽略）。工作区指针锁在持有者退出或锁文件超过 15 秒时会自动回收。启动并行任务建议 `start --no-bind` 配合新 `--task` 保留主绑定。正常 `start` 改绑另一 `running`/`waiting` 任务时会提示原 ID。多会话 CLI 上报建议用 `--task=<id>` 或为每个会话单独设置 `SITREPD_TASK=<id>` 固定后续上报（`SITREPD_TASK` 仅用于 CLI，不作用于 MCP）。自动续单不需要先执行 `unset`，但后续上报与 `resume` 仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。`sitrepd use <task_id>` 也会在指针中记住绑定任务的 `project`。主干显式切换 `--subtopic` 仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段。显式传 `--event-id` 重试非 `start` 事件时，未提供 `actor`、阶段或基准版本会沿用原事件值，显式改动仍报 `409 EVENT_ID_CONFLICT`。`parent_task` 必须指向已存在的前置任务，双方都指定项目时须同项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`（区别于任务内指向事件节点的 `--parent`）。未指定项目的任务归入**独立任务**。
-
-- **先 `resume`，再共享同一 `running` 任务** — `sitrepd resume`（别名 `brief`）按显式位置 ID > `SITREPD_TASK` > 同服务指针定位任务。传位置 ID 或设 `SITREPD_TASK` 固定目标时独立选择服务，不从指针继承 `port` 或 `data_dir`。无目标时自动选择唯一活跃（`running`/`waiting`）任务，否则列出候选。工作区存在 `.sitrepd/current.json` 时，新会话先运行 `sitrepd resume` 读取接力简报（含主干 `actor`、`project`、`parent_task`、`base_version`、按阶段分组的采纳里程碑与 `dropped` 路径及其 `actor`/`seq`——最近 5 条里程碑保留完整 `detail`，更早保留至多 240 字与省略号——以及未解问题、待回答与下一步）。Codex、Claude Code 及其他支持 CLI/MCP 的 Agent 共享同一本地服务与工作区绑定，各自用 `--actor codex` 或 `--actor claude-code` 续报同一 `running` 任务。MCP 通道在 `report_event` 中传入 `actor`。`get_task` 保持原始字段（`project`、`parent_task`、`version`、`status`、`stage_count`、`problem_counts`、`open_problems`、`pending_ask`、`next`、可选 `subagent_states`——按分支名记录 `event_id`/`seq`/`actor`/`text`/`next`/`outcome?`/`updated_at`——与 `events`），且 MCP 不管工作区指针。排查 `INVALID_PARENT_ID` 时仍须使用 `get_task` 核查父节点（`resume` 将活跃子代理单列，采纳区不包含未采纳的子代理进展，简报不包含完整原始历史）。
+- **上报通道与目标解析** — 主 Agent 和子 Agent 都可以用 CLI（`sitrepd` 或绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP 汇报。后续 CLI 上报 ID 依次按显式 `--task`、进程 `SITREPD_TASK`（选中的环境值无效即报错）和匹配服务的工作区指针解析。显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段，未固定的续报保持原工作区绑定。多会话并行上报建议用 `--task=<id>` 或为每个会话单独设置 `SITREPD_TASK=<id>`（`SITREPD_TASK` 仅用于 CLI，不作用于 MCP）。
+- **服务选择、阶段同步与重试** — `up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报和固定目标的 `resume`/`brief` 均不从 `.sitrepd/current.json` 选择服务。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。主干显式切换 `--subtopic` 仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段。显式传 `--event-id` 重试非 `start` 事件时，未提供 `actor`、阶段或基准版本会沿用原事件值，显式改动仍报 `409 EVENT_ID_CONFLICT`。
+- **建单与续单（`start`）** — `start` 支持可选 `--project <项目名>` 和 `--parent-task <父任务ID>`，始终忽略 `SITREPD_TASK`，仅显式传 `--task` 时采用指定 ID，否则总是新建任务 ID，绝不从指针复用任务 ID。旧 `SITREPD_TASK` 即使无效也不阻止 `start`，因此续单不需要先执行 `unset`。若该环境变量与新任务 ID 不同，`start` 会输出提醒，后续上报与 `resume` 仍须更新它或显式传 `--task` 或位置 ID。选定服务后，若同服务指针存在且未显式传 `--project`，`start` 会沿用指针中的 `project`，但 `--parent-task` 绝不沿用。`parent_task` 必须指向已存在的前置任务，双方都指定项目时须同项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`（区别于任务内指向事件节点的 `--parent`），未指定项目归入**独立任务**。
+- **指针绑定与并行任务（`start` / `use`）** — `start` 会在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（同时记录 `project`），并在 Git 仓库内向本地 `.git/info/exclude` 追加 `/.sitrepd/`（需 `git` 可用验证已忽略）。工作区指针锁在持有者退出或锁文件超过 15 秒时会自动回收。启动并行任务建议 `start --no-bind` 配合新 `--task` 保留主绑定，正常 `start` 改绑另一 `running`/`waiting` 任务时会提示原 ID。`sitrepd use <task_id>` 也会在指针中记住绑定任务的 `project`。
+- **只读同步（`sitrepd resume --compact` / `sitrepd resume --full` / `get_task`）** — `sitrepd resume --compact`（别名 `brief`）是推荐的多轮交接只读入口，绝不建单。定位顺序依次为显式位置 ID、`SITREPD_TASK` 和同服务指针，无目标时自动选择唯一活跃（`running`/`waiting`）任务或列出候选。普通 `sitrepd resume` 兼容原阶段简报，较早里程碑详情只展示前 240 字加省略号，超过 30 条事件时在 JSON 中用 `notice` 字段提示。执行 `sitrepd resume --full` 可回看所有已采纳阶段明细和全部 `dropped` 失败路径且不截短旧详情，它不是完整 raw 历史。`--recent N` 取值 1–20（默认 5），单用隐含 `--compact`，两者均与 `--full` 互斥。`get_task` 保持原始字段（`project`、`parent_task`、`version`、`status`、`stage_count`、`problem_counts`、`open_problems`、`pending_ask`、`next`、可选 `subagent_states` 与 `events`）且不管理工作区指针，核查原始事件或排查 `INVALID_PARENT_ID` 仍须使用 `get_task`。
+- **compact 唯一命令、参数与 `--prompt`** — `sitrepd resume --compact` 对单任务只输出唯一命令块，运行中给 `progress`，待答时在收到真实答复后给 `answer --ref`，绑定终态且有实质新工作时按 `follow_up_hint.command` 给 `start --parent-task`，显式查询已结案任务只给只读 `sitrepd resume --full`。写命令固定服务端口和数据目录，续报固定 `--task`，有显式 `--workspace` 也保留。包含 shell 特殊字符的路径和项目名会生成 `-b64` 编码选项，原样保留。复制的写命令用 `--prompt` 从标准输入分三行读取自己的 `actor`、真实内容（进展、答复或新目标）与下一步，空白或不完整不提交。脚本或 Agent 也可去掉 `--prompt`，显式提供文本、`--actor` 与 `--next`，并原样保留 CLI 给出的其他参数。仅非 compact 模式的接力、续单与 `untrack` 模板会自动补齐非默认 `--port` / `--data-dir` 与显式异地 `--workspace`，并在路径不安全或含特殊字符时使用占位符（原值保留在 JSON 中）。
+- **compact `--json` 字段** — `--compact --json` 含 `mode=compact`、`stage_summary`（每阶段一行，统计进展、闭环与最近结论）、`recent`（全局最近 5 条已采纳 `progress`/`decision`/`resolve`/`finish` 里程碑，含 `actor`、完整 `detail`、`evidence`、`files`）、`omitted_adopted` 和 `omitted_dropped`。compact 失败路线只保留最新 8 条（`detail` 限 160 字），未解、待答（详情各限 300 字）、`active_subagents` 与主干 `next` 保留。JSON 同时包含 `active_subagents`（仍活跃的分支，排除已标 `adopted`/`dropped` 的分支及未写 `outcome` 的子代理 `resolve`）、`handoff_command`、`ended` 与 `follow_up_hint`（仅隐式选中工作区绑定的终态任务时返回 `parent_task`、`project` 或 `null`、`command` 与 `untrack_command`，其余情况为 `null`）。
+- **共享同一 `running` 任务** — Codex、Claude Code 及其他支持 CLI/MCP 的 Agent 共享同一本地服务与工作区绑定，各自用 `--actor codex` 或 `--actor claude-code` 续报同一 `running` 任务（MCP 在 `report_event` 中传 `actor`）。
 - **子代理汇报边界** — 携带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID。子代理仅允许 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 在 HTTP / CLI / MCP 均返回 `403 SUBAGENT_FORBIDDEN`，状态与版本不变（这是按声明字段约束，不是身份认证）。仅主 Agent 管理待答或结案，分支先上报进展由主 Agent 汇总。主干 `actor`、`next`、`subtopic` 不受子代理影响，分支仍推进版本、`last_event`/`updated_at` 与问题状态（不能带未解决问题 `done`）。子代理 `resolve` 没写 `outcome` 时默认已采纳，不会在活跃分支中重复出现。
 - **`waiting` 状态规则** — 仅在确需用户决定时提交 `ask`。任务处于 `waiting` 时，须在**原宿主会话**等待真实答复后再提交 `answer --ref <id>`，不准虚构答复或直接提交 `progress`。
-- **绑定任务已终态时的自动续单** — 若工作区绑定的任务已为 `done` / `failed` / `cancelled`，在有实质新工作时，接手 Agent 按简报提示自动执行 `sitrepd start "<新目标>" --project "<原项目>" --parent-task "<上个任务ID>" --actor "<your-agent>" --next "<第一步>"`（原任务无项目时省略 `--project`）关联续单。由于 `start` 始终忽略 `SITREPD_TASK`，续单不需要先执行 `unset`，但后续上报与 `resume` 仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。接力、续单与 `untrack` 提示模板会自动补齐非默认 `--port` / `--data-dir` 与显式异地 `--workspace`，不安全路径或含特殊字符的项目名使用占位符而原值保留在 JSON 中。使用同一服务时也可省略 `--project` 沿用匹配指针。`up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报和固定目标的 `resume`/`brief` 均不会用工作区指针选服务，`start` 也不会从指针复用任务 ID。选定服务后，若指针同端口且同数据目录，`start` 可沿用 `project`，但 `--parent-task` 绝不沿用。
-- **`resume` 只读与 `--json` 字段** — `resume` 本身只读且不会建单。显式位置 ID 回看历史（`sitrepd resume <task_id>`）不会提示续单。`resume --json` 包含 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃的分支，排除已标 `adopted`/`dropped` 的分支以及未写 `outcome` 默认视为已采纳的子代理 `resolve`）、`handoff_command`、`ended`（布尔值）与 `follow_up_hint`（仅隐式选中工作区绑定的终态任务时返回 `parent_task`、`project` 或 `null`、`command` 与 `untrack_command`，其余情况为 `null`）。
 - **保持 `running` 与结案时机** — 迭代中单次回复、阶段交付或提交仅上报 `progress`，附 `--detail` 验证结果和 `--next`，保持任务 `running`（不要每轮开新任务）。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
-- **随时停报（`sitrepd untrack`）** — `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <目录>]` 支持以端口和数据目录核对绑定，依旧仅移除已校验的 `.sitrepd/current.json` 指针，不删除项目规则、服务数据或历史，也不结束任务；后续普通对话停止自动上报。
+- **随时停报（`sitrepd untrack`）** — `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <目录>]` 支持以端口和数据目录核对绑定，依旧仅移除已校验的 `.sitrepd/current.json` 指针，不删除项目规则、服务数据或历史，也不结束任务。后续普通对话停止自动上报。
 
 ### 推荐分阶段命令流程
 
 请按阶段分开执行（不要将第 4 步与前几步一起复制执行，以免刚绑定就关闭追踪）：
 
-1. **一次性准备**（安装 Skill 并写入项目围栏指令）：
+1. **一次性准备**（安装 Skill 并写入或更新项目围栏指令）：
 
 ```sh
 sitrepd install-skill
@@ -117,8 +120,8 @@ sitrepd start "将认证令牌迁移为短时效 JWT" --project "认证服务" -
 3. **读取接力简报并跨 Agent 续报同一 `running` 任务**
 
 ```sh
-# 切换会话或 Agent 后先读取简报
-sitrepd resume
+# 切换会话或 Agent 后先读取压缩简报（需回看全部已采纳阶段明细与失败路径时改用 sitrepd resume --full）
+sitrepd resume --compact
 
 # Codex 与 Claude Code 续报同一个 running 任务
 sitrepd progress "完成刷新令牌链路梳理" --actor "codex" --detail "14 项认证集成测试验证轮换逻辑通过" --next "实现短时效签发"
@@ -161,7 +164,7 @@ node /opt/sitrepd/dist/src/cli.js start \
 随后在 Claude Code 中把下面提示词里的 `<DRILL_DIR>` 替换为上面打印出的唯一临时路径，不要假设另一个会话有相同的环境变量，并输入下列整行（若安装路径不同请同步替换 `/opt/sitrepd`）。Codex CLI 请将开头的 `/agent-report` 换成 `$agent-report`。由于这是一次独立的单次演练，提示词明确要求在验证后结案。
 
 ```text
-/agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），每条汇报命令都通过 node /opt/sitrepd/dist/src/cli.js 并显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 resume，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据，完成后提交 finish。
+/agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），每条汇报命令都通过 node /opt/sitrepd/dist/src/cli.js 并显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 resume --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据，完成后提交 finish。
 ```
 
 打开 [`http://127.0.0.1:4318/`](http://127.0.0.1:4318/) 在 L2 任务执行画布核对阶段框（阶段标题只显示名称和时间，SVG 虚线按节点紧致包边）和两条方案。练习任务未指定项目，在按项目展开和折叠的抽屉中归入**独立任务**（点项目标题进入 L1 项目任务树，点任务行直接进 L2 画布）。在 L1 点击项目卡片可进入画布，点眼睛按钮或右键可预览摘要。在 L2 点左上角项目面包屑返回 L1，`Esc` 优先关闭浮窗，再按一次适配全图，再按一次返回项目树。页面也支持 `?project=<name>`、`?project=<name>&task=<id>` 与旧 `?task=<id>`（同时传入时任务优先）。两个方案都应指向同一问题，各自的结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点在 L3 节点详情核对复测依据及可选的 `detail`、`files`，确认只有成功路径合流至完成节点。
