@@ -1,5 +1,6 @@
 import { elapsedLabel, preciseStamp } from './timing.js';
-import { agentTag, kind as typeName, outcomeTag, tone } from './tiles.js';
+import { agentTag, kind as typeName, outcomeTag, tone, topicLabel } from './tiles.js';
+import { t } from './i18n.js';
 import { parallel, type EventTree, type TreeNode } from './tree.js';
 import { button, el, icon } from './ui.js';
 
@@ -8,24 +9,25 @@ type Jump = (id: string) => void;
 function proof(text: string) {
   const result = el('span', 'muted');
   result.setAttribute('role', 'status');
-  const copy = button('copy', '复制验证依据', async () => {
+  const copy = button('copy', t('复制验证依据', 'Copy evidence'), async () => {
     try {
       await navigator.clipboard.writeText(text);
-      result.textContent = '已复制';
+      result.textContent = t('已复制', 'Copied');
     } catch {
-      result.textContent = '复制失败，请手动选择文字';
+      result.textContent = t('复制失败，请手动选择文字', 'Copy failed. Select the text manually.');
     }
-  }, icon('copy'), '复制');
+  }, icon('copy'), t('复制', 'Copy'));
   return el('section', 'proof',
-    el('div', 'line', el('b', '', '验证依据'), result, copy),
+    el('div', 'line', el('b', '', t('验证依据', 'Evidence')), result, copy),
     el('p', 'evidence', text));
 }
 
 function evolution(node: TreeNode, jump: Jump) {
   if (!node.children.length) return;
-  const name = node.event.type === 'problem' ? '排障方案对比'
-    : node.children.length > 1 ? '并行路径对比' : '后续进展';
-  const steps = el('section', 'evolution', el('b', '', name + '（共 ' + node.children.length + ' 条）'));
+  const name = node.event.type === 'problem' ? t('排障方案对比', 'Compare approaches')
+    : node.children.length > 1 ? t('并行路径对比', 'Parallel paths') : t('后续进展', 'Follow-up');
+  const count = node.children.length;
+  const steps = el('section', 'evolution', el('b', '', name + t(`（共 ${count} 条）`, ` (${count})`)));
   for (const child of node.children) {
     const { event_id, seq, text } = child.event;
     // Follow only this single path. A nested fork gets its own comparison.
@@ -71,18 +73,21 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
   const reference = 'ref' in event ? tree.nodes.get(event.ref) : undefined;
   let problem = parent;
   while (problem && problem.event.type !== 'problem') problem = problem.parent;
-  if (problem && problem !== parent) link('所属问题', problem);
+  const issue = t('所属问题', 'Related issue');
+  if (problem && problem !== parent) link(issue, problem);
   if (parent) {
-    const title = parent.event.type === 'problem' ? '所属问题'
-      : parent.event.type === 'ask' ? '原提问' : '上级节点';
-    link(node.related ? '相邻问题' : title, parent);
+    const title = parent.event.type === 'problem' ? issue
+      : parent.event.type === 'ask' ? t('原提问', 'Question') : t('上级节点', 'Parent');
+    link(node.related ? t('相邻问题', 'Adjacent issue') : title, parent);
   }
   if (reference && reference !== parent && reference !== problem) {
-    link(event.type === 'resolve' ? '修复的问题' : '答复的提问', reference);
+    link(event.type === 'resolve' ? t('修复的问题', 'Resolved issue') : t('答复的提问', 'Answered question'), reference);
   }
   if (closure) {
     const target = tree.nodes.get(closure.event_id);
-    if (target && target.parent !== node && target.parent?.parent !== node) link(closure.type === 'resolve' ? '查看修复' : '查看答复', target);
+    if (target && target.parent !== node && target.parent?.parent !== node) {
+      link(closure.type === 'resolve' ? t('查看修复', 'View fix') : t('查看答复', 'View answer'), target);
+    }
   }
   const above = parallel(node, -1);
   const below = parallel(node, 1);
@@ -91,13 +96,13 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
     function step(label: string, target?: TreeNode) {
       if (!target) return;
       const { event_id, seq, text } = target.event;
-      const item = button('branch-step', label + ' #' + seq, () => jump(event_id), label, '#' + seq);
+      const item = button('branch-step', label + ' #' + seq, () => jump(event_id), label, ' #' + seq);
       item.dataset.jump = event_id;
       item.title = text;
       siblings.append(item);
     }
-    step('↑ 上一路径', above);
-    step('↓ 下一路径', below);
+    step(t('↑ 上一路径', '↑ Previous lane'), above);
+    step(t('↓ 下一路径', '↓ Next lane'), below);
     links.append(siblings);
   }
   return links.hasChildNodes() ? links : undefined;
@@ -112,27 +117,30 @@ export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () =
   const elapsed = elapsedLabel(node, previous);
   const fix = closure?.type === 'resolve' ? closure : undefined;
   const evidence = 'evidence' in event ? event.evidence : fix?.evidence;
-  const back = button('', '上一节点', () => jump(previous.event.event_id), icon('back'), '上一节点');
-  const forward = button('', '下一节点', () => jump(next.event.event_id), '下一节点', icon('next'));
+  const prevLabel = t('上一节点', 'Previous node');
+  const nextLabel = t('下一节点', 'Next node');
+  const back = button('', prevLabel, () => jump(previous.event.event_id), icon('back'), prevLabel);
+  const forward = button('', nextLabel, () => jump(next.event.event_id), nextLabel, icon('next'));
   back.disabled = !previous;
   forward.disabled = !next;
   const received = el('time', '', preciseStamp(event.received_at));
   received.dateTime = event.received_at;
-  const signature = el('footer', 'signature', received, ' · ' + node.segment.name, ' · ' + event.actor,
-    'subagent' in event && event.subagent && ' · ' + event.subagent, ' · Agent 自报');
+  const topic = event.subtopic ?? event.session ?? topicLabel(node.segment);
+  const signature = el('footer', 'signature', received, ' · ' + topic, ' · ' + event.actor,
+    'subagent' in event && event.subagent && ' · ' + event.subagent, t(' · Agent 自报', ' · Agent report'));
   signature.title = signature.textContent!;
 
   return el('article', 'archive',
     el('div', 'line archive-head', el('span', 'tag', typeName(node)), el('strong', 'mono', '#' + event.seq),
-      elapsed && el('span', 'elapsed', elapsed), button('dismiss', '关闭详情', close, icon('close'))),
+      elapsed && el('span', 'elapsed', elapsed), button('dismiss', t('关闭详情', 'Close details'), close, icon('close'))),
     (node.outcome || 'subagent' in event) && el('div', 'line attribution', agentTag(event), outcomeTag(node)),
-    el('p', 'original', event.text),
-    event.detail && el('section', 'technical', el('b', '', '技术说明'), el('p', 'detail', event.detail)),
-    event.files?.length ? el('section', 'files', el('b', 'line', icon('file'), '涉及文件'),
+    el('section', 'summary', el('h2', '', t('总结', 'Summary')), el('p', 'original', event.text)),
+    event.detail && el('section', 'description', el('h2', '', t('详细描述', 'Description')), el('p', 'detail', event.detail)),
+    event.files?.length ? el('section', 'files', el('b', 'line', icon('file'), t('涉及文件', 'Files')),
       el('div', 'file-list', ...event.files.map(path => el('code', 'mono file-chip', path)))) : undefined,
-    fix && el('section', 'resolution', el('b', '', '最终修复方案'), el('p', '', fix.text)),
+    fix && el('section', 'resolution', el('b', '', t('最终修复方案', 'Resolution')), el('p', '', fix.text)),
     evidence && proof(evidence),
-    'next' in event && el('p', 'next-step', el('b', '', closure ? '当时的下一步' : '下一步'), event.next),
+    'next' in event && el('p', 'next-step', el('b', '', closure ? t('当时的下一步', 'Next at the time') : t('下一步', 'Next')), event.next),
     lineage(node, tree, jump), evolution(node, jump),
     el('div', 'line roam', back, forward), signature);
 }

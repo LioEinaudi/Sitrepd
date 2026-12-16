@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { chromium, type Locator, type Page } from 'playwright';
+import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 import type { ReportEvent } from '../src/protocol.js';
 
@@ -601,6 +602,9 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   const event = (await readTask(client, taskId)).events[6];
   assert.ok(event.type === 'resolve');
   assert.ok(event.detail && event.files?.length);
+  assert.equal(await panel.locator('.summary h2').innerText(), '总结');
+  assert.equal(await panel.locator('.summary .original').innerText(), event.text);
+  assert.equal(await panel.locator('.description h2').innerText(), '详细描述');
   assert.equal(await panel.locator('.detail').textContent(), event.detail);
   assert.deepEqual(await panel.locator('.file-chip').allTextContents(), event.files);
   assert.ok(!(await node(page, 'e07').textContent())!.includes(event.detail));
@@ -924,7 +928,8 @@ test('基础 v1 使用默认主题，ask/answer 单独展示于可选问答模�
   assert.ok((await panel.innerText()).includes(legacy[6].text));
   await panel.locator('[data-jump="e07"]').click();
   const legacyPanel = await inspector(page, 'e07');
-  assert.equal(await legacyPanel.locator('.technical, .files').count(), 0);
+  assert.equal(await legacyPanel.locator('.summary .original').innerText(), legacy[6].text);
+  assert.equal(await legacyPanel.locator('.description, .files').count(), 0);
 });
 
 test('嵌套方案按父节点分叉，跨层修复按原问题闭环，设置同步后仍保留选择', async t => {
