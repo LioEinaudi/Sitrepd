@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { SitrepClient } from '../src/client.js';
 import { parseEvent, type ReportEvent } from '../src/protocol.js';
-import { startService } from '../src/server.js';
+import { cliName, executable, prefix, startService } from './backend.js';
 
 const run = promisify(execFile);
 const bin = resolve('dist/src/cli.js');
@@ -25,8 +25,8 @@ async function fixture(t: TestContext) {
   const client = new SitrepClient({ port: service.port, dataDir });
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root };
   const cli = async (command: string, ...args: string[]) => {
-    const { stdout, stderr } = await run(process.execPath, [
-      bin, command, 'release', '--port', String(service.port), '--data-dir', dataDir, ...args,
+    const { stdout, stderr } = await run(executable, [
+      ...prefix(bin), command, 'release', '--port', String(service.port), '--data-dir', dataDir, ...args,
     ], { cwd: root, env, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
     return stdout.trim();
@@ -72,7 +72,7 @@ test('compact bounds 100 and 200 detailed progress reports while retaining every
     assert.ok(full.includes(milestone(1).detail));
     assert.ok(!compact.includes(milestone(1).detail));
     for (const text of [goal, url, '按标题跳转会误匹配', '重定向循环', '锚点失效', '图片组', '抽查缩略图',
-      '链接组', '重试短链', '抽检组', `省略较早 ${i - 5} 条进展`, 'sitrepd resume release --full']) {
+      '链接组', '重试短链', '抽检组', `省略较早 ${i - 5} 条进展`, cliName + ' resume release --full']) {
       assert.ok(compact.includes(text), text);
     }
     assert.ok(compact.endsWith(next));
@@ -165,8 +165,8 @@ test('resume and brief validate recent limits and only suggest compact above 30 
   assert.doesNotMatch(await resume(), /事件较多/);
   assert.ok(!('notice' in JSON.parse(await resume('--json'))));
   await add('progress', 'e31', '批次 31');
-  assert.match((await resume()).split('\n')[0], /事件较多.*sitrepd resume --compact/);
-  assert.match(JSON.parse(await resume('--json')).notice, /sitrepd resume --compact/);
+  assert.match((await resume()).split('\n')[0], new RegExp('事件较多.*' + cliName + ' resume --compact'));
+  assert.match(JSON.parse(await resume('--json')).notice, new RegExp(cliName + ' resume --compact'));
   for (const option of ['--compact', '--full']) assert.doesNotMatch(await resume(option), /事件较多/);
   const one = JSON.parse(await cli('brief', '--recent', '1', '--json'));
   assert.equal(one.mode, 'compact');

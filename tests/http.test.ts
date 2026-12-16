@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { readToken } from '../src/config.js';
-import { startService } from '../src/server.js';
+import { startService } from './backend.js';
 
 const first = {
   v: 1, task_id: 'http:demo', event_id: 'e1', base_version: 0, actor: 'test',

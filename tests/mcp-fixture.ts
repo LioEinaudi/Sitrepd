@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { StoredEvent, TaskState } from '../src/protocol.js';
-import { startService } from '../src/server.js';
+import { executable, mcpArgs, startService } from './backend.js';
 
 export async function mcpFixture(t: TestContext, count = 2, options: { staleSeconds?: number; demo?: boolean } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd-client-'));
@@ -20,8 +20,8 @@ export async function mcpFixture(t: TestContext, count = 2, options: { staleSeco
     await rm(dataDir, { recursive: true, force: true });
   });
   await Promise.all(clients.map((client) => client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: [fileURLToPath(new URL('../src/mcp.js', import.meta.url))],
+    command: executable,
+    args: mcpArgs(fileURLToPath(new URL('../src/mcp.js', import.meta.url))),
     env: { SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir },
   }))));
 
@@ -33,7 +33,7 @@ export async function mcpFixture(t: TestContext, count = 2, options: { staleSeco
       service = await startService({ dataDir, port, ...options });
     }
   }
-  return { port, clients, restart, dataDir };
+  return { port, pid: service.pid, clients, restart, dataDir };
 }
 
 export async function readTask(client: Client, task_id: string, after_seq?: number) {

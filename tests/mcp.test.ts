@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { startService } from '../src/server.js';
+import { executable, mcpArgs, prefix, startService } from './backend.js';
 import { getHealth, stopDaemon } from '../src/daemon.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 
@@ -34,8 +34,8 @@ test('MCP only bootstraps on opted-in writes, including the first run without a 
     const client = new Client({ name: 'bootstrap-' + option, version: '1' });
     try {
       await client.connect(new StdioClientTransport({
-        command: process.execPath,
-        args: [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'mcp',
+        command: executable,
+        args: [...prefix(fileURLToPath(new URL('../src/cli.js', import.meta.url))), 'mcp',
           '--port', String(addr.port), '--data-dir', dataDir, ...(option === 'flag' ? ['--auto-start'] : [])],
         env: { SITREPD_AUTO_START: option === 'env' ? '1' : '0' },
       }));
@@ -202,8 +202,8 @@ async function setup(t: TestContext, intercept: (
     await rm(dataDir, { recursive: true });
   });
   await client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: [fileURLToPath(new URL('../src/mcp.js', import.meta.url))],
+    command: executable,
+    args: mcpArgs(fileURLToPath(new URL('../src/mcp.js', import.meta.url))),
     env: { SITREPD_PORT: String(address.port), SITREPD_DATA_DIR: dataDir },
   }));
   return {

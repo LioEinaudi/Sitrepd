@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { readTask } from './mcp-fixture.js';
+import { executable, prefix } from './backend.js';
 
 const bin = resolve(JSON.parse(await readFile('package.json', 'utf8')).bin.sitrepd);
 
@@ -30,7 +31,7 @@ async function launch(t: TestContext, demo: false | 'zh' | 'en') {
 
   const args = demo ? ['serve', '--temp', '--demo', '--seed'] : ['--data-dir', dir];
   if (demo === 'en') args.push('--lang', 'en');
-  const child = spawn(process.execPath, [bin, ...args, '--port', port], {
+  const child = spawn(executable, [...prefix(bin), ...args, '--port', port], {
     env, windowsHide: true, timeout: 20_000,
   });
   const stopped = once(child, 'close');
@@ -58,8 +59,8 @@ test('省略子命令启动服务，sitrepd mcp 只输出协议并支持真实 S
   const errors: Error[] = [];
   client.onerror = error => errors.push(error);
   await client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: [bin, 'mcp', '--port', port, '--data-dir', dataDir],
+    command: executable,
+    args: [...prefix(bin), 'mcp', '--port', port, '--data-dir', dataDir],
   }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_task', 'report_event']);
@@ -129,8 +130,8 @@ test('两种演示的任务、分支、阶段边界和验收数字一致，英�
 test('--lang 仅用于播种演示且只允许 zh 或 en', async t => {
   const { env, port } = await launch(t, false);
   for (const flags of [['--lang', 'zh'], ['--seed', '--lang', 'fr']]) {
-    await assert.rejects(promisify(execFile)(process.execPath, [
-      bin, 'serve', '--temp', '--demo', '--port', port, ...flags,
+    await assert.rejects(promisify(execFile)(executable, [
+      ...prefix(bin), 'serve', '--temp', '--demo', '--port', port, ...flags,
     ], { env, windowsHide: true, timeout: 5000 }), { stderr: /--lang.*--seed.*zh.*en/ });
   }
 });
@@ -139,8 +140,8 @@ test('sitrepd replay 可在第 14 条暂停并单独续播第 15 条', async t =
   const { port, dataDir, env, url } = await launch(t, false);
   const state = async () => (await fetch(url + '/api/tasks/docs-move')).json();
   async function replay(...range: string[]) {
-    const { stdout } = await promisify(execFile)(process.execPath, [
-      bin, 'replay', 'demo/fusion.ndjson', ...range, '--port', port, '--data-dir', dataDir,
+    const { stdout } = await promisify(execFile)(executable, [
+      ...prefix(bin), 'replay', 'demo/fusion.ndjson', ...range, '--port', port, '--data-dir', dataDir,
     ], { env, windowsHide: true, timeout: 12_000 });
     return stdout.split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line));
   }

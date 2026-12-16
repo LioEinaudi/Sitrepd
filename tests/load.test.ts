@@ -42,7 +42,8 @@ test('two MCP clients, ten concurrent tasks with 100 consecutive reports each', 
   }));
   const elapsed = Math.round(performance.now() - started);
   const retries = posts >= sent && sent === confirmed ? posts - sent : '未能计数';
-  t.diagnostic(`MCP 写入 ${elapsed} ms，成功 ${confirmed}，失败 ${sent - confirmed}，服务收到 ${posts} 次 POST，额外请求 ${retries}`);
+  const transport = process.env.SITREPD_TEST_RUST ? '独立服务进程' : `服务收到 ${posts} 次 POST，额外请求 ${retries}`;
+  t.diagnostic(`MCP 写入 ${elapsed} ms，成功 ${confirmed}，失败 ${sent - confirmed}，${transport}`);
   for (const run of runs) if (run.status === 'rejected') throw run.reason;
   assert.equal(confirmed, 1000);
 

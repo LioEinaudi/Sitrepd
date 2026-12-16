@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { executable, prefix } from './backend.js';
 
 const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const begin = '<!-- sitrepd:begin -->';
@@ -19,7 +20,7 @@ function fixture(t: TestContext) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const cwd = join(home, 'workspace');
   mkdirSync(join(cwd, '.git'), { recursive: true });
-  const run = (...args: string[]) => execFileSync(process.execPath, [bin, 'init', ...args], {
+  const run = (...args: string[]) => execFileSync(executable, [...prefix(bin), 'init', ...args], {
     cwd, encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000,
     env: { HOME: home, USERPROFILE: home, TMP: home, TEMP: home, TMPDIR: home,
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
