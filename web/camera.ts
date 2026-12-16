@@ -56,6 +56,11 @@ export class Camera {
     delete this.stage.dataset.moving;
   }
 
+  hold() {
+    this.stop();
+    this.manual();
+  }
+
   flyTo(x: number, y: number, zoom: number, animate = true) {
     this.stop();
     const next = { x, y, zoom: limit(zoom) };
@@ -125,8 +130,7 @@ export class Camera {
       if (!dragging && distance(start, now) < 4) return;
       dragging = true;
       stage.classList.add('dragging');
-      this.manual();
-      this.stop();
+      this.hold();
       const { x, y, zoom } = this.view;
       const other = [...points.values()].find(p => p !== start);
       if (other) {
