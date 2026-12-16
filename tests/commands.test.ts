@@ -26,14 +26,14 @@ async function workspace(t: TestContext) {
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
     SSH_CONNECTION: 'test' };
   await run('git', ['init', '-q'], { cwd: dir, env, windowsHide: true });
-  const cli = async (...args: string[]) => {
+  const session = (task?: string) => async (...args: string[]) => {
     const { stdout, stderr } = await run(process.execPath, [bin, ...args],
-      { cwd: sub, env, windowsHide: true, timeout: 15000 });
+      { cwd: sub, env: { ...env, SITREPD_TASK: task }, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
     return stdout.trim();
   };
   const pointer = async () => JSON.parse(await readFile(join(dir, '.sitrepd', 'current.json'), 'utf8'));
-  return { cli, dir, dataDir, pointer };
+  return { cli: session(), session, dir, dataDir, pointer };
 }
 
 test('semantic CLI creates a managed task, replays exact events and hands off open and dropped paths', async t => {
@@ -167,6 +167,65 @@ async function trackedWorkspace(t: TestContext) {
   const report = (...args: string[]) => ws.cli(...args, '--port', String(service.port), '--data-dir', ws.dataDir);
   return { ...ws, service, client, report };
 }
+
+test('CLI sessions pin parallel reports despite a shared binding changing under them', async t => {
+  const { session, report, pointer, service, client } = await trackedWorkspace(t);
+  try {
+    const start = (id: string, ...args: string[]) => report('start', id, '--task', id, '--next', '核对', ...args);
+    await start('scratch', '--no-bind');
+    await assert.rejects(pointer(), { code: 'ENOENT' });
+    assert.match(await start('primary'), /--task=primary|SITREPD_TASK=primary/);
+    const original = await pointer();
+    const pinned = session('primary');
+    const detached = await start('experiment', '--no-bind');
+    assert.equal(JSON.parse(detached.split('\n')[0]).task_id, 'experiment');
+    assert.match(detached, /--task[ =]experiment/);
+    assert.deepEqual(await pointer(), original);
+
+    assert.match(await start('review'), /primary.*--no-bind/);
+    await report('ask', '是否发布', '--next', '等待决定');
+    assert.match(await start('release'), /review.*--no-bind/);
+    const current = await pointer();
+    assert.equal(current.task_id, 'release');
+    const progress = ['progress', '核对通过', '--next', '汇总'];
+    const replies = await Promise.all([
+      pinned(...progress, '--subagent', 'links'),
+      session('experiment')(...progress, '--subtopic', '新阶段'),
+      report(...progress),
+    ]);
+    assert.deepEqual(replies.map(line => JSON.parse(line).task_id), ['primary', 'experiment', 'release']);
+    assert.equal(JSON.parse(await pinned('resume', '--json')).task_id, 'primary');
+    assert.equal(JSON.parse(await pinned('resume', 'release', '--json')).task_id, 'release');
+    assert.equal(JSON.parse(await pinned(...progress, '--task', 'experiment')).task_id, 'experiment');
+    assert.deepEqual(await pointer(), current, 'a different task must not write its phase to the binding');
+
+    const invalid = session('invalid id');
+    assert.equal(JSON.parse(await invalid(...progress, '--task', 'primary')).task_id, 'primary');
+    await assert.rejects(invalid(...progress), /SITREPD_TASK|task_id/);
+    await assert.rejects(report(...progress, '--subagent', 'unbound'), /--task.*SITREPD_TASK/);
+    assert.equal((await client.get('release')).version, 2);
+  } finally {
+    await service.close();
+  }
+});
+
+test('CLI refuses branch attempts to finish, ask or answer without moving the task cursor', async t => {
+  const { report, service, client } = await trackedWorkspace(t);
+  try {
+    await report('start', '检查报告', '--task', 'owner', '--next', '复核');
+    const deny = async (...args: string[]) => {
+      const before = await client.get('owner');
+      await assert.rejects(report(...args, '--task', 'owner', '--subagent', 'reviewer'), /403.*SUBAGENT_FORBIDDEN/);
+      assert.deepEqual(await client.get('owner'), before);
+    };
+    await deny('finish', '已完成', '--evidence', '检查通过');
+    await deny('ask', '现在发布吗', '--next', '等待答复');
+    await report('ask', '现在发布吗', '--event-id', 'publish', '--next', '等待答复');
+    await deny('answer', '同意', '--ref', 'publish', '--next', '发布');
+  } finally {
+    await service.close();
+  }
+});
 
 test('untrack removes only the validated binding, preserving history and neighboring files', async t => {
   const { cli, dir, pointer, report, client, service } = await trackedWorkspace(t);
