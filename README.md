@@ -12,6 +12,8 @@
 
 **English** | [简体中文](docs/zh/README.md)
 
+[Optional Rust backend](docs/rust-migration.md) · [Performance comparison](docs/benchmark.md)
+
 [Project Map (Light)](docs/project-map.png) · [Project Map (Dark)](docs/project-map-dark.png) · [Execution Canvas (Light)](docs/dashboard.png) · [Execution Canvas (Dark)](docs/dashboard-dark.png) · [Host Setup & Skill](docs/hosts.md) · [Event Protocol](docs/protocol.md) · [Step-by-Step Demo](demo/README.md) · [Verification](docs/verification.md)
 
 </div>
