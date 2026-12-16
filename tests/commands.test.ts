@@ -94,6 +94,72 @@ test('semantic CLI creates a managed task, replays exact events and hands off op
   }
 });
 
+test('start groups tasks by project, preserves explicit retries and hands off project ancestry', async t => {
+  const { cli, dataDir, pointer } = await workspace(t);
+  const service = await startService({ port: 0, dataDir });
+  try {
+    const { port } = service;
+    const endpoint = ['--port', String(port), '--data-dir', dataDir];
+    const start = (id: string, ...args: string[]) => cli('start', id, '--task', id,
+      '--event-id', 'init', '--next', '验收', ...endpoint, ...args);
+    const project = '帮助中心重构';
+    await start('legacy');
+    await start('baseline', '--project', project, '--subtopic', '盘点', '--actor', 'writer');
+    assert.equal((await pointer()).project, project);
+    await start('release', '--parent-task', 'baseline');
+    assert.deepEqual(await pointer(), { task_id: 'release', project, actor: 'agent', port, data_dir: dataDir });
+    await cli('progress', '发布完成', '--subtopic', '回归', '--next', '检查');
+    assert.partialDeepStrictEqual(JSON.parse(await cli('resume', '--json')), {
+      project, parent_task: 'baseline', subtopic: '回归', base_version: 2,
+    });
+    const brief = await cli('brief');
+    assert.match(brief, /项目 · 帮助中心重构/);
+    assert.match(brief, /父任务 · baseline/);
+    assert.match(brief, /当前阶段 · 回归/);
+    await assert.rejects(cli('progress', '追加', '--project', 'other', '--next', '继续'), /--project/);
+    await assert.rejects(cli('progress', '追加', '--parent-task', 'baseline', '--next', '继续'), /--parent-task/);
+    await assert.rejects(start('invalid', '--parent-task', 'baseline', '--project', 'other'), /INVALID_PARENT_TASK/);
+    assert.equal((await pointer()).task_id, 'release');
+    await start('new', '--project', 'other');
+    assert.equal((await pointer()).project, 'other');
+    const retry = await start('release', '--parent-task', 'baseline');
+    assert.equal(JSON.parse(retry.split('\n')[0]).duplicate, true);
+    assert.equal((await pointer()).project, project);
+    await assert.rejects(start('release', '--project', 'other', '--parent-task', 'baseline'), /EVENT_ID_CONFLICT/);
+    assert.equal(JSON.parse((await start('legacy')).split('\n')[0]).duplicate, true);
+    assert.equal((await pointer()).project, undefined);
+    await cli('use', 'release');
+    assert.equal((await pointer()).project, project);
+    await cli('use', 'legacy');
+    assert.equal((await pointer()).project, undefined);
+    assert.doesNotMatch(await cli('resume'), /- (项目|父任务) ·/);
+  } finally {
+    await service.close();
+  }
+});
+
+test('new starts inherit only the project on the selected service and can replace malformed bindings', async t => {
+  const { cli, dir, dataDir, pointer } = await workspace(t);
+  const service = await startService({ port: 0, dataDir });
+  try {
+    const start = (...args: string[]) => cli('start', '迁移', '--next', '验收',
+      '--data-dir', dataDir, '--port', String(service.port), ...args);
+    await start('--project', 'docs');
+    await start();
+    const data = await pointer();
+    assert.equal(data.project, 'docs');
+    const path = join(dir, '.sitrepd', 'current.json');
+    for (const invalid of [JSON.stringify({ ...data, port: service.port === 5180 ? 5181 : 5180 }),
+      JSON.stringify({ ...data, data_dir: join(dataDir, 'other') }), '{bad']) {
+      await writeFile(path, invalid);
+      await start();
+      assert.equal((await pointer()).project, undefined);
+    }
+  } finally {
+    await service.close();
+  }
+});
+
 test('parallel CLI sub-agents rebase rejected versions without dropping or duplicating events', async t => {
   const { cli, dataDir } = await workspace(t);
   const service = await startService({ port: 0, dataDir });

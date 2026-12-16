@@ -6,15 +6,15 @@ sitrepd serve --temp --demo --seed [--port 4317] [--stale-seconds 1800]
 sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd down | status [--port 4317] [--data-dir 目录]
-sitrepd use <task_id> [--actor 名称] [--subtopic 主题] [--workspace 目录]
+sitrepd use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
 sitrepd resume | brief [task_id] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
-sitrepd start <目标> --next <下一步> [--task ID] [--open | --no-open]
+sitrepd start <目标> --next <下一步> [--task ID] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
 sitrepd progress | problem | decision | ask <文本> --next <下一步>
 sitrepd resolve <文本> --ref <问题 ID> --evidence <依据> --next <下一步>
 sitrepd answer <文本> --ref <提问 ID> --next <下一步>
 sitrepd finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
-  上报选项  --task --actor --subtopic --detail --files a,b --event-id --base-version
-            --parent --subagent --outcome adopted|dropped（按事件类型）
+  上报选项  --task --actor --subtopic 阶段 --detail --files a,b --event-id --base-version
+            --parent 父节点ID --subagent --outcome adopted|dropped（按事件类型）
             --workspace --data-dir --port
 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
 sitrepd install-skill [--claude] [--codex] [--all] [--project 目录]
