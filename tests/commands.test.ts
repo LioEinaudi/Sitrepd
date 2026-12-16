@@ -192,6 +192,93 @@ test('untrack removes only the validated binding, preserving history and neighbo
   }
 });
 
+test('resume hands the same running task to another actor and preserves pending questions', async t => {
+  const { pointer, report, client, service } = await trackedWorkspace(t);
+  try {
+    await report('start', '迁移文档', '--task', 'move', '--actor', 'codex', '--next', '选择新链接');
+    await report('decision', '标题不唯一', '--outcome', 'dropped', '--next', '验证编号');
+    const running = await report('resume');
+    assert.match(running, /--actor/);
+    assert.match(running, /标题不唯一/);
+    assert.doesNotMatch(running, /sitrepd start/);
+    assert.partialDeepStrictEqual(JSON.parse(await report('brief', '--json')), {
+      task_id: 'move', ended: false, follow_up_hint: null, status: 'running', base_version: 2,
+    });
+    await report('progress', '按编号验证通过', '--actor', 'claude-code', '--next', '确认上线');
+    const task = await client.get('move');
+    assert.equal(task.status, 'running');
+    assert.deepEqual(task.events.map(e => e.actor), ['codex', 'codex', 'claude-code']);
+    assert.equal((await pointer()).task_id, 'move');
+    await report('ask', '现在上线吗？', '--event-id', 'when', '--actor', 'claude-code', '--next', '等待确认');
+    const waiting = await report('brief');
+    assert.match(waiting, /--actor/);
+    assert.match(waiting, /--ref when/);
+    assert.doesNotMatch(waiting, /sitrepd start/);
+    assert.partialDeepStrictEqual(JSON.parse(await report('resume', '--json')), {
+      status: 'waiting', pending_ask: { event_id: 'when' }, ended: false, follow_up_hint: null,
+    });
+  } finally {
+    await service.close();
+  }
+});
+
+test('resume suggests a linked follow-up only for a terminal task selected by the workspace pointer', async t => {
+  const { pointer, report, client, service } = await trackedWorkspace(t);
+  try {
+    for (const result of ['cancelled', 'failed', 'done']) {
+      const id = 'task-' + result;
+      const project = result === 'cancelled' ? null : '文档 QA';
+      await report('start', '检查文档', '--task', id, '--next', '运行测试', ...(project ? ['--project', project] : []));
+      await report('finish', '结束检查', '--result', result, '--evidence', '已复核');
+      const brief = JSON.parse(await report('resume', '--json'));
+      assert.partialDeepStrictEqual(brief, {
+        task_id: id, status: result, ended: true, base_version: 2, follow_up_hint: { parent_task: id, project },
+      });
+      const command: string = brief.follow_up_hint.command;
+      const expected = 'sitrepd start "<新目标>"' + (project ? ` --project "${project}"` : '') +
+        ` --parent-task "${id}" --actor "<your-agent>" --next "<第一步>"`;
+      assert.ok(command.startsWith(expected), command);
+      if (!project) assert.doesNotMatch(command, /--project/);
+      const markdown = await report('brief');
+      const header = markdown.split('## 阶段进展')[0];
+      assert.ok(header.includes(command));
+      assert.match(header, /sitrepd untrack/);
+      assert.equal((await pointer()).task_id, id);
+    }
+    assert.partialDeepStrictEqual(JSON.parse(await report('resume', 'task-done', '--json')), {
+      ended: true, follow_up_hint: null,
+    });
+    assert.doesNotMatch(await report('brief', 'task-failed'), /sitrepd start|sitrepd untrack/);
+    assert.equal((await client.list()).length, 3, 'reading a handoff must not start a task');
+    const { follow_up_hint: hint } = JSON.parse(await report('resume', '--json'));
+    await report('start', '发布文档', '--parent-task', hint.parent_task, '--project', hint.project,
+      '--actor', 'claude-code', '--next', '检查上线结果');
+    const next = await pointer();
+    assert.notEqual(next.task_id, hint.parent_task);
+    assert.partialDeepStrictEqual(await client.get(next.task_id), {
+      parent_task: 'task-done', project: '文档 QA', actor: 'claude-code', status: 'running',
+    });
+    assert.equal((await client.get('task-done')).version, 2);
+  } finally {
+    await service.close();
+  }
+});
+
+test('resume keeps untrusted project names in data and out of the shell template', async t => {
+  const { report, service } = await trackedWorkspace(t);
+  try {
+    const project = '报告 "$(example)" `test`\n# 标题';
+    await report('start', '整理文档', '--project', project, '--task', 'notes', '--next', '核对');
+    await report('finish', '已核对', '--evidence', '4/4');
+    const { follow_up_hint: hint } = JSON.parse(await report('brief', '--json'));
+    assert.equal(hint.project, project);
+    assert.match(hint.command, /--project "<原项目名>" --parent-task "notes"/);
+    assert.doesNotMatch(hint.command, /example|test|[\r\n]/);
+  } finally {
+    await service.close();
+  }
+});
+
 test('parallel CLI sub-agents rebase rejected versions without dropping or duplicating events', async t => {
   const { cli, dataDir } = await workspace(t);
   const service = await startService({ port: 0, dataDir });
