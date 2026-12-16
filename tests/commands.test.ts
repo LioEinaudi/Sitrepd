@@ -357,6 +357,8 @@ test('resume selects an explicit ID, a binding or one active task and otherwise 
     assert.deepEqual(await pointer(), { task_id: 'first', actor: 'reviewer', port, data_dir: dataDir, subtopic: '准备' });
     assert.match(await cli('resume'), /--ref ask1/);
     assert.equal(JSON.parse(await cli('resume', 'second', '--json')).task_id, 'second');
+    assert.match(await cli('resume', 'second'), /--task=second.*--actor/);
+    assert.equal((await pointer()).task_id, 'first', 'a lookup must not rebind the workspace');
     assert.match(await cli('status'), /工作区任务 first · waiting/);
     await cli('use', 'second', '--workspace', dir);
     assert.partialDeepStrictEqual(JSON.parse(await cli('resume', '--json')), {
