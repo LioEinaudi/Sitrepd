@@ -15,7 +15,7 @@ sitrepd use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
 sitrepd resume | brief [task_id] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
   只读交接。进行中用自己的 --actor 续报，绑定任务已结案时提示用 --parent-task 续单。
 sitrepd start <目标> --next <下一步> [--task ID] [--no-bind] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
-  并行任务用 --no-bind 保留工作区绑定。start 未传 --task 且未设置 SITREPD_TASK 时生成新 ID。
+  并行任务用 --no-bind 保留工作区绑定。start 忽略 SITREPD_TASK，未传 --task 时生成新 ID。
 sitrepd progress | problem | decision | ask <文本> --next <下一步>
 sitrepd resolve <文本> --ref <问题 ID> --evidence <依据> --next <下一步>
 sitrepd answer <文本> --ref <提问 ID> --next <下一步>

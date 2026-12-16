@@ -187,7 +187,7 @@ export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
   if (brief.service_hint) lines.push('', '> ' + brief.service_hint);
   if (brief.follow_up_hint) {
     lines.push('', '> [!IMPORTANT]', '> **工作区绑定任务已结案。** 有新工作时，请在同一工作区和服务上续单。',
-      '> 替换占位符后执行。若已设置 `SITREPD_TASK`，请先清除或用 `--task` 指定新 ID。',
+      '> 替换占位符后执行。start 会生成新 ID，续报时使用新任务的 `--task` 或更新 `SITREPD_TASK`。',
       '>', '> ```sh', '> ' + brief.follow_up_hint.command, '> ```', '>',
       `> 若不再需要持续追踪，请运行 \`${brief.follow_up_hint.untrack_command}\`。`, '');
   } else if (brief.handoff_command) {

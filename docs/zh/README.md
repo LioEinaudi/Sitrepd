@@ -59,9 +59,9 @@ node dist/src/cli.js status
 node dist/src/cli.js down
 ```
 
-- **`sitrepd up [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 按需静默启动或复用匹配的本地实例（默认不弹窗），在数据目录维护 `daemon.json` 与 `daemon.log`。`GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at` 与 `version`（兼容省略 `version` 的旧响应）。若检测到版本不同或缺失，会提示执行 `sitrepd restart`。
+- **`sitrepd up [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 按需静默启动或复用匹配的本地实例（默认不弹窗），在数据目录维护 `daemon.json` 与 `daemon.log`。`GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`up` 同时展示版本和构建指纹，任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
 - **`sitrepd restart [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 离线时直接启动托管服务。在线时先核验身份，只重启对应的托管服务，不停止前台 `serve` 进程。
-- **`sitrepd status`** — 显示在线服务信息、当前工作区绑定任务以及近期任务。发现 `/api/health` 版本不同或缺失时提示执行 `sitrepd restart`。
+- **`sitrepd status`** — 显示在线服务信息（含版本和构建指纹）、当前工作区绑定任务以及近期任务。发现 `/api/health` 的 `version` 或 `build` 缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
 - **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 `sitrepd` 实例。
 - **前台运行** — 原有的 `npm run dev`、`npm start`、`npm run demo`、`npm run demo:en`、`sitrepd serve`（加 `--temp --demo --seed` 及可选 `--lang en` 启动 24 条演示）和 `sitrepd replay` 均继续保留。
 
@@ -83,7 +83,7 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 | `--demo` | — | 给本次画布加“模拟数据”标记，手动回放时使用单独的演示目录 |
 | `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报 |
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关 |
-| `--task` | `SITREPD_TASK` | 仅用于 CLI 的目标任务 ID，优先级依次为 `--task`、`SITREPD_TASK` 和工作区指针，MCP 则直接在参数中传 `task_id`。显式 `--task` 优先，仅在实际采用无效 `SITREPD_TASK` 时才报错。后续上报用 `--task` 或 `SITREPD_TASK` 固定任务时绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`start` 仅在两者都未设时自动生成新 ID。续单前先清除旧 `SITREPD_TASK` 或显式传新 `--task` |
+| `--task` | `SITREPD_TASK` | 仅用于 CLI 后续命令的目标任务 ID，优先级依次为 `--task`、`SITREPD_TASK` 和工作区指针，MCP 则直接在参数中传 `task_id`。显式 `--task` 优先，仅在实际采用无效 `SITREPD_TASK` 时才报错。后续上报用 `--task` 或 `SITREPD_TASK` 固定任务时绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`start` 永远忽略 `SITREPD_TASK`（即使值无效也不阻止），仅显式 `--task` 指定 ID，否则总是新建。若 `SITREPD_TASK` 不同，`start` 会输出提醒，说明它仅影响后续上报与 `resume`，后续仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID |
 | `--auto-start`（`dist/src/cli.js mcp`） | `SITREPD_AUTO_START` | 默认关闭。使用 `sitrepd mcp` / `node dist/src/cli.js mcp` 时传 `--auto-start`，直接启动 `dist/src/mcp.js` 入口时设 `SITREPD_AUTO_START=1`，仅在 `report_event` 遇到连接拒绝时自举本地服务 |
 
 ### 统一 CLI
@@ -92,10 +92,10 @@ CLI 汇报命令和 MCP 适配器统一经由本机 HTTP 接口和 `write.token`
 
 | 命令 | 用途 |
 |---|---|
-| `sitrepd up` / `restart` / `down` / `status` | 按需启动或复用托管服务、离线直接启动或在线重启核验后的托管实例、查看状态与版本提示、核对身份后停止托管实例 |
+| `sitrepd up` / `restart` / `down` / `status` | 按需启动或复用托管服务、离线直接启动或在线重启核验后的托管实例、查看状态与版本指纹提示、核对身份后停止托管实例 |
 | `sitrepd install-skill [--all\|--claude\|--codex] [--project <目录>]` | 仅安装或同步 `agent-report` `SKILL.md` 到 Claude Code 和 Codex 全局目录（默认 `--all`）或指定项目目录路径（注意区分 `start --project <项目名>`），不改动其他 Skill、宿主配置或项目指令 |
 | `sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]` | 在指定目录或当前目录向上找到最近 Git 根（无 Git 则用所选目录），默认创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏追踪指令，跳过已最新内容，保留其余规则；支持 `--agents` / `--claude` 与 `--dry-run`，不创建指针也不启动追踪 |
-| `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--no-bind] [--open]` | 按需拉起服务，未设 `--task` 和 `SITREPD_TASK` 时生成新 ID，可选归入项目或关联前置任务，并绑定 `.sitrepd/current.json`。并行任务传 `--no-bind` 与新 `--task` 保留主绑定 |
+| `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--no-bind] [--open]` | 按需拉起服务，永远忽略 `SITREPD_TASK`，仅显式传 `--task` 时指定 ID，否则总是新建，可选归入项目或关联前置任务，并绑定 `.sitrepd/current.json`。并行任务传 `--no-bind` 与新 `--task` 保留主绑定 |
 | `sitrepd use <task_id>` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
 | `sitrepd resume [task_id] [--json]`（别名 `brief`） | 只读输出结构化交接简报（从不建单），汇总阶段成果、`dropped` 分支、未解问题、待答、`next` 与活跃子代理；`--json` 附带 `recent`、`active_subagents`、`handoff_command`、`ended` 与 `follow_up_hint` |
@@ -109,15 +109,15 @@ CLI 汇报命令和 MCP 适配器统一经由本机 HTTP 接口和 `write.token`
 
 - **项目与前置任务** — `start` 可选传入 `--project <项目名>` 和 `--parent-task <任务ID>`（注意区分指定目录的 `install-skill --project <目录>`）。`--parent-task` 必须指向已存在的任务，双方都填项目时须一致，否则返回 `409 INVALID_PARENT_TASK`。未设项目的任务归入**独立任务**。任务内事件分叉用后续命令的 `--parent`（协议字段 `parent_id`），不要与 `--parent-task` 混用。
 - **工作区绑定与并行任务**
-  - **指针文件** — 未加 `--no-bind` 的 `start` 以及 `use` 会在 Git 根或 `--workspace` 下写入 `.sitrepd/current.json`（含 `task_id`、`port`、`data_dir`、`actor`、`subtopic`、`project`）。在 Git 仓库中会向本地 `.git/info/exclude` 追加 `/.sitrepd/`，不改 `.gitignore`，并依赖 `git` 校验已忽略。
-  - **新任务与并行任务** — `start` 在未指定 `--task` 且未设 `SITREPD_TASK` 时生成新 ID，绝不按指针选服务或复用旧 ID。开并行任务时用 `start --no-bind --task <new-id>`，保留原有主绑定。普通 `start` 若从另一个 `running`/`waiting` 任务改绑，会打印原任务 ID。
+  - **指针文件** — 未加 `--no-bind` 的 `start` 以及 `use` 会在 Git 根或 `--workspace` 下写入 `.sitrepd/current.json`（含 `task_id`、`port`、`data_dir`、`actor`、`subtopic`、`project`）。在 Git 仓库中会向本地 `.git/info/exclude` 追加 `/.sitrepd/`，不改 `.gitignore`，并依赖 `git` 校验已忽略。指针锁持有者退出或锁文件超过 15 秒时会自动回收。
+  - **新任务与并行任务** — `start` 永远忽略 `SITREPD_TASK`（即使旧值无效也不阻止），仅显式传 `--task` 时指定 ID，否则总是新建。若 `SITREPD_TASK` 与本次任务不同，`start` 会输出提醒，说明它仅影响后续上报与 `resume`，后续仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。`start` 绝不按指针选服务或复用旧 ID。开并行任务时用 `start --no-bind --task <new-id>`，保留原有主绑定。普通 `start` 若从另一个 `running`/`waiting` 任务改绑，会打印原任务 ID。
   - **阶段同步** — 主干显式传 `--subtopic` 切换阶段时，仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针。后续省略 `--subtopic` 时优先沿用服务端当前阶段。
   - **停止追踪** — `sitrepd init` 不创建指针、不开启追踪。`sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` 按端口与数据目录核对绑定，仅删除校验通过的 `.sitrepd/current.json`，不改动项目规则、服务数据、历史或任务状态。
 - **服务与任务 ID 解析**
   - **服务选择** — `up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报（`--task` 或 `SITREPD_TASK`）以及固定目标的 `resume`/`brief`（位置 ID 或 `SITREPD_TASK`）均独立选择服务，绝不从指针继承 `port` 或 `data_dir`。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。未固定的续报保持原工作区绑定。
   - **项目沿用** — `start` 确定目标服务后，若指针的端口与数据目录完全匹配，会沿用其中的 `project`（显式 `--project` 优先）。`--parent-task` 从不自动沿用。
-  - **任务 ID 优先级** — CLI 上报按 `显式 --task` > `SITREPD_TASK` > `同服务工作区指针` 解析。显式 `--task` 优先，仅在实际采用 `SITREPD_TASK` 且值无效时才报错。
-  - **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`SITREPD_TASK` 仅对 CLI 生效，MCP 始终在 JSON 参数中传 `task_id`。发起续单前请清除旧 `SITREPD_TASK` 或显式传新 `--task`。
+  - **任务 ID 优先级** — CLI 后续上报按 `显式 --task` > `SITREPD_TASK` > `同服务工作区指针` 解析。显式 `--task` 优先，仅在实际采用 `SITREPD_TASK` 且值无效时才报错。`start` 永远忽略 `SITREPD_TASK`。
+  - **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`SITREPD_TASK` 仅对 CLI 生效，MCP 始终在 JSON 参数中传 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。
   - **子代理必填目标** — CLI 命令携带 `--subagent` 时必须显式提供 `--task` 或 `SITREPD_TASK`，不得从共享指针推断任务 ID。
 - **交接简报（`resume`）与命令模板**
   - **只读与目标选择** — `resume`（别名 `brief`）只读且不建单，依次按 `显式位置 task_id` > `SITREPD_TASK` > `同服务指针` 定位。传位置 ID 或设 `SITREPD_TASK` 固定目标时独立选择服务，不从指针继承 `port` 或 `data_dir`。仍未命中时若仅有单个 `running`/`waiting` 任务则自动选中，否则列出候选。显式位置 `task_id` 优先（仅在实际采用无效 `SITREPD_TASK` 时报错），且查历史时不提示续单。
@@ -164,7 +164,7 @@ sitrepd install-skill
 重启完成后刷新浏览器页面，加载最新的画布资源。在源码目录操作且未将 `sitrepd` 加入 `PATH` 时，用 `node dist/src/cli.js` 替代 `sitrepd`，依次执行 `node dist/src/cli.js restart` 和 `node dist/src/cli.js install-skill`。
 
 - **`sitrepd restart`** — 离线时直接启动托管服务。在线时先核验托管实例身份，只重启对应的托管服务，不停止前台 `serve` 进程。支持 `--port`、`--data-dir`、`--stale-seconds` 以及 `--open` 或 `--no-open`。
-- **健康检查版本校验** — `GET /api/health` 包含 `version` 字段，兼容省略 `version` 的旧响应。`sitrepd up` 和 `sitrepd status` 发现版本不同或缺失时，会提示执行 `sitrepd restart`。
+- **健康检查版本与指纹校验** — `GET /api/health` 同时包含 `version` 和 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖），兼容省略任一字段的旧服务。`sitrepd up` 和 `sitrepd status` 会同时展示版本和指纹，发现任一缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
 
 ## 接入主 Agent 与子 Agent
 
@@ -184,7 +184,7 @@ sitrepd install-skill
   - **CLI 与 MCP 分工**：主 Agent 与子 Agent 均可通过 CLI 或 MCP（`report_event`、`get_task`）上报。MCP 需显式传 `task_id` 和 `actor`；不同于 CLI `resume`，MCP `get_task` 直接返回原始快照（含可选 `subagent_states`）与完整原始 `events`，不处理指针，也不生成交接提示或命令模板。
 - **`waiting` 与已结案任务续单**
   - **任务处于 `waiting`**：仅由主 Agent 等待用户在原宿主会话给出真实答复，再用 `answer --ref <id>` 记录，不得虚构答复或直接提 `progress`。
-  - **绑定任务已结束（`done` / `failed` / `cancelled`）**：出现实质新工作时，按简报提示关联续单：`unset SITREPD_TASK && sitrepd start "<新目标>" --project "<原项目>" --parent-task "<上个任务ID>" --actor "<your-agent>" --next "<第一步>"`（也可显式传新 `--task "<新任务ID>"`；原任务无项目时省略 `--project`，同服务下也可省略 `--project` 直接沿用匹配指针）。
+  - **绑定任务已结束（`done` / `failed` / `cancelled`）** — 出现实质新工作时，按简报提示执行 `sitrepd start "<新目标>" --project "<原项目>" --parent-task "<上个任务ID>" --actor "<your-agent>" --next "<第一步>"` 关联续单（也可显式传新 `--task "<新任务ID>"`）。原任务无项目时省略 `--project`，同服务下也可省略 `--project` 直接沿用匹配指针。`start` 会忽略旧 `SITREPD_TASK`，无需先清除该变量，但后续上报与 `resume` 仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。
   - **只读保障**：`resume` 从不建单，显式传位置 `task_id` 查阅历史时也不会提示续单。
 - **保持 `running` 与随时停报**
   - **迭代期间保持 `running`**：单次回复、阶段交付或提交用 `progress` 汇报，附上 `--detail` 验证结果与 `--next`。
@@ -225,12 +225,10 @@ sitrepd start "排查对账单 PDF 分页" --task "invoice-pdf" --no-bind --proj
 sitrepd progress "修复表格分页重叠" --task "invoice-pdf" --actor "claude-code" --next "重新导出样例核验"
 ```
 
-下面这条续单命令仅在工作区绑定任务已结束（`done`、`failed` 或 `cancelled`）且有实质新工作时单独执行。请将 `"<previous_task_id>"` 替换为实际的上一任务 ID，先清除旧 `SITREPD_TASK`（仅用于 CLI）或显式传新 `--task`，切勿与上面的 `running` 命令整块复制运行，避免误建新任务。
+下面这条续单命令仅在工作区绑定任务已结束（`done`、`failed` 或 `cancelled`）且有实质新工作时单独执行。请将 `"<previous_task_id>"` 替换为实际的上一任务 ID，切勿与上面的 `running` 命令整块复制运行，避免误建新任务。`start` 永远忽略旧 `SITREPD_TASK`，无需先清除该变量，但后续上报与 `resume` 仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。
 
 ```sh
 # 仅限绑定任务已终态（done/failed/cancelled）时关联续单
-# 先清除旧 SITREPD_TASK（仅用于 CLI），或显式传 --task "<new_task_id>"
-unset SITREPD_TASK
 sitrepd start "补充死信告警规则" --project "支付系统" --parent-task "<previous_task_id>" --actor "claude-code" --next "梳理告警阈值"
 ```
 
