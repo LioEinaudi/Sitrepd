@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { parseEvent, type StoredEvent } from '../src/protocol.js';
 import { curve, layoutTree, type Box, type Edge } from '../web/layout.js';
 import { buildTree } from '../web/tree.js';
+import { interleaved } from './interleaved.js';
 
 const sample = readFileSync('demo/fusion.ndjson', 'utf8').trim().split(/\r?\n/).map((line, i) => ({
   ...parseEvent(JSON.parse(line)), seq: i + 1, received_at: new Date(i).toISOString(),
@@ -40,7 +41,11 @@ function checkLayout({ tiles, edges, frames, bounds }: Layout) {
   for (const [i, frame] of frames.entries()) {
     if (i) assert.ok(right(frames[i - 1]) < frame.x);
     assert.ok(right(frame) <= right(bounds));
-    assert.equal(bottom(frame), bottom(bounds));
+    assert.ok(frame.y >= bounds.y && bottom(frame) <= bottom(bounds));
+    const inside = visible.filter(t => t.node.segment === frame.segment);
+    const narrow = inside[0].width === 114;
+    assert.equal(frame.y, Math.min(...inside.map(t => t.y)) - (narrow ? 58 : 78));
+    assert.equal(bottom(frame), Math.max(...inside.map(bottom)) + (narrow ? 20 : 38));
   }
   for (const [i, a] of visible.entries()) {
     const frame = frames.find(f => f.segment === a.node.segment)!;
@@ -50,6 +55,7 @@ function checkLayout({ tiles, edges, frames, bounds }: Layout) {
         `节点 #${a.node.event.seq} 与 #${b.node.event.seq} 重叠`);
     }
     const incoming = edges.filter(e => e.to === a);
+    assert.equal(new Set(incoming.map(e => e.inlet ?? .5)).size, incoming.length, '入边箭头不能重叠');
     if (a.node.parent) assert.equal(incoming.length, 1);
     if (i) assert.ok(incoming.length > 0, `#${a.node.event.seq} 无入边`);
     if (a.node.outcome === 'dropped' && !a.node.children.length) assert.ok(!edges.some(e => e.from === a));
@@ -63,6 +69,13 @@ function checkLayout({ tiles, edges, frames, bounds }: Layout) {
     if (kind === 'merge') {
       assert.equal(from.node.outcome, 'adopted');
       assert.equal(to, visible.find(t => t.node.event.seq > from.node.event.seq && !t.node.parent));
+      if (edge.via !== undefined) {
+        assert.ok(edge.via >= 0 && edge.via <= bottom(bounds));
+        assert.ok(edge.exit! >= right(from) && edge.exit! < to.x);
+        const bypass = edge.via;
+        assert.ok(!visible.some(t => t.x >= edge.exit! && t.x < to.x && t.y <= bypass && bottom(t) >= bypass),
+          '跨主干合流线不能穿过中间的节点');
+      }
     }
     if (kind === 'step' || (kind === 'spine' && edge.via === undefined)) {
       assert.equal(from.y, to.y);
@@ -153,21 +166,22 @@ test('仅有一条进行中分支时，主线在到达首个子节点之前完�
   }
 });
 
-test('跨主题结果沿原车道继续，隐藏子树时移除空框', () => {
+test('跨主题结果沿原车道继续，展开和折叠均不产生空框', () => {
   const tree = trace([0, 1, 1], [2, 3], [0]);
   tree.nodes.get('4')!.outcome = 'adopted';
   const scene = layoutTree(tree);
   checkLayout(scene);
   assert.deepEqual(links(scene, 'step'), [[2, 4], [3, 5]]);
   assert.deepEqual(links(scene, 'merge'), [[4, 6]]);
+  assert.deepEqual(scene.frames.map(f => f.segment.name), ['主题0', '主题2']);
   const folded = layoutTree(tree, new Set(['1']));
   checkLayout(folded);
   assert.deepEqual([...folded.tiles.keys()], ['1', '6']);
-  assert.deepEqual(folded.frames.map(f => f.segment.index), [0, 2]);
+  assert.deepEqual(folded.frames.map(f => f.segment.index), [0, 1]);
   assert.deepEqual(links(folded, 'spine'), [[1, 6]]);
 });
 
-test('交错分支各自保留轨道，延后收到的采纳结果合流至其后的主干', () => {
+test('交错分支横向错开后复用轨道，延后收到的采纳结果合流至其后的主干', () => {
   const tree = trace([0, 1, 0, 3], [2, 4, 0]);
   tree.nodes.get('5')!.outcome = 'adopted';
   tree.nodes.get('6')!.outcome = 'adopted';
@@ -175,7 +189,47 @@ test('交错分支各自保留轨道，延后收到的采纳结果合流至其�
   checkLayout(scene);
   assert.deepEqual(links(scene, 'merge'), [[5, 7], [6, 7]]);
   assert.deepEqual(links(scene, 'spine'), [[1, 3]]);
-  assert.notEqual(scene.tiles.get('2')!.y, scene.tiles.get('4')!.y);
+  assert.equal(scene.tiles.get('2')!.y, scene.tiles.get('4')!.y);
+  assert.ok(right(scene.tiles.get('5')!) < scene.tiles.get('3')!.x);
+  assert.ok(scene.edges.find(e => e.from.node.event.seq === 5)!.via !== undefined);
+});
+
+test('25 条交替汇报仅并行开发占五行，其余主题紧贴主干，晚到合流绕开中间节点', () => {
+  const reports = interleaved.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
+  const tree = buildTree(reports);
+  for (const narrow of [false, true]) {
+    const single = narrow ? 192 : 268;
+    const tallest = single + 4 * (narrow ? 154 : 216);
+    const scene = layoutTree(tree, new Set(), narrow);
+    checkLayout(scene);
+    assert.equal(scene.tiles.size, 25);
+    assert.equal(scene.bounds.height, tallest);
+    assert.deepEqual(scene.frames.map(f => f.height), [single, tallest, single, single, single, single, single, single]);
+    const spine = [...scene.tiles.values()].filter(t => !t.node.parent);
+    assert.equal(new Set(spine.map(t => t.y)).size, 1);
+    assert.deepEqual(links(scene, 'merge'), [[9, 11], [10, 11], [15, 16], [23, 24], [20, 21]]);
+    const delayed = scene.edges.filter(e => e.kind === 'merge');
+    assert.ok(delayed.every(e => e.via !== undefined));
+    for (const a of delayed) for (const b of delayed) {
+      if (a !== b && a.exit! < b.to.x && b.exit! < a.to.x) assert.notEqual(a.via, b.via);
+    }
+    const folded = layoutTree(tree, new Set(['e03']), narrow);
+    checkLayout(folded);
+    assert.equal(folded.tiles.size, 15);
+    assert.ok(folded.frames.every(f => f.height === single));
+    assert.deepEqual(links(folded, 'merge'), [[20, 21]]);
+  }
+});
+
+test('相继晚到的分支及其合流线在区间结束后复用高度', () => {
+  const tree = trace([0, 1, 0, 2, 0, 5, 0, 6, 0]);
+  for (const id of ['4', '8']) tree.nodes.get(id)!.outcome = 'adopted';
+  const scene = layoutTree(tree);
+  checkLayout(scene);
+  const merges = scene.edges.filter(e => e.kind === 'merge');
+  assert.deepEqual(links(scene, 'merge'), [[4, 5], [8, 9]]);
+  assert.equal(merges[0].via, merges[1].via);
+  assert.ok(scene.bounds.height < 300);
 });
 
 test('混合挂载远近祖先、深层嵌套及跨段时，节点不重叠且归属各自主题框', () => {

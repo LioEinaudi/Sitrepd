@@ -2,7 +2,8 @@ import { archive } from './archive.js';
 import { Camera } from './camera.js';
 import { layoutTree, type Box } from './layout.js';
 import { Minimap } from './minimap.js';
-import { edge, frame, tile, tone } from './tiles.js';
+import { edge, frame, tile, tone, topicLabel } from './tiles.js';
+import { setupTopicRail } from './topic-rail.js';
 import { buildTree, parallel } from './tree.js';
 import { button, type Detail } from './ui.js';
 
@@ -21,6 +22,7 @@ export class TreeCanvas {
   private target: 'all' | 'manual' | number = 'all';
   private inspector = byId('node-inspector');
   private camera: Camera;
+  private refreshRail = setupTopicRail();
 
   constructor(private dismiss: () => void) {
     this.minimap = new Minimap((x, y, animate) => {
@@ -71,6 +73,12 @@ export class TreeCanvas {
     this.center(false);
   }
 
+  relocalize() {
+    const id = this.inspector.dataset.eventId;
+    this.draw();
+    if (id) this.renderInspector(id, this.inspector.scrollTop);
+  }
+
   private draw() {
     this.scene = layoutTree(this.tree, this.folded, narrow.matches);
     const { frames, tiles, edges, bounds } = this.scene;
@@ -92,7 +100,7 @@ export class TreeCanvas {
     const subtopics = byId('subtopics');
     subtopics.hidden = !frames.length;
     subtopics.replaceChildren(...frames.map(({ segment }) => {
-      const label = segment.name;
+      const label = topicLabel(segment);
       const control = button('subtopic-go', label, () => {
         this.dismiss();
         this.closeInspector();
@@ -101,8 +109,10 @@ export class TreeCanvas {
       }, label);
       control.title = label;
       control.dataset.subtopic = label;
+      control.setAttribute('aria-pressed', String(this.target === segment.index));
       return control;
     }));
+    this.refreshRail();
   }
 
   private toggle = (id: string) => {

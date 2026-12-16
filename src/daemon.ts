@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,7 +15,9 @@ const state = z.object({
   data_dir: z.string().refine(isAbsolute),
   started_at: z.string().datetime(),
 });
-const health = state.extend({ ok: z.literal(true), instance: z.string().uuid() });
+const health = state.extend({
+  ok: z.literal(true), instance: z.string().uuid(), version: z.string().optional(),
+});
 export type Health = z.infer<typeof health>;
 
 function readState(file: string) {
@@ -26,12 +29,18 @@ function readState(file: string) {
   }
 }
 
-// Called synchronously after listen, before accepting a health check. Never
-// replace another process's record, even on simultaneous starts on two ports.
+// startService owns both the listening port and the exclusive SQLite lock
+// before this runs. Any previous record is stale, even if its PID was reused.
 export function registerDaemon({ port, dataDir }: Target, started_at: string) {
   const file = join(dataDir, 'daemon.json');
   const record = { pid: process.pid, port, data_dir: dataDir, started_at };
-  writeFileSync(file, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
+  const temp = join(dataDir, randomUUID() + '.tmp');
+  try {
+    writeFileSync(temp, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
+    renameSync(temp, file);
+  } finally {
+    rmSync(temp, { force: true });
+  }
   process.once('exit', () => {
     const owner = readState(file);
     if (owner?.pid === process.pid && owner.started_at === started_at) unlinkSync(file);
@@ -51,17 +60,6 @@ export async function getHealth({ port, dataDir }: Target, timeout = 1200): Prom
     if (((error as Error).cause as NodeJS.ErrnoException)?.code === 'ECONNREFUSED') return null;
   }
   throw new Error(`端口 ${port} 已占用或服务与数据目录不匹配，请检查 --data-dir 或改用 --port。`);
-}
-
-// Signal zero checks only the recorded PID. It cannot terminate a process,
-// even if a stale record happens to point to an unrelated application.
-function hasExited(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
-  }
 }
 
 function launch({ port, dataDir, staleSeconds }: Target & { staleSeconds?: number }) {
@@ -86,22 +84,8 @@ export async function ensureDaemon({ port, dataDir, staleSeconds }: Target & { s
   const online = await getHealth(target);
   if (online) return online;
 
-  const file = join(target.dataDir, 'daemon.json');
-  const prior = readState(file);
-  if (prior) {
-    if (relative(prior.data_dir, target.dataDir)) throw new Error('daemon.json 数据目录不匹配。');
-    if (hasExited(prior.pid)) {
-      const owner = readState(file);
-      if (owner?.pid === prior.pid && owner.started_at === prior.started_at) {
-        try { unlinkSync(file); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-      }
-    } else if (prior.port !== port) {
-      throw new Error(`该数据目录已在使用中，请改用 --port ${prior.port} 或指定其他 --data-dir。`);
-    }
-  }
+  const prior = readState(join(target.dataDir, 'daemon.json'));
+  if (prior && relative(prior.data_dir, target.dataDir)) throw new Error('daemon.json 数据目录不匹配。');
   const child = launch({ ...target, staleSeconds });
   let failed = false;
   child.once('error', () => { failed = true; });

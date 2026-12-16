@@ -1,4 +1,5 @@
 import type { StoredEvent, TaskState } from '../src/protocol.js';
+import { t } from './i18n.js';
 import { stamp } from './timing.js';
 
 export type Detail = TaskState & { events: StoredEvent[]; instance: string };
@@ -73,13 +74,28 @@ export function icon(name: Icon) {
   return svg;
 }
 
-export const statuses = { waiting: '待我处理', running: '进行中', done: '已完成', failed: '已失败', cancelled: '已取消' };
-export const types = { start: '开始', progress: '成果', problem: '问题', resolve: '修复', ask: '提问', answer: '答复', decision: '决策', finish: '结束' };
+export const statuses = {
+  get waiting() { return t('待我处理', 'Waiting'); },
+  get running() { return t('进行中', 'Running'); },
+  get done() { return t('已完成', 'Done'); },
+  get failed() { return t('已失败', 'Failed'); },
+  get cancelled() { return t('已取消', 'Cancelled'); },
+};
+export const types = {
+  get start() { return t('开始', 'Start'); },
+  get progress() { return t('成果', 'Progress'); },
+  get problem() { return t('问题', 'Issue'); },
+  get resolve() { return t('修复', 'Fix'); },
+  get ask() { return t('提问', 'Question'); },
+  get answer() { return t('答复', 'Answer'); },
+  get decision() { return t('决策', 'Decision'); },
+  get finish() { return t('结束', 'Finish'); },
+};
 
 export function time(iso: string, year = false) {
   const node = el('time', '', stamp(iso, year));
   node.dateTime = iso;
-  node.title = new Date(iso).toLocaleString('zh-CN');
+  node.title = new Date(iso).toLocaleString(t('zh-CN', 'en-US'));
   return node;
 }
 

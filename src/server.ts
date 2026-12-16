@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { initDataDir } from './config.js';
 import { AppError, idSchema, MAX_BYTES } from './protocol.js';
 import { Store } from './store.js';
+import { version } from './version.js';
 
 type Options = { dataDir: string; port: number; staleSeconds?: number; demo?: boolean; onShutdown?: () => void };
 
@@ -119,7 +120,7 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
       }
       if (req.method !== 'GET') throw new AppError(405, 'METHOD_NOT_ALLOWED', '请求方法无效');
       if (raw === '/api/health') {
-        return json(res, 200, { ok: true, pid: process.pid, port, data_dir: dataDir, instance, started_at });
+        return json(res, 200, { ok: true, pid: process.pid, port, data_dir: dataDir, instance, started_at, version });
       }
       if (raw === '/api/tasks') {
         const tasks = store.list().map(({ task_id, goal, actor, version, status, updated_at, started_at }) =>

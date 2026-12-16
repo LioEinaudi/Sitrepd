@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f6f8">
-  <title>任务画布 · sitrepd</title>
+  <title data-en="Task Canvas · sitrepd">任务画布 · sitrepd</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <main id="canvas-stage" data-lod="mid" aria-label="任务轨迹画布">
+  <main id="canvas-stage" data-lod="mid" aria-label="任务轨迹画布" data-label-en="Task canvas">
     <div id="canvas-world">
       <div id="frames"></div>
       <svg id="canvas-edges" aria-hidden="true">
@@ -33,81 +33,89 @@
   <div id="hud-top-left" class="dock">
     <button id="sidebar-toggle" class="pill square" aria-controls="sidebar" aria-keyshortcuts="Control+B Meta+B" title="切换主题栏 (Ctrl / ⌘ B)"></button>
     <div class="pill task-pill">
-      <button id="task-summary" aria-controls="task-popover" aria-expanded="false" title="任务详情">
+      <button id="task-summary" aria-controls="task-popover" aria-expanded="false" title="任务详情" data-label-en="Task details">
         <span id="task-name" class="line">暂无任务</span>
       </button>
-      <button id="unread" title="标为已读" hidden></button>
-      <span id="demo" hidden>模拟数据</span>
+      <button id="unread" title="标为已读" data-label-en="Mark as read" hidden></button>
+      <span id="demo" data-en="Demo" hidden>模拟数据</span>
       <span id="connection" role="status" aria-label="连接中"></span>
     </div>
   </div>
-  <aside id="sidebar" class="floating" aria-label="任务主题" inert>
-    <div class="line sidebar-title">任务主题 <kbd>Ctrl B</kbd></div>
-    <div class="search"><input id="query" type="search" placeholder="搜索任务、目标或 Agent" aria-label="搜索任务"></div>
-    <nav aria-label="任务列表"></nav>
+  <aside id="sidebar" class="floating" aria-label="任务主题" data-label-en="Tasks" inert>
+    <div class="line sidebar-title"><span data-en="Tasks">任务主题</span> <kbd>Ctrl B</kbd></div>
+    <div class="search"><input id="query" type="search" placeholder="搜索任务、目标或 Agent" aria-label="搜索任务" data-label-en="Search tasks"></div>
+    <nav aria-label="任务列表" data-label-en="Task list"></nav>
   </aside>
   <section id="task-popover" class="floating" hidden></section>
 
   <div id="hud-top-right" class="dock">
     <div id="modules" class="line"></div>
+    <button id="lang-toggle" class="pill square" aria-label="切换到英文" title="切换到英文">EN</button>
     <button id="theme-toggle" class="pill square" aria-label="切换暗夜模式" aria-pressed="false"></button>
-    <button id="settings" class="pill square" aria-label="模块设置" title="模块设置"></button>
+    <button id="settings" class="pill square" aria-label="模块设置" title="模块设置" data-label-en="Module settings"></button>
   </div>
   <section id="hud-panel" class="floating" hidden></section>
-  <aside id="node-inspector" class="floating" aria-label="节点详情" hidden></aside>
+  <aside id="node-inspector" class="floating" aria-label="节点详情" data-label-en="Node details" hidden></aside>
   <div class="notices">
-    <div id="offline" class="pill" role="alert" hidden>服务连接中断，正在重连</div>
+    <div id="offline" class="pill" role="alert" data-en="Connection lost. Reconnecting…" hidden>服务连接中断，正在重连</div>
     <div id="silent" class="pill" role="status" hidden></div>
-    <div id="storage" class="pill" role="alert" hidden>本地存储不可用，设置仅在本页有效</div>
+    <div id="storage" class="pill" role="alert" data-en="Local storage unavailable. Settings apply only to this page." hidden>本地存储不可用，设置仅在本页有效</div>
   </div>
 
   <div id="hud-bottom-left" class="dock">
-    <button id="help" aria-label="画布操作指南" aria-controls="guide" aria-expanded="false" title="画布操作指南">
+    <button id="help" aria-label="画布操作指南" aria-controls="guide" aria-expanded="false" title="画布操作指南" data-label-en="Canvas controls">
       <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 14h5L11 3l3 18 4-11 2 4h3"/></svg>
-      <b class="mono">sitrepd</b><span class="source">Agent 自报</span>
+      <b class="mono">sitrepd</b><span class="source" data-en="Agent reports">Agent 自报</span>
     </button>
   </div>
   <section id="guide" class="floating" hidden>
-    <h2>画布操作</h2>
+    <h2 data-en="Canvas controls">画布操作</h2>
     <dl>
-      <dt>平移</dt><dd>拖动画布空白处</dd>
-      <dt>缩放</dt><dd>滚动滚轮或双指捏合</dd>
-      <dt>详情</dt><dd>点击节点或模块记录</dd>
-      <dt>前后漫游</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
-      <dt>切换并行路径</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
-      <dt>标为已读</dt><dd>点击左上角新增数</dd>
-      <dt>定位</dt><dd>点击或拖动小地图</dd>
-      <dt>全图</dt><dd>双击空白处</dd>
-      <dt>关闭浮窗 / 返回全图</dt><dd><kbd>Esc</kbd></dd>
-      <dt>主题抽屉</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
+      <dt data-en="Pan">平移</dt><dd data-en="Drag empty space">拖动画布空白处</dd>
+      <dt data-en="Zoom">缩放</dt><dd data-en="Scroll or pinch">滚动滚轮或双指捏合</dd>
+      <dt data-en="Details">详情</dt><dd data-en="Click a node or record">点击节点或模块记录</dd>
+      <dt data-en="Previous / next">前后漫游</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+      <dt data-en="Switch lanes">切换并行路径</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
+      <dt data-en="Mark as read">标为已读</dt><dd data-en="Click the new count at top left">点击左上角新增数</dd>
+      <dt data-en="Navigate">定位</dt><dd data-en="Click or drag the minimap">点击或拖动小地图</dd>
+      <dt data-en="Fit">全图</dt><dd data-en="Double-click empty space">双击空白处</dd>
+      <dt data-en="Close panel / fit">关闭浮窗 / 返回全图</dt><dd><kbd>Esc</kbd></dd>
+      <dt data-en="Tasks">主题抽屉</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
     </dl>
-    <p>仅展示 Agent 自报，时间为服务端接收时间。</p>
+    <p data-en="Only agent reports are shown. Times indicate when the server received them.">仅展示 Agent 自报，时间为服务端接收时间。</p>
   </section>
   <div id="hud-bottom-right" class="dock">
-    <svg id="minimap" viewBox="0 0 172 96" aria-label="画布小地图" role="img">
+    <svg id="minimap" viewBox="0 0 172 96" aria-label="画布小地图" data-label-en="Canvas minimap" role="img">
       <g id="map-scene"></g>
       <rect class="map-viewport" rx="3"></rect>
     </svg>
     <button id="spotlight" class="pill" aria-label="聚焦排障与决策" aria-pressed="false" title="聚焦排障与决策">
-      <span>排障与决策</span>
+      <span data-en="Focus">排障与决策</span>
     </button>
-    <div id="subtopics" class="pill" aria-label="子主题跳转" hidden></div>
+    <div id="topic-rail" class="pill">
+      <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
+      <div id="subtopics" aria-label="子主题跳转" data-label-en="Jump to topic" hidden></div>
+      <button id="topic-next" aria-controls="subtopics" hidden>›</button>
+    </div>
     <div class="pill zoom-controls">
-      <button id="minimap-toggle" aria-label="切换小地图" aria-pressed="false" aria-controls="minimap" title="切换小地图"></button>
+      <button id="minimap-toggle" aria-label="切换小地图" aria-pressed="false" aria-controls="minimap" title="切换小地图" data-label-en="Toggle minimap"></button>
       <span class="divider"></span>
-      <button id="zoom-out" aria-label="缩小" title="缩小"></button>
-      <button id="zoom-value" class="mono" aria-label="还原 100% 缩放" title="还原 100% 缩放">100%</button>
-      <button id="zoom-in" aria-label="放大" title="放大"></button>
-      <span class="divider"></span><button id="fit" aria-label="全图">全图</button>
+      <button id="zoom-out" aria-label="缩小" title="缩小" data-label-en="Zoom out"></button>
+      <button id="zoom-value" class="mono" aria-label="还原 100% 缩放" title="还原 100% 缩放" data-label-en="Reset zoom to 100%">100%</button>
+      <button id="zoom-in" aria-label="放大" title="放大" data-label-en="Zoom in"></button>
+      <span class="divider"></span><button id="fit" aria-label="全图" data-label-en="Fit"><span data-en="Fit">全图</span></button>
       <button id="camera-toggle" aria-expanded="true" aria-label="收起镜头控件" title="收起镜头控件"></button>
     </div>
   </div>
 
   <dialog aria-labelledby="settings-title">
-    <div class="line"><h2 id="settings-title">模块设置</h2><button id="close" aria-label="关闭"></button></div>
-    <p class="muted">调整模块的显示和顺序，仅对当前浏览器生效。</p>
+    <div class="line">
+      <h2 id="settings-title" data-en="Module settings">模块设置</h2>
+      <div class="line"><button id="close" aria-label="关闭" data-label-en="Close" autofocus></button></div>
+    </div>
+    <p class="muted" data-en="Choose which modules to show and in what order in this browser.">调整模块的显示和顺序，仅对当前浏览器生效。</p>
     <div id="preferences"></div>
-    <div class="line"><button id="reset">恢复默认</button><button class="primary" id="apply">完成</button></div>
+    <div class="line"><button id="reset" data-en="Restore defaults">恢复默认</button><button class="primary" id="apply" data-en="Done">完成</button></div>
   </dialog>
 </body>
 </html>
