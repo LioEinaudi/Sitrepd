@@ -124,10 +124,10 @@
 
 ## 本机 HTTP 接口
 
-- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at` 与 `version`（兼容省略 `version` 的旧响应）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份，`up` 和 `status` 发现版本不同或缺失时会提示执行 `sitrepd restart`。
+- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。`up` 和 `status` 同时展示版本和指纹，发现任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
 - `GET /api/tasks` 返回任务列表摘要、服务时间、静默阈值、模拟标记和服务实例 ID。每条摘要含 `task_id`、`goal`、`actor`、`version`、`status`、`started_at`、`updated_at`、可选 `project`、可选 `parent_task`、`next`、`stage_count`、数字 `open_problems`、数字 `closed_problems`，以及仅 `done` 时返回且最多 120 字符的可选 `evidence`。旧版 v1 快照只读兼容，SQLite `user_version` 维持 `1`、无迁移。重启后页面重新读取当前任务历史，避免拼接恢复前的旧记录。
 - `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version`、`stage_count`、`problem_counts`、数组形态的 `open_problems`、可选 `subagent_states` 与增量 `events`）、画布轮询以及 `sitrepd resume`（`resume` 不带 `after_seq`，获取全部历史）。路径参数按 URL 编码，旧快照只读兼容（SQLite `user_version` 维持 `1`、无迁移）。
-- `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。CLI 上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK` > 匹配服务的工作区指针。选中的环境值无效即报错。显式 `--task` 或 `SITREPD_TASK` 固定任务的后续上报独立选择服务且不继承指针字段，完整 CLI 解析与重试规则见 [README](./README.md) 与[宿主接入说明](./hosts.md)。`start` 在无显式和环境 ID 时自动生成新 ID，绝不根据指针选服务或复用任务 ID。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`。
+- `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。CLI 后续上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK` > 匹配服务的工作区指针，仅在实际采用无效环境值时报错。显式 `--task` 或 `SITREPD_TASK` 固定任务的后续上报独立选择服务且不继承指针字段，完整 CLI 解析与重试规则见 [README](./README.md) 与[宿主接入说明](./hosts.md)。`start` 永远忽略 `SITREPD_TASK`（即使无效也不阻止），仅显式 `--task` 指定 ID，否则总是新建。若 `SITREPD_TASK` 不同会输出提醒（仅影响后续上报与 `resume`），且绝不根据指针选服务或复用任务 ID。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`。
 - `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 和 `sitrepd restart` 从本机非浏览器客户端优雅停服。服务校验 `Authorization: Bearer <token>`（来自 `write.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
 - 浏览器页面支持 `?project=<name>`（L1 项目任务树）、`?project=<name>&task=<id>` 与旧 `?task=<id>`（L2 任务执行画布），同时传入时任务优先，未指定项目的任务归入**独立任务**。
 
