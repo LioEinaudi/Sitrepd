@@ -32,6 +32,17 @@ function workspaceRoot(workspace: string) {
   }
 }
 
+// init and untrack can modify files even without a running service. Reject
+// redirected directory components as well as links at the destination.
+export function trackingRoot(workspace: string) {
+  if (!workspace.trim()) throw new Error('--workspace 目录不能为空。');
+  for (let dir = resolve(workspace); ; dir = dirname(dir)) {
+    if (!entry(dir)?.isDirectory()) throw new Error('工作区目录不存在或无效 ' + dir);
+    if (dir === dirname(dir)) break;
+  }
+  return workspaceRoot(workspace).root;
+}
+
 function gitMetadata(root: string, ...args: string[]) {
   // Drop repository overrides, but retain user configuration (including the
   // safe.directory entries provided by isolated development environments).
@@ -90,6 +101,15 @@ export function readPointer(workspace: string): Pointer | undefined {
   throw new Error('工作区 .sitrepd/current.json 无效，请用 sitrepd use <task_id> 重新绑定。');
 }
 
+export function removePointer(workspace: string): boolean {
+  const root = trackingRoot(workspace);
+  // Refuse malformed, version-controlled or redirected bindings just as
+  // resume would. The service and its data directory are never opened.
+  if (!readPointer(root)) return false;
+  unlinkSync(join(root, '.sitrepd', 'current.json'));
+  return true;
+}
+
 export function writePointer(workspace: string, pointer: Pointer) {
   const data = pointerSchema.parse(pointer);
   const project = workspaceRoot(workspace);
@@ -99,9 +119,13 @@ export function writePointer(workspace: string, pointer: Pointer) {
   entry(file);
   excludePointer(project);
   checkPrivate(project);
-  // Readers see either the old complete binding or the new one.
-  const temporary = join(dir, randomUUID() + '.tmp');
-  writeFileSync(temporary, JSON.stringify(data) + '\n', { mode: 0o600, flag: 'wx' });
+  replaceFile(file, JSON.stringify(data) + '\n', 0o600);
+}
+
+// Readers see either the old complete file or the new one.
+export function replaceFile(file: string, content: string, mode: number) {
+  const temporary = join(dirname(file), randomUUID() + '.tmp');
+  writeFileSync(temporary, content, { mode, flag: 'wx' });
   try {
     renameSync(temporary, file);
   } catch (error) {

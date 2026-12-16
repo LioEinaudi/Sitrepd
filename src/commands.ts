@@ -191,7 +191,9 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
     bind(workspace, client, id, values.actor ?? task.actor, values.subtopic ?? topic, task.project);
     return console.log(`已绑定 ${id} · ${task.status}\n${client.dashboard(id)}`);
   }
-  const brief = buildBrief(task, client.dashboard(id));
+  // An explicit ID is a historical lookup, even when it matches the binding.
+  const fromBinding = !positionals.length && binding?.task_id === id;
+  const brief = buildBrief(task, client.dashboard(id), fromBinding);
   console.log(values.json ? JSON.stringify(brief) : formatBrief(brief));
 }
 
