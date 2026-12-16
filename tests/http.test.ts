@@ -247,6 +247,22 @@ test('HTTP 验证阶段、子任务、分支结局与同任务父节点，错误
   assert.deepEqual(delta.events[0], delta.last_event);
 });
 
+test('HTTP 子代理不能结案、提问或回答，主任务和历史保持不变', async t => {
+  const { json, denied } = await serviceFor(t);
+  const post = (event: unknown) => json('/api/events', 200, { body: JSON.stringify(event) });
+  const reject = async (event: object) => {
+    const before = await json(endpoint);
+    await denied(403, 'SUBAGENT_FORBIDDEN', { body: JSON.stringify({ ...event, subagent: 'worker' }) });
+    assert.deepEqual(await json(endpoint), before);
+  };
+  await post(first);
+  const ask = { ...first, type: 'ask', event_id: 'e2', base_version: 1 };
+  await reject(ask);
+  await reject({ ...ask, type: 'finish', next: undefined, result: 'done', evidence: '已验证' });
+  await post(ask);
+  await reject({ ...first, type: 'answer', event_id: 'e3', base_version: 2, ref: 'e2' });
+});
+
 test('HTTP 保留未使用扩展字段的旧版八条事件', async t => {
   const { json } = await serviceFor(t);
   const lines = (await readFile('tests/fixtures/legacy.ndjson', 'utf8')).trim().split(/\r?\n/);

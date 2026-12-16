@@ -114,6 +114,36 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   assert.equal(state.project, metadata.project);
   assert.partialDeepStrictEqual(state.events[0], metadata);
   assert.partialDeepStrictEqual(state.events[1], child);
+  const main = { ...child, event_id: 'review', base_version: 2, subtopic: 'Review', actor: 'lead' };
+  assert.equal((await report(main)).isError, false);
+  const result = { ...child, event_id: 'result', base_version: 3, subagent: '__proto__', actor: 'worker', next: '复测' };
+  assert.equal((await report(result)).isError, false);
+  const snapshot = await readTask(client, start.task_id, 4);
+  assert.partialDeepStrictEqual(snapshot, { actor: main.actor, next: main.next, subtopic: main.subtopic, events: [] });
+  assert.ok(Object.hasOwn(snapshot.subagent_states!, '__proto__'));
+  assert.partialDeepStrictEqual(snapshot.subagent_states!['__proto__'], {
+    event_id: result.event_id, actor: result.actor, next: result.next, seq: 4,
+  });
+});
+
+test('MCP 子代理不能结案、提问或回答，主任务和历史保持不变', async t => {
+  const { clients: [client] } = await mcpFixture(t, 1);
+  const tools = (await client.listTools()).tools;
+  assert.match(tools.find(tool => tool.name === 'report_event')!.description!, /SUBAGENT_FORBIDDEN/);
+  const report = (event: Record<string, unknown>) => client.callTool({ name: 'report_event', arguments: event });
+  const reject = async (event: object) => {
+    const before = await readTask(client, start.task_id);
+    const result = await report({ ...event, subagent: 'worker' });
+    assert.equal(result.isError, true);
+    assert.partialDeepStrictEqual(result.structuredContent, { error: { status: 403, code: 'SUBAGENT_FORBIDDEN' } });
+    assert.deepEqual(await readTask(client, start.task_id), before);
+  };
+  assert.equal((await report(start)).isError, false);
+  const ask = { ...start, type: 'ask', event_id: 'check', base_version: 1 };
+  await reject(ask);
+  await reject({ ...ask, type: 'finish', result: 'cancelled', next: undefined });
+  assert.equal((await report(ask)).isError, false);
+  await reject({ ...start, type: 'answer', event_id: 'reply', base_version: 2, ref: ask.event_id });
 });
 
 test('MCP 全量回放无任何扩展字段的旧版 v1 简报', async t => {

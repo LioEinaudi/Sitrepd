@@ -26,14 +26,14 @@ async function workspace(t: TestContext) {
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
     SSH_CONNECTION: 'test' };
   await run('git', ['init', '-q'], { cwd: dir, env, windowsHide: true });
-  const cli = async (...args: string[]) => {
+  const session = (task?: string) => async (...args: string[]) => {
     const { stdout, stderr } = await run(process.execPath, [bin, ...args],
-      { cwd: sub, env, windowsHide: true, timeout: 15000 });
+      { cwd: sub, env: { ...env, SITREPD_TASK: task }, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
     return stdout.trim();
   };
   const pointer = async () => JSON.parse(await readFile(join(dir, '.sitrepd', 'current.json'), 'utf8'));
-  return { cli, dir, dataDir, pointer };
+  return { cli: session(), session, dir, dataDir, pointer };
 }
 
 test('semantic CLI creates a managed task, replays exact events and hands off open and dropped paths', async t => {
@@ -168,6 +168,117 @@ async function trackedWorkspace(t: TestContext) {
   return { ...ws, service, client, report };
 }
 
+test('CLI sessions pin parallel reports despite a shared binding changing under them', async t => {
+  const { session, report, pointer, service, client } = await trackedWorkspace(t);
+  try {
+    const start = (id: string, ...args: string[]) => report('start', id, '--task', id, '--next', '核对', ...args);
+    await start('scratch', '--no-bind');
+    await assert.rejects(pointer(), { code: 'ENOENT' });
+    assert.match(await start('primary'), /--task=primary|SITREPD_TASK=primary/);
+    const original = await pointer();
+    const pinned = session('primary');
+    const detached = await start('experiment', '--no-bind');
+    assert.equal(JSON.parse(detached.split('\n')[0]).task_id, 'experiment');
+    assert.match(detached, /--task[ =]experiment/);
+    assert.deepEqual(await pointer(), original);
+
+    assert.match(await start('review'), /primary.*--no-bind/);
+    await report('ask', '是否发布', '--next', '等待决定');
+    assert.match(await start('release'), /review.*--no-bind/);
+    const current = await pointer();
+    assert.equal(current.task_id, 'release');
+    const progress = ['progress', '核对通过', '--next', '汇总'];
+    const replies = await Promise.all([
+      pinned(...progress, '--subagent', 'links'),
+      session('experiment')(...progress, '--subtopic', '新阶段'),
+      report(...progress),
+    ]);
+    assert.deepEqual(replies.map(line => JSON.parse(line).task_id), ['primary', 'experiment', 'release']);
+    assert.equal(JSON.parse(await pinned('resume', '--json')).task_id, 'primary');
+    assert.equal(JSON.parse(await pinned('resume', 'release', '--json')).task_id, 'release');
+    assert.equal(JSON.parse(await pinned(...progress, '--task', 'experiment')).task_id, 'experiment');
+    assert.deepEqual(await pointer(), current, 'a different task must not write its phase to the binding');
+
+    const invalid = session('invalid id');
+    assert.equal(JSON.parse(await invalid(...progress, '--task', 'primary')).task_id, 'primary');
+    await assert.rejects(invalid(...progress), /SITREPD_TASK|task_id/);
+    await assert.rejects(report(...progress, '--subagent', 'unbound'), /--task.*SITREPD_TASK/);
+    assert.equal((await client.get('release')).version, 2);
+  } finally {
+    await service.close();
+  }
+});
+
+test('CLI refuses branch attempts to finish, ask or answer without moving the task cursor', async t => {
+  const { report, service, client } = await trackedWorkspace(t);
+  try {
+    await report('start', '检查报告', '--task', 'owner', '--next', '复核');
+    const deny = async (...args: string[]) => {
+      const before = await client.get('owner');
+      await assert.rejects(report(...args, '--task', 'owner', '--subagent', 'reviewer'), /403.*SUBAGENT_FORBIDDEN/);
+      assert.deepEqual(await client.get('owner'), before);
+    };
+    await deny('finish', '已完成', '--evidence', '检查通过');
+    await deny('ask', '现在发布吗', '--next', '等待答复');
+    await report('ask', '现在发布吗', '--event-id', 'publish', '--next', '等待答复');
+    await deny('answer', '同意', '--ref', 'publish', '--next', '发布');
+  } finally {
+    await service.close();
+  }
+});
+
+test('handoff preserves main phase, next, authors and verification details after a late branch report', async t => {
+  const { report, dir, pointer, service, client } = await trackedWorkspace(t);
+  try {
+    await report('start', '验证发布', '--task', 'release', '--actor', 'codex', '--project', 'site',
+      '--subtopic', '阶段A', '--next', '运行测试');
+    const initial = await pointer();
+    const verification = ['progress', '回归通过', '--event-id', 'tests', '--actor', 'codex', '--detail', '28/28 tests passed',
+      '--subtopic', '阶段B', '--next', '交接'];
+    await report(...verification);
+    assert.deepEqual(await pointer(), { ...initial, subtopic: '阶段B' });
+
+    // Simulate another checkout with an older binding. The service knows the current stage.
+    await writeFile(join(dir, '.sitrepd', 'current.json'), JSON.stringify(initial));
+    const review = ['progress', '复核完毕', '--event-id', 'review', '--actor', 'claude-code', '--next', '主干验收'];
+    await report(...review);
+    assert.equal((await client.get('release')).last_event.subtopic, '阶段B');
+    await report('use', 'release');
+    const binding = await pointer();
+    assert.equal(binding.subtopic, '阶段B');
+    await report('progress', '检查外链', '--task', 'release', '--actor', 'worker', '--event-id', 'probe',
+      '--subagent', 'links', '--subtopic', '阶段A', '--next', '分支重试');
+    assert.deepEqual(await pointer(), binding);
+    const main = { actor: 'claude-code', next: '主干验收', subtopic: '阶段B', version: 4 };
+    assert.partialDeepStrictEqual(await client.get('release'), main);
+    const data = JSON.parse(await report('resume', '--json'));
+    const milestones = [
+      { seq: 2, event_id: 'tests', actor: 'codex', detail: '28/28 tests passed' },
+      { seq: 3, event_id: 'review', actor: 'claude-code' },
+    ];
+    assert.partialDeepStrictEqual(data, {
+      ...main, adopted: [{ subtopic: '阶段B', events: milestones }], recent: milestones,
+      active_subagents: [{ subagent: 'links', event_id: 'probe', actor: 'worker', text: '检查外链', next: '分支重试' }],
+    });
+    const markdown = await report('resume');
+    for (const fragment of ['当前阶段 · 阶段B', 'by codex', '28/28 tests passed', 'by claude-code',
+      'Active Sub-Agents', 'probe', '检查外链', '分支重试', '--task=release']) {
+      assert.ok(markdown.includes(fragment), fragment);
+    }
+    assert.match(markdown, /当前下一步（Next）\n主干验收/);
+
+    await report('progress', '开始验收', '--subtopic', '阶段C', '--next', '发布');
+    for (const retry of [verification, review]) assert.equal(JSON.parse(await report(...retry)).duplicate, true);
+    assert.equal((await pointer()).subtopic, '阶段C');
+    assert.equal((await client.get('release')).version, 5);
+    await report('progress', '核验', '--base-version', '5', '--task', 'release', '--actor', 'tester',
+      '--workspace', dir, '--next', '提交');
+    assert.equal((await client.get('release')).last_event.subtopic, '阶段C');
+  } finally {
+    await service.close();
+  }
+});
+
 test('untrack removes only the validated binding, preserving history and neighboring files', async t => {
   const { cli, dir, pointer, report, client, service } = await trackedWorkspace(t);
   try {
@@ -264,8 +375,37 @@ test('resume suggests a linked follow-up only for a terminal task selected by th
   }
 });
 
+test('handoff, follow-up and untrack commands retain the resolved endpoint and explicit workspace', async t => {
+  const { cli, dir, dataDir, report, service, pointer } = await trackedWorkspace(t);
+  try {
+    const workspace = ['--workspace', dir];
+    const location = (command: string) => {
+      for (const option of [`--port ${service.port}`, `--data-dir "${dataDir}"`, `--workspace "${dir}"`]) {
+        assert.ok(command.includes(option), `${option} missing from ${command}`);
+      }
+    };
+    await report('start', '整理文档', '--task', 'draft', '--next', '核对');
+    // Let the binding supply the port and data directory to resume.
+    location(await cli('resume', ...workspace));
+    await report('finish', '已核对', '--evidence', '4/4');
+    const { follow_up_hint } = JSON.parse(await cli('resume', '--json', ...workspace));
+    location(follow_up_hint.command);
+    const markdown = await cli('resume', ...workspace);
+    assert.ok(markdown.includes(follow_up_hint.command));
+    location(markdown.split('\n').find(line => line.includes('sitrepd untrack')) ?? '');
+    const otherPort = service.port === 5181 ? 5182 : 5181;
+    await assert.rejects(cli('untrack', '--port', String(otherPort), ...workspace), /不匹配/);
+    await assert.rejects(cli('untrack', '--data-dir', join(dataDir, 'other'), ...workspace), /不匹配/);
+    assert.equal((await pointer()).task_id, 'draft');
+    await report('untrack', ...workspace);
+    await assert.rejects(pointer(), { code: 'ENOENT' });
+  } finally {
+    await service.close();
+  }
+});
+
 test('resume keeps untrusted project names in data and out of the shell template', async t => {
-  const { report, service } = await trackedWorkspace(t);
+  const { report, service, dataDir } = await trackedWorkspace(t);
   try {
     const project = '报告 "$(example)" `test`\n# 标题';
     await report('start', '整理文档', '--project', project, '--task', 'notes', '--next', '核对');
@@ -273,7 +413,7 @@ test('resume keeps untrusted project names in data and out of the shell template
     const { follow_up_hint: hint } = JSON.parse(await report('brief', '--json'));
     assert.equal(hint.project, project);
     assert.match(hint.command, /--project "<原项目名>" --parent-task "notes"/);
-    assert.doesNotMatch(hint.command, /example|test|[\r\n]/);
+    assert.doesNotMatch(hint.command.replace(dataDir, ''), /example|test|[\r\n]/);
   } finally {
     await service.close();
   }

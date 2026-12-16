@@ -1129,7 +1129,8 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   const task_id = 'x'.repeat(128);
   await submit({ ...sample[0], type: 'start', next: html },
     { ...sample[0], type: 'start', task_id, actor: 'z'.repeat(64), text: '中'.repeat(990), next: 'a'.repeat(990) },
-    { ...sample[14], task_id, subtopic: html, subagent: html, base_version: 1, type: 'finish', result: 'done', text: html, evidence: html, detail, files });
+    { ...sample[1], task_id, subagent: html, type: 'progress', next: '核对' },
+    { ...sample[14], task_id, subtopic: html, base_version: 2, type: 'finish', result: 'done', text: html, evidence: html, detail, files });
   const page = await newPage(320, true, '/?task=' + taskId);
   await unread(page, 1);
   const original = await camera(page);
@@ -1154,8 +1155,13 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   const tasks = page.locator('#sidebar .task');
   assert.equal(await tasks.count(), 1);
   await tasks.first().tap();
-  await unread(page, 2);
+  await unread(page, 3);
   await checkViewport(page);
+  await node(page, 'e02').tap();
+  const branch = await inspector(page, 'e02');
+  assert.ok((await branch.locator('.signature').textContent())!.includes(html));
+  assert.equal(await page.locator('img').count(), 0);
+  await page.locator('#fit').tap();
   await node(page, 'e15').tap();
   const panel = await inspector(page, 'e15');
   assert.equal(await panel.locator('.original').innerText(), html);

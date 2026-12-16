@@ -39,9 +39,11 @@ const common = {
   files: z.array(shortText(256)).max(20).optional(),
 };
 // Preserve the original schema order for byte-identical legacy v1 retries.
-const followup = { ...common, parent_id: idSchema.optional(), subagent: shortText(64).optional() };
-const active = { ...followup, next: textSchema };
-const branch = { ...active, outcome: z.enum(['adopted', 'dropped']).optional() };
+const followup = { ...common, parent_id: idSchema.optional() };
+const branch = {
+  ...followup, subagent: shortText(64).optional(), next: textSchema,
+  outcome: z.enum(['adopted', 'dropped']).optional(),
+};
 
 export const eventSchema = z.discriminatedUnion('type', [
   z.object({
@@ -52,8 +54,8 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.object({ ...branch, type: z.literal('problem') }).strict(),
   z.object({ ...branch, type: z.literal('resolve'), ref: idSchema, evidence: textSchema }).strict(),
   z.object({ ...branch, type: z.literal('decision') }).strict(),
-  z.object({ ...active, type: z.literal('ask') }).strict(),
-  z.object({ ...active, type: z.literal('answer'), ref: idSchema }).strict(),
+  z.object({ ...followup, next: textSchema, type: z.literal('ask') }).strict(),
+  z.object({ ...followup, next: textSchema, type: z.literal('answer'), ref: idSchema }).strict(),
   z.object({
     ...followup,
     type: z.literal('finish'),
@@ -68,10 +70,22 @@ export const eventSchema = z.discriminatedUnion('type', [
 export type ReportEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = ReportEvent & { seq: number; received_at: string };
 
+export const subagentStateSchema = z.object({
+  event_id: idSchema, seq: versionSchema, actor: actorSchema, text: textSchema,
+  next: textSchema, outcome: branch.outcome, updated_at: z.string(),
+});
+
+export function subagentState(event: Extract<StoredEvent, { subagent?: string }>) {
+  const { event_id, seq, actor, text, next, outcome, received_at } = event;
+  return { event_id, seq, actor, text, next, ...(outcome && { outcome }), updated_at: received_at };
+}
+
 export interface TaskState {
   task_id: string;
   project?: string;
   parent_task?: string;
+  subtopic?: string;
+  subagent_states?: Record<string, z.infer<typeof subagentStateSchema>>;
   stage_count?: number;
   problem_counts?: { open: number; closed: number };
   version: number;
@@ -103,7 +117,16 @@ export interface Receipt {
   duplicate: boolean;
 }
 
+export function assertMainControl(input: unknown): void {
+  if (input && typeof input === 'object' && 'type' in input &&
+      (input.type === 'finish' || input.type === 'ask' || input.type === 'answer') &&
+      'subagent' in input && input.subagent !== undefined) {
+    throw new AppError(403, 'SUBAGENT_FORBIDDEN', '子 Agent 不能直接结束主任务或变更主任务待答状态，请提交分支进展并由主 Agent 汇总');
+  }
+}
+
 export function parseEvent(input: unknown): ReportEvent {
+  assertMainControl(input);
   if (input && typeof input === 'object' && 'v' in input && input.v !== undefined && input.v !== 1) {
     throw new AppError(400, 'UNSUPPORTED_VERSION', '仅支持协议 v=1');
   }
@@ -122,6 +145,7 @@ export function parseEvent(input: unknown): ReportEvent {
 
 // Called only for new IDs, after the transaction has checked base_version.
 export function advance(previous: TaskState | undefined, event: StoredEvent): TaskState {
+  assertMainControl(event);
   if (!previous && event.type !== 'start') {
     throw new AppError(404, 'TASK_NOT_FOUND', '请先使用 start 创建任务');
   }
@@ -154,15 +178,20 @@ export function advance(previous: TaskState | undefined, event: StoredEvent): Ta
     throw new AppError(409, 'OPEN_PROBLEMS', '尚有未解决的问题，不能标为完成');
   }
 
+  const isSubagent = 'subagent' in event && !!event.subagent;
   return {
     task_id: event.task_id,
     project: event.type === 'start' ? event.project : previous?.project,
     parent_task: event.type === 'start' ? event.parent_task : previous?.parent_task,
     version: event.seq,
     goal: previous?.goal ?? event.text,
-    actor: event.actor,
+    actor: isSubagent ? previous!.actor : event.actor,
+    subtopic: isSubagent ? previous!.subtopic : event.subtopic ?? previous?.subtopic,
+    subagent_states: isSubagent
+      ? { ...previous?.subagent_states, [event.subagent!]: subagentState(event) }
+      : previous?.subagent_states,
     status: event.type === 'finish' ? event.result : event.type === 'ask' ? 'waiting' : 'running',
-    next: event.type === 'finish' ? null : event.next,
+    next: isSubagent ? previous!.next : event.type === 'finish' ? null : event.next,
     started_at: previous?.started_at ?? event.received_at,
     updated_at: event.received_at,
     open_problems: open,
