@@ -57,7 +57,14 @@ impl Client {
                     .is_some_and(|rows| rows.iter().all(valid_row))
             })
             .await?;
-        Ok(index["tasks"].take())
+        let mut rows = index["tasks"].take();
+        for row in rows.as_array_mut().expect("validated index") {
+            project(
+                row,
+                &["next", "evidence", "open_problems", "closed_problems"],
+            );
+        }
+        Ok(rows)
     }
     pub async fn get(&self, id: &str, after: Option<u64>) -> Result<Value, AppError> {
         if !valid_id(id) {
@@ -71,24 +78,53 @@ impl Client {
         if let Some(n) = after {
             path.push_str(&format!("?after_seq={n}"));
         }
-        self.request(&path, None, |v| v["task_id"] == id && valid_task(v))
-            .await
+        let mut task = self
+            .request(&path, None, |v| v["task_id"] == id && valid_task(v))
+            .await?;
+        project(
+            &mut task,
+            &[
+                "problem_counts",
+                "subtopic",
+                "subagent_states",
+                "events",
+                "last_event",
+                "next",
+                "open_problems",
+                "pending_ask",
+            ],
+        );
+        if let Some(counts) = task["problem_counts"].as_object_mut() {
+            counts.retain(|k, _| matches!(k.as_str(), "open" | "closed"));
+        }
+        Ok(task)
     }
     pub async fn report(&self, event: &Value) -> Result<Value, AppError> {
         let seq = event["base_version"].as_u64().unwrap_or_default() + 1;
-        self.request("api/events", Some(event.to_string()), |v| {
-            v["task_id"] == event["task_id"]
-                && v["event_id"] == event["event_id"]
-                && v["seq"] == seq
-                && v["version"]
-                    .as_u64()
-                    .is_some_and(|n| match v["duplicate"].as_bool() {
-                        Some(true) => n >= seq,
-                        Some(false) => n == seq,
-                        None => false,
-                    })
-        })
-        .await
+        let mut receipt = self
+            .request("api/events", Some(event.to_string()), |v| {
+                v["task_id"] == event["task_id"]
+                    && v["event_id"] == event["event_id"]
+                    && v["seq"] == seq
+                    && v["version"]
+                        .as_u64()
+                        .is_some_and(|n| match v["duplicate"].as_bool() {
+                            Some(true) => n >= seq,
+                            Some(false) => n == seq,
+                            None => false,
+                        })
+            })
+            .await?;
+        receipt
+            .as_object_mut()
+            .expect("validated receipt")
+            .retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "task_id" | "event_id" | "seq" | "version" | "duplicate"
+                )
+            });
+        Ok(receipt)
     }
     async fn send(&self, url: &str, body: Option<&str>) -> anyhow::Result<reqwest::Response> {
         let request = match body {
@@ -164,6 +200,29 @@ impl Client {
             AppError::new(503, "READ_FAILED", "读取失败，请检查本地汇报服务。")
         })
     }
+}
+
+// Match the reference client's public projection. Never forward extra server
+// properties to a host. Historical events and branch names are opaque data.
+fn project(value: &mut Value, fields: &[&str]) {
+    value
+        .as_object_mut()
+        .expect("validated task")
+        .retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "task_id"
+                    | "version"
+                    | "actor"
+                    | "goal"
+                    | "updated_at"
+                    | "started_at"
+                    | "status"
+                    | "project"
+                    | "parent_task"
+                    | "stage_count"
+            ) || fields.contains(&k.as_str())
+        });
 }
 
 fn optional(v: &Value, key: &str, check: impl Fn(&Value) -> bool) -> bool {

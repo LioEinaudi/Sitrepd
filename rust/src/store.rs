@@ -177,6 +177,11 @@ fn check_parent(db: &Connection, task: &str, event: &Value) -> Result<(), AppErr
             || parent
                 .flatten()
                 .as_deref()
+                // Node 22's SQLite text reader stops at NUL for this
+                // projection. Empty parent labels skip the project check.
+                // Keep the original JSON in every snapshot and payload.
+                .and_then(|s| s.split('\0').next())
+                .filter(|s| !s.is_empty())
                 .zip(event["project"].as_str())
                 .is_some_and(|(left, right)| left != right)
         {
@@ -451,6 +456,21 @@ mod tests {
         assert_eq!(state["stage_count"], 1);
         assert_eq!(state["subtopic"], "branch");
         assert_eq!(state["parent_task"], "root");
+    }
+
+    #[test]
+    fn parent_projection_matches_node_sqlite_without_changing_project_data() {
+        let mut store = memory();
+        let mut parent = fixture()[0].clone();
+        parent["project"] = "A\0B".into();
+        store.report(&parent).unwrap();
+        let mut child = parent.clone();
+        child["task_id"] = "child".into();
+        child["parent_task"] = parent["task_id"].clone();
+        reject(&mut store, &child, "INVALID_PARENT_TASK");
+        child["project"] = "A".into();
+        store.report(&child).unwrap();
+        assert_eq!(store.get("docs-legacy", 0).unwrap()["project"], "A\0B");
     }
 
     #[test]
