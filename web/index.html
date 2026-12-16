@@ -89,16 +89,20 @@
       <rect class="map-viewport" rx="3"></rect>
     </svg>
     <button id="spotlight" class="pill" aria-label="聚焦排障与决策" aria-pressed="false" title="聚焦排障与决策">
-      <span>排障与决策</span>
+      <span data-en="Focus">排障与决策</span>
     </button>
-    <div id="subtopics" class="pill" aria-label="子主题跳转" hidden></div>
+    <div id="topic-rail" class="pill">
+      <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
+      <div id="subtopics" aria-label="子主题跳转" data-label-en="Jump to topic" hidden></div>
+      <button id="topic-next" aria-controls="subtopics" hidden>›</button>
+    </div>
     <div class="pill zoom-controls">
-      <button id="minimap-toggle" aria-label="切换小地图" aria-pressed="false" aria-controls="minimap" title="切换小地图"></button>
+      <button id="minimap-toggle" aria-label="切换小地图" aria-pressed="false" aria-controls="minimap" title="切换小地图" data-label-en="Toggle minimap"></button>
       <span class="divider"></span>
-      <button id="zoom-out" aria-label="缩小" title="缩小"></button>
-      <button id="zoom-value" class="mono" aria-label="还原 100% 缩放" title="还原 100% 缩放">100%</button>
-      <button id="zoom-in" aria-label="放大" title="放大"></button>
-      <span class="divider"></span><button id="fit" aria-label="全图">全图</button>
+      <button id="zoom-out" aria-label="缩小" title="缩小" data-label-en="Zoom out"></button>
+      <button id="zoom-value" class="mono" aria-label="还原 100% 缩放" title="还原 100% 缩放" data-label-en="Reset zoom to 100%">100%</button>
+      <button id="zoom-in" aria-label="放大" title="放大" data-label-en="Zoom in"></button>
+      <span class="divider"></span><button id="fit" aria-label="全图" data-label-en="Fit"><span data-en="Fit">全图</span></button>
       <button id="camera-toggle" aria-expanded="true" aria-label="收起镜头控件" title="收起镜头控件"></button>
     </div>
   </div>
