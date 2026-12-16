@@ -1,6 +1,6 @@
 [English](../../README.md) | 简体中文
 
-# sitrepd · 项目任务树与执行画布
+# Sitrepd · 项目任务树与执行画布
 
 用三层视图追踪 Claude Code 和 Codex 的长任务。L1 **项目任务树**串联同项目的多个任务，L2 **任务执行画布**按**阶段**展开单个任务的执行过程，L3 **节点详情**展示完整上下文。阶段标题只显示名称和时间，SVG 虚线按节点紧致包边，只按主干连续阶段分组。分支子节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，非重叠分支复用横向泳道。决策连到执行结果，舍弃的路径就此结束，采纳的路径汇入下一步。点击节点可在节点详情中查看总结、可选详细描述（`detail`）、自报 `files` 列表、分支耗时与验证依据。
 
@@ -24,7 +24,7 @@ npm run demo
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="project-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="project-map.png">
-  <img alt="中文界面下的帮助中心迁移 L1 项目任务树，包含 docs-move、docs-index、docs-localize 与取消实验 docs-suggest" src="project-map.png" width="100%">
+  <img alt="Sitrepd 中文界面下的帮助中心迁移 L1 项目任务树，包含 docs-move、docs-index、docs-localize 与取消实验 docs-suggest" src="project-map.png" width="100%">
 </picture>
 
 <p align="center">
@@ -34,7 +34,7 @@ npm run demo
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="dashboard-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="dashboard.png">
-  <img alt="中文界面下的 docs-move L2 任务执行画布，包含 3 个阶段与 15 个节点、两个修复方案中采纳一个、三项并行验收中采纳两项" src="dashboard.png" width="100%">
+  <img alt="Sitrepd 中文界面下的 docs-move L2 任务执行画布，包含 3 个阶段与 15 个节点、两个修复方案中采纳一个、三项并行验收中采纳两项" src="dashboard.png" width="100%">
 </picture>
 
 <p align="center">
@@ -62,7 +62,7 @@ node dist/src/cli.js down
 - **`sitrepd up [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 按需静默启动或复用匹配的本地实例（默认不弹窗），在数据目录维护 `daemon.json` 与 `daemon.log`。`GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`up` 同时展示版本和构建指纹，任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
 - **`sitrepd restart [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 离线时直接启动托管服务。在线时先核验身份，只重启对应的托管服务，不停止前台 `serve` 进程。
 - **`sitrepd status`** — 显示在线服务信息（含版本和构建指纹）、当前工作区绑定任务以及近期任务。发现 `/api/health` 的 `version` 或 `build` 缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
-- **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 `sitrepd` 实例。
+- **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 Sitrepd 实例。
 - **前台运行** — 原有的 `npm run dev`、`npm start`、`npm run demo`、`npm run demo:en`、`sitrepd serve`（加 `--temp --demo --seed` 及可选 `--lang en` 启动 24 条演示）和 `sitrepd replay` 均继续保留。
 
 服务固定监听 `127.0.0.1`。`up`、`restart` 与 `start` 默认不弹窗，显式加 `--open` 才尝试在桌面环境打开画布。在 SSH 或无桌面环境中始终不弹窗，并始终打印下面的端口转发命令。
@@ -264,7 +264,7 @@ sitrepd untrack
 | 键盘与方向键 | 节点详情打开时按 ← / → 沿简报序号逐条查看，↑ / ↓ 切换相邻并行路径。按 Esc 优先关闭浮窗、抽屉或节点详情，再按一次适配全图，再按一次返回项目任务树 |
 | 左上角 | 点击菜单或按 Ctrl+B / ⌘B 打开**项目与任务**抽屉（按项目展开与折叠，点项目标题进入项目任务树，点任务行直接进入执行画布，旧任务与未分组任务归入**独立任务**）。在 L2 点击左上角项目面包屑返回项目任务树。点标题看总览，点“+N 新节点 ✓”标为已读 |
 | 右上角 | 点 `EN / 中` 切换界面语言，首次打开按浏览器语言自动选择，偏好保存在 `sitrepd:lang`，Agent 汇报正文不翻译。在 L2 点“问题”或“决策记录”，再点记录定位节点。齿轮可调整模块顺序、显隐或启用“问答”。亮暗模式默认跟随系统，浏览器记住手动选择 |
-| 左下角 | 点击 sitrepd 查看操作指南 |
+| 左下角 | 点击 Sitrepd 查看操作指南 |
 | 右下角 | 阶段导航条溢出时支持滚轮、水平拖动与两端箭头，点击阶段名称定位虚线框。用“排障与决策”突出重点。点百分比恢复 100%，点“全图”返回总览，点最右侧箭头收起镜头控件 |
 | 小地图 | 点击定位或拖动取景框平移。用地图按钮切换显隐，视口宽度小于 640 px 时默认收起 |
 

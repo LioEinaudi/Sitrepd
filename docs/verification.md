@@ -1,6 +1,6 @@
 English | [简体中文](zh/verification.md)
 
-# Canvas & Service Verification Record
+# Sitrepd Canvas & Service Verification
 
 The latest Phase 3 full pass was verified on **2026-12-16** on **Windows** in the following environment.
 
