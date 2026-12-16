@@ -1,0 +1,149 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { initDataDir } from './config.js';
+import { AppError, idSchema, MAX_BYTES } from './protocol.js';
+import { Store } from './store.js';
+
+type Options = { dataDir: string; port: number; staleSeconds?: number; demo?: boolean };
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+function guard(req: IncomingMessage, port: number, credential: Buffer) {
+  const { host, origin } = req.headers;
+  const suffix = port === 80 ? '' : ':' + port;
+  if (!host || !['127.0.0.1' + suffix, 'localhost' + suffix].includes(host) ||
+      req.headersDistinct.host?.length !== 1) {
+    throw new AppError(403, 'BAD_HOST', '仅允许本机访问');
+  }
+  const site = req.headers['sec-fetch-site'];
+  if ((origin !== undefined && origin !== 'http://' + host) ||
+      (site && site !== 'same-origin' && site !== 'none')) {
+    throw new AppError(403, 'BAD_ORIGIN', '不允许跨站访问');
+  }
+  if (req.method === 'POST') {
+    if (origin !== undefined || site) throw new AppError(403, 'READ_ONLY', '浏览器只读');
+    const provided = Buffer.from(req.headers.authorization ?? '');
+    if (provided.length !== credential.length || !timingSafeEqual(provided, credential)) {
+      throw new AppError(401, 'UNAUTHORIZED', '需要有效的写入凭据');
+    }
+  }
+}
+
+async function eventBody(req: IncomingMessage): Promise<unknown> {
+  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new AppError(415, 'CONTENT_TYPE', '仅接受 application/json');
+  }
+  const tooLarge = new AppError(413, 'PAYLOAD_TOO_LARGE', '单条简报不能超过 16 KiB');
+  if (Number(req.headers['content-length']) > MAX_BYTES) throw tooLarge;
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > MAX_BYTES) throw tooLarge;
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch {
+    throw new AppError(400, 'INVALID_JSON', '请提交 UTF-8 JSON');
+  }
+}
+
+// Only serve the entry page, stylesheet and compiled browser modules.
+async function asset(path: string, res: ServerResponse) {
+  let file: URL;
+  let type: string;
+  if (path === '/' || path === '/style.css') {
+    file = new URL('../../web/' + (path === '/' ? 'index.html' : 'style.css'), import.meta.url);
+    type = path === '/' ? 'text/html' : 'text/css';
+  } else if (/^\/[a-z0-9-]+\.js$/.test(path)) {
+    file = new URL('../web' + path, import.meta.url);
+    type = 'text/javascript';
+  } else {
+    throw new AppError(404, 'NOT_FOUND', '未找到资源');
+  }
+  const data = await readFile(file).catch(() => { throw new AppError(404, 'NOT_FOUND', '未找到资源'); });
+  res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+  res.end(data);
+}
+
+export async function startService({ dataDir, port, staleSeconds = 1800, demo = false }: Options) {
+  // A new server can point at a restored backup. Do not splice its tail into a cached history.
+  const instance = randomUUID();
+  const token = initDataDir(dataDir);
+  const credential = Buffer.from('Bearer ' + token);
+  const store = new Store(join(dataDir, 'sitrepd.sqlite'));
+  const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    try {
+      guard(req, port, credential);
+      const raw = req.url ?? '';
+      if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
+        throw new AppError(400, 'INVALID_PATH', '请求路径无效');
+      }
+      const { pathname, searchParams } = new URL(raw, 'http://127.0.0.1');
+      if (req.method === 'POST' && raw === '/api/events') {
+        const body = await eventBody(req);
+        if (body && typeof body === 'object' && Object.values(body).some(v => typeof v === 'string' && v.includes(token))) {
+          throw new AppError(400, 'INVALID_EVENT', '请勿在简报中包含写入凭据');
+        }
+        return json(res, 200, store.report(body));
+      }
+      if (req.method !== 'GET') throw new AppError(405, 'METHOD_NOT_ALLOWED', '请求方法无效');
+      if (raw === '/api/tasks') {
+        const tasks = store.list().map(({ task_id, goal, actor, version, status, updated_at, started_at }) =>
+          ({ task_id, goal, actor, version, status, updated_at, started_at }));
+        return json(res, 200, { tasks, stale_seconds: staleSeconds, server_time: Date.now(), demo, instance });
+      }
+      const match = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
+      if (match) {
+        let id: string;
+        try { id = decodeURIComponent(match[1]); } catch { id = ''; }
+        const cursor = searchParams.get('after_seq') ?? '0';
+        if (!idSchema.safeParse(id).success || !/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor)) ||
+            searchParams.size > 1 || (searchParams.size && !searchParams.has('after_seq'))) {
+          throw new AppError(400, 'INVALID_QUERY', '无效的 task_id 或 after_seq');
+        }
+        return json(res, 200, store.get(id, Number(cursor)));
+      }
+      await asset(pathname, res);
+    } catch (error) {
+      if (!req.complete) {
+        res.setHeader('Connection', 'close');
+        req.resume();
+      }
+      const { status, code, message, version } = error instanceof AppError
+        ? error : new AppError(500, 'INTERNAL_ERROR', '服务处理失败，请稍后重试');
+      json(res, status, { error: { code, message, version } });
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      const address = server.address();
+      if (address && typeof address !== 'string') port = address.port;
+      resolve();
+    });
+  }).catch(error => { store.close(); throw error; });
+  return {
+    port,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close(error => {
+        store.close();
+        if (error) reject(error);
+        else resolve();
+      });
+    }),
+  };
+}

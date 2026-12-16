@@ -1,0 +1,9 @@
+node_modules/
+.npm-cache/
+dist/
+.scratch/
+.sitrepd/
+*.sqlite*
+write.token
+*.tsbuildinfo
+test-results/

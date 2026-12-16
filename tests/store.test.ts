@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { AppError, getTaskSchema, parseEvent, type ReportEvent } from '../src/protocol.js';
+import { Store } from '../src/store.js';
+
+const sample = readFileSync('tests/fixtures/legacy.ndjson', 'utf8').trim().split(/\r?\n/)
+  .map((line) => parseEvent(JSON.parse(line)));
+const [start, progress, problem, decision, resolve, ask, answer, done] = sample;
+const { task_id } = start;
+
+function setup(t: TestContext, path = ':memory:') {
+  const store = new Store(path);
+  t.after(() => store.close());
+  return store;
+}
+
+function rejects(store: Store, event: unknown, code: string, version?: number) {
+  const before = store.list();
+  assert.throws(() => store.report(event),
+    (error) => error instanceof AppError && error.code === code && error.version === version);
+  assert.deepEqual(store.list(), before);
+}
+
+test('strict v1 fields, sizes and query cursors', () => {
+  assert.throws(() => parseEvent({ ...start, v: 2 }), { code: 'UNSUPPORTED_VERSION' });
+  for (const fields of [
+    { v: undefined }, { type: 'update' }, { task_id: '..' }, { event_id: 'abc/def' },
+    { task_id: 'a'.repeat(129) }, { actor: 'a'.repeat(65) }, { actor: '' },
+    { text: '  \t' }, { text: '测'.repeat(1001) }, { next: undefined }, { next: '' },
+    { base_version: -1 }, { base_version: 0.5 }, { base_version: 2 ** 53 },
+    { evidence: '额外字段' }, { ref: 'e01' }, { result: 'done' }, { seq: 5 }, { received_at: 'now' },
+  ]) {
+    assert.throws(() => parseEvent({ ...start, ...fields }), { code: 'INVALID_EVENT' });
+  }
+  for (const invalid of [
+    { ...start, parent_id: 'e01' }, { ...start, session: null }, { ...start, session: 's/1' },
+    { ...ask, session: 'x'.repeat(129) }, { ...decision, parent_id: '' }, { ...done, parent_id: '..' },
+    { ...resolve, parent_id: 'e03', ref: undefined }, { ...answer, parent_id: 'e06', ref: undefined },
+    { ...resolve, ref: undefined }, { ...resolve, evidence: '' }, { ...answer, next: undefined },
+    { ...done, result: 'waiting' }, { ...done, evidence: undefined }, { ...done, next: '多余' },
+  ]) {
+    assert.throws(() => parseEvent(invalid), { code: 'INVALID_EVENT' });
+  }
+  const escaped = '\u0001'.repeat(1000);
+  assert.throws(() => parseEvent({ ...resolve, text: escaped, evidence: escaped, next: escaped }),
+    { code: 'PAYLOAD_TOO_LARGE' });
+  for (const after_seq of [-1, 1.5, '1', 2 ** 53]) {
+    assert.equal(getTaskSchema.safeParse({ task_id, after_seq }).success, false);
+  }
+});
+
+test('子主题、子智能体支持中文短标题，结局标记仅限分支事件', () => {
+  const max = '甲'.repeat(64);
+  for (const key of ['subtopic', 'subagent']) {
+    for (const value of ['', '  \n', max + '乙', 42, null, true]) {
+      assert.throws(() => parseEvent({ ...progress, [key]: value }), { code: 'INVALID_EVENT' });
+    }
+  }
+  for (const invalid of [
+    { ...start, subagent: max }, ...[start, ask, answer, done].map(event => ({ ...event, outcome: 'dropped' })),
+    ...['', 'Adopted', 'done', 'failed', null, true].map(outcome => ({ ...progress, outcome })),
+  ]) assert.throws(() => parseEvent(invalid), { code: 'INVALID_EVENT' });
+  for (const event of sample) {
+    const input = { ...event, subtopic: max, ...(event.type !== 'start' && { subagent: max }) };
+    assert.deepEqual(parseEvent(input), input);
+  }
+  for (const event of [progress, problem, decision, resolve]) {
+    for (const outcome of ['adopted', 'dropped']) {
+      assert.deepEqual(parseEvent({ ...event, outcome }), { ...event, outcome });
+    }
+  }
+});
+
+test('分支舍弃或采纳不会关闭问题，也不会结束任务', t => {
+  const store = setup(t);
+  store.report(start);
+  store.report(progress);
+  store.report(problem);
+  const attempt = { ...decision, parent_id: problem.event_id, subtopic: '目录校验', subagent: '目录', outcome: 'dropped' };
+  store.report(attempt);
+  const other = { ...attempt, event_id: 'new', base_version: 4, outcome: 'adopted' };
+  store.report(other);
+  assert.deepEqual(store.get(task_id).open_problems.map(event => event.event_id), [problem.event_id]);
+  assert.equal(store.get(task_id).status, 'running');
+  rejects(store, { ...done, base_version: 5 }, 'OPEN_PROBLEMS');
+  store.report({ ...resolve, base_version: 5, parent_id: other.event_id });
+  assert.deepEqual(store.get(task_id).open_problems, []);
+  assert.equal('outcome' in store.get(task_id).last_event, false);
+  const reordered = Object.fromEntries(Object.entries(attempt).reverse());
+  assert.deepEqual(store.report(reordered), { task_id, event_id: 'e04', seq: 4, version: 6, duplicate: true });
+  for (const change of [{ outcome: 'adopted' }, { subagent: '标题' }, { subtopic: '正文' }]) {
+    rejects(store, { ...attempt, ...change }, 'EVENT_ID_CONFLICT', 6);
+  }
+});
+
+test('optional session and parent_id survive all phases without changing ref semantics', t => {
+  const store = setup(t);
+  const events = sample.map((event, i) => ({
+    ...event,
+    session: i < 6 ? 's1' : 's2',
+    ...(i > 0 && { parent_id: sample[i - 1].event_id }),
+  }));
+  for (const [i, event] of events.entries()) {
+    assert.equal(store.report(event).seq, i + 1);
+    const state = store.get(task_id);
+    assert.equal(state.pending_ask?.event_id, i === 5 ? ask.event_id : undefined);
+    assert.deepEqual(state.open_problems.map(p => p.event_id), i === 2 || i === 3 ? [problem.event_id] : []);
+  }
+  const history = store.get(task_id);
+  assert.equal(history.status, 'done');
+  assert.deepEqual(history.events.map(({ seq, received_at, ...event }) => event), events);
+  assert.deepEqual(store.report(events[3]), { task_id, event_id: 'e04', seq: 4, version: 8, duplicate: true });
+  rejects(store, { ...events[3], session: 's2' }, 'EVENT_ID_CONFLICT', 8);
+  rejects(store, { ...events[3], parent_id: 'missing' }, 'EVENT_ID_CONFLICT', 8);
+  assert.deepEqual(store.get(task_id), history);
+});
+
+test('check task-scoped parent after version and before append, never create gaps', t => {
+  const store = setup(t);
+  rejects(store, { ...start, parent_id: 'e01' }, 'INVALID_EVENT');
+  store.report(start);
+  store.report({ ...start, task_id: 'other', event_id: 'remote' });
+  rejects(store, { ...progress, base_version: 0, parent_id: 'remote' }, 'VERSION_CONFLICT', 1);
+  for (const parent_id of ['remote', 'missing', progress.event_id]) {
+    rejects(store, { ...progress, parent_id }, 'INVALID_PARENT_ID');
+  }
+  assert.equal(store.get(task_id).events.length, 1);
+  assert.equal(store.report({ ...progress, parent_id: start.event_id }).seq, 2);
+});
+
+test('duplicate before version/state, key order independent, sequence and receipt unchanged', (t) => {
+  const store = setup(t);
+  // Store.report compares canonical JSON bytes, including key order, with older v1 databases.
+  for (const event of sample) {
+    const order = ['v', 'task_id', 'event_id', 'actor', 'base_version', 'text', 'next', 'type', 'ref', 'result', 'evidence'];
+    assert.equal(JSON.stringify(event), JSON.stringify(event, order));
+  }
+  for (const event of sample.slice(0, 5)) store.report(event);
+  const original = store.get(task_id);
+  assert.equal(original.started_at, original.events[0].received_at);
+  const reordered = Object.fromEntries(Object.entries(problem).reverse()) as ReportEvent;
+  assert.deepEqual(store.report(reordered), { task_id, event_id: 'e03', seq: 3, version: 5, duplicate: true });
+  rejects(store, { ...problem, text: '改动' }, 'EVENT_ID_CONFLICT', 5);
+  rejects(store, { ...ask, base_version: 4 }, 'VERSION_CONFLICT', 5);
+  assert.deepEqual(store.get(task_id), original);
+
+  for (const event of [ask, answer, done]) store.report(event);
+  assert.deepEqual(store.report(done), { task_id, event_id: 'e08', seq: 8, version: 8, duplicate: true });
+  rejects(store, { ...progress, event_id: 'new', base_version: 8 }, 'TASK_ENDED');
+  const state = store.get(task_id, 5);
+  assert.equal(state.started_at, original.started_at);
+  assert.equal(state.updated_at, state.events.at(-1)?.received_at);
+  assert.deepEqual(state.events.map((event) => event.seq), [6, 7, 8]);
+  assert.equal(state.status, 'done');
+  assert.equal(state.next, null);
+  assert.equal(state.pending_ask, null);
+  assert.deepEqual(state.open_problems, []);
+  assert.deepEqual(store.get(task_id, 8).events, []);
+  for (const event of state.events) assert.equal(new Date(event.received_at).toISOString(), event.received_at);
+});
+
+test('task-scoped references, two interleaved problems and no premature success', (t) => {
+  const store = setup(t);
+  rejects(store, { ...progress, base_version: 0 }, 'TASK_NOT_FOUND');
+  store.report(start);
+  rejects(store, { ...start, event_id: 'other', base_version: 1 }, 'TASK_EXISTS');
+  store.report({ ...start, task_id: 'other' });
+  store.report({ ...problem, task_id: 'other', base_version: 1, event_id: 'remote' });
+  store.report(progress);
+  store.report(problem);
+  store.report({ ...problem, event_id: 'second', base_version: 3 });
+  rejects(store, parseEvent({ ...resolve, ref: 'remote' }), 'INVALID_REF');
+  rejects(store, parseEvent({ ...resolve, ref: 'e02' }), 'INVALID_REF');
+  store.report(resolve);
+  assert.deepEqual(store.get(task_id).open_problems.map((event) => event.event_id), ['second']);
+  rejects(store, { ...resolve, event_id: 'repeat', base_version: 5 }, 'INVALID_REF');
+  rejects(store, { ...done, base_version: 5 }, 'OPEN_PROBLEMS');
+  store.report(parseEvent({ ...resolve, ref: 'second', event_id: 'repair', base_version: 5 }));
+  store.report({ ...done, base_version: 6 });
+  assert.equal(store.get(task_id).status, 'done');
+  assert.equal(store.get('other').open_problems.length, 1);
+});
+
+for (const result of ['failed', 'cancelled'] as const) {
+  test(`matching ask only, second ask, ${result} while waiting retains history`, (t) => {
+    const store = setup(t);
+    for (const event of sample.slice(0, 4)) store.report(event);
+    rejects(store, { ...answer, base_version: 4 }, 'INVALID_REF');
+    store.report({ ...ask, base_version: 4 });
+    rejects(store, { ...decision, event_id: 'new', base_version: 5 }, 'WAITING_FOR_ANSWER');
+    rejects(store, { ...done, base_version: 5 }, 'WAITING_FOR_ANSWER');
+    store.report({ ...answer, base_version: 5 });
+    assert.equal(store.get(task_id).status, 'running');
+    store.report({ ...ask, event_id: 'again', base_version: 6 });
+    rejects(store, { ...answer, event_id: 'late', base_version: 7 }, 'INVALID_REF');
+    assert.equal(store.get(task_id).pending_ask?.event_id, 'again');
+    store.report(parseEvent({ ...done, result, evidence: undefined }));
+    const state = store.get(task_id);
+    assert.equal(state.status, result);
+    assert.equal(state.pending_ask, null);
+    assert.equal(state.next, null);
+    assert.equal(state.open_problems.length, 1);
+    assert.equal(state.events.length, 8);
+    rejects(store, { ...progress, event_id: 'new', base_version: 8 }, 'TASK_ENDED');
+  });
+}
+
+test('snapshot failure after event insert rolls back, busy writer fails without a gap', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-store-'));
+  const path = join(dir, 'test.sqlite');
+  const store = setup(t, path);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  store.report(start);
+  // This second connection only injects faults into an isolated test database.
+  const faults = new DatabaseSync(path);
+  try {
+    faults.exec(`CREATE TRIGGER inject BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'injected'); END`);
+    assert.throws(() => store.report(progress), /injected/);
+    assert.equal(store.get(task_id).events.length, 1);
+    faults.exec('DROP TRIGGER inject; BEGIN IMMEDIATE;');
+    rejects(store, progress, 'STORE_BUSY');
+  } finally {
+    faults.close();
+  }
+  assert.deepEqual(store.report(progress), { task_id, event_id: 'e02', seq: 2, version: 2, duplicate: false });
+  assert.equal(store.get(task_id).version, 2);
+});
+
+test('cold backup after e05, restore and guard against unknown database versions', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-store-'));
+  const path = join(dir, 'source.sqlite');
+  const backup = join(dir, 'backup.sqlite');
+  const original = new Store(path);
+  for (const event of sample.slice(0, 5)) original.report(event);
+  const expected = original.get(task_id);
+  original.close();
+  copyFileSync(path, backup);
+  const restored = setup(t, backup);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.deepEqual(restored.get(task_id), expected);
+  assert.equal(restored.report(ask).seq, 6);
+
+  const future = new DatabaseSync(path);
+  assert.equal(future.prepare('PRAGMA user_version').get()?.user_version, 1);
+  future.exec('PRAGMA user_version = 2');
+  future.close();
+  assert.throws(() => new Store(path), /不支持此数据库版本/);
+});

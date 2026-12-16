@@ -1,0 +1,155 @@
+import { registry } from './registry.js';
+import { button, el, icon, type Detail, type Summary } from './ui.js';
+
+const fallback = new Map<string, string>();
+const settingsKey = 'sitrepd:modules';
+function get(key: string) {
+  if (fallback.has(key)) return fallback.get(key)!;
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function save(key: string, value: string) {
+  try { localStorage.setItem(key, value); }
+  catch {
+    fallback.set(key, value);
+    document.getElementById('storage')!.hidden = false;
+  }
+}
+
+export function setupTheme() {
+  const key = 'sitrepd:theme';
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  const toggle = document.getElementById('theme-toggle')!;
+  function sync() {
+    const saved = get(key);
+    const dark = saved === 'dark' || (saved !== 'light' && system.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    toggle.replaceChildren(icon(dark ? 'sun' : 'moon'));
+    toggle.title = dark ? '切换亮色模式' : '切换暗夜模式';
+    toggle.setAttribute('aria-pressed', String(dark));
+  }
+  toggle.onclick = () => {
+    save(key, document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    sync();
+  };
+  system.addEventListener('change', sync);
+  window.addEventListener('storage', e => {
+    if (e.key === key || e.key === null) sync();
+  });
+  sync();
+}
+
+function cursor(task: Summary) {
+  return `sitrepd:seen:${task.started_at}:${task.task_id}`;
+}
+
+type Cursor = { seq: number; event_id: string; received_at: string; instance: string };
+
+function readCursor(task: Summary): Cursor | undefined {
+  try {
+    const entry = JSON.parse(get(cursor(task)) ?? 'null');
+    if (Number.isSafeInteger(entry?.seq) && entry.seq > 0) return entry;
+  } catch { /* Invalid local data must not hide a report. */ }
+}
+
+export function seen(task: Summary | Detail) {
+  const entry = readCursor(task);
+  if (!entry || entry.seq > task.version) return 0;
+  // A restored backup can reuse the same task and sequence for a different report.
+  if ('events' in task) {
+    const event = task.events[entry.seq - 1];
+    if (event?.event_id !== entry.event_id || event.received_at !== entry.received_at) return 0;
+  } else if (task.version === entry.seq && task.updated_at !== entry.received_at) return 0;
+  return entry.seq;
+}
+
+export function markRead(shown: Detail) {
+  const current = readCursor(shown);
+  if (current?.instance === shown.instance && current.seq >= shown.version) return;
+  const { seq, event_id, received_at } = shown.last_event;
+  save(cursor(shown), JSON.stringify({ seq, event_id, received_at, instance: shown.instance }));
+}
+
+export function setupSidebar(beforeOpen: () => void) {
+  const key = 'sitrepd:sidebar';
+  const sidebar = document.getElementById('sidebar')!;
+  const toggle = document.getElementById('sidebar-toggle')!;
+  toggle.append(icon('sidebar'));
+  const isMac = navigator.platform.startsWith('Mac');
+  sidebar.querySelector('kbd')!.textContent = isMac ? '⌘ B' : 'Ctrl B';
+  function set(collapsed: boolean) {
+    if (!collapsed) beforeOpen();
+    sidebar.inert = collapsed;
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.setAttribute('aria-label', collapsed ? '展开主题栏' : '收起主题栏');
+  }
+  set(get(key) !== 'expanded');
+  toggle.onclick = () => {
+    const collapse = !sidebar.inert;
+    set(collapse);
+    save(key, collapse ? 'collapsed' : 'expanded');
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === key || !event.key) set(get(key) !== 'expanded');
+  });
+  document.addEventListener('keydown', event => {
+    if (document.querySelector('dialog[open]') || event.isComposing || event.defaultPrevented) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      if (!event.repeat) toggle.click();
+    }
+  });
+}
+
+export function modules() {
+  const rest = registry.map(entry => ({ ...entry }));
+  const ordered: typeof rest = [];
+  try {
+    for (const { id, visible } of JSON.parse(get(settingsKey) ?? '[]')) {
+      const index = rest.findIndex(entry => entry.id === id);
+      if (index !== -1 && typeof visible === 'boolean') {
+        ordered.push({ ...rest.splice(index, 1)[0], visible });
+      }
+    }
+  } catch { return registry.map(entry => ({ ...entry })); }
+  return [...ordered, ...rest];
+}
+
+export function setupPreferences(update: () => void) {
+  const dialog = document.querySelector('dialog')!;
+  const settings = document.getElementById('settings')!;
+  const close = document.getElementById('close')!;
+  settings.prepend(icon('options'));
+  close.append(icon('close'));
+  let draft = modules();
+
+  function render() {
+    document.getElementById('preferences')!.replaceChildren(...draft.map((mod, i) => {
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = mod.visible;
+      input.onchange = () => { mod.visible = input.checked; };
+      function arrow(direction: 'up' | 'down') {
+        const target = i + (direction === 'up' ? -1 : 1);
+        const name = (direction === 'up' ? '上移' : '下移') + mod.title;
+        const move = button('move', name, () => {
+          [draft[i], draft[target]] = [draft[target], draft[i]];
+          render();
+        }, icon(direction));
+        move.disabled = !draft[target];
+        return move;
+      }
+      return el('div', 'line preference', el('label', 'line', input, mod.title), arrow('up'), arrow('down'));
+    }));
+  }
+  settings.onclick = () => { draft = modules(); render(); dialog.showModal(); };
+  close.onclick = () => dialog.close();
+  document.getElementById('reset')!.onclick = () => {
+    draft = registry.map(entry => ({ ...entry }));
+    render();
+  };
+  document.getElementById('apply')!.onclick = () => {
+    save(settingsKey, JSON.stringify(draft.map(({ id, visible }) => ({ id, visible }))));
+    dialog.close();
+    update();
+  };
+}

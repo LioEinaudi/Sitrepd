@@ -1,0 +1,6 @@
+[mcp_servers.sitrepd]
+command = "node"
+args = ["/opt/sitrepd/dist/src/mcp.js"]
+
+[mcp_servers.sitrepd.env]
+SITREPD_PORT = "4317"

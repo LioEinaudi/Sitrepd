@@ -1,0 +1,27 @@
+{
+  "name": "sitrepd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent 自报的本地任务简报看板",
+  "type": "module",
+  "bin": { "sitrepd": "./dist/src/cli.js" },
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "npm run build && node dist/src/cli.js serve",
+    "demo": "npm run build && node dist/src/cli.js serve --temp --demo --seed",
+    "start": "node dist/src/cli.js serve",
+    "replay": "node dist/src/cli.js replay",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "test:browser": "npm run build && node --test dist/tests/browser.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "playwright": "^1.56.1",
+    "typescript": "~5.9.3"
+  }
+}

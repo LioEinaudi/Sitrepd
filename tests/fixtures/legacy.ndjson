@@ -1,0 +1,8 @@
+{"v":1,"task_id":"docs-legacy","event_id":"e01","actor":"codex","base_version":0,"type":"start","text":"整理新员工手册，确保目录中的每个链接都能打开对应章节","next":"核对现有目录和章节"}
+{"v":1,"task_id":"docs-legacy","event_id":"e02","actor":"codex","base_version":1,"type":"progress","text":"共找到 12 个章节，已生成目录草稿","next":"逐项检查目录链接"}
+{"v":1,"task_id":"docs-legacy","event_id":"e03","actor":"codex","base_version":2,"type":"problem","text":"两处目录链接指向已改名的章节，打开后显示页面不存在","next":"核实章节新路径"}
+{"v":1,"task_id":"docs-legacy","event_id":"e04","actor":"codex","base_version":3,"type":"decision","text":"目录改用相对路径，方便整本手册离线阅读","next":"替换旧路径并复查全部链接"}
+{"v":1,"task_id":"docs-legacy","event_id":"e05","actor":"codex","base_version":4,"type":"resolve","text":"已将两处失效链接更新到对应章节的新路径","next":"确认目录排序","ref":"e03","evidence":"离线打开目录，12 个链接均跳转到正确章节"}
+{"v":1,"task_id":"docs-legacy","event_id":"e06","actor":"codex","base_version":5,"type":"ask","text":"目录按入职流程排列，还是按部门排列？","next":"等待用户确认目录顺序"}
+{"v":1,"task_id":"docs-legacy","event_id":"e07","actor":"codex","base_version":6,"type":"answer","text":"用户选择按入职流程排列","next":"按流程排序后复查目录","ref":"e06"}
+{"v":1,"task_id":"docs-legacy","event_id":"e08","actor":"codex","base_version":7,"type":"finish","text":"手册目录已按入职流程排列，全部链接可用","result":"done","evidence":"按目录顺序逐一打开 12 个章节，标题和目标页一致"}

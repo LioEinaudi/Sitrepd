@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { parseEvent, type StoredEvent } from '../src/protocol.js';
+import { buildTree, parallel } from '../web/tree.js';
+
+function fixture(path: string) {
+  return readFileSync(path, 'utf8').trim().split(/\r?\n/).map((line, i) => ({
+    ...parseEvent(JSON.parse(line)), seq: i + 1,
+    received_at: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
+  }));
+}
+
+const sample = fixture('demo/fusion.ndjson');
+const legacy = fixture('tests/fixtures/legacy.ndjson');
+const ids = (nodes: { event: StoredEvent }[]) => nodes.map(node => node.event.event_id);
+
+test('子主题分段和因果树相互独立，分叉按直接子节点计数，未读沿祖先汇总', () => {
+  const { segments, nodes } = buildTree(sample, 5);
+  assert.deepEqual(segments.map(s => [s.name, s.nodes.length]), [['迁移准备', 2], ['修复失效链接', 5], ['并行验收与发布', 8]]);
+  assert.equal(segments[1].start, sample[2].received_at);
+  assert.equal(segments[1].end, sample[6].received_at);
+  const roots = segments.flatMap(s => s.roots);
+  assert.deepEqual(ids(roots), ['e01', 'e02', 'e03', 'e08', 'e15']);
+  assert.equal(roots.reduce((n, root) => n + root.size, 0), sample.length);
+  const first = nodes.get('e03')!;
+  const second = nodes.get('e08')!;
+  assert.deepEqual(ids(first.children), ['e04', 'e06']);
+  assert.deepEqual(ids(second.children), ['e09', 'e11', 'e13']);
+  assert.equal(first.closure, sample[6]);
+  assert.equal(first.unread, 2);
+  assert.equal(second.unread, 7);
+  assert.equal(second.latest, sample[13]);
+  assert.deepEqual([...first.children, ...second.children].map(n => n.children[0].outcome),
+    ['dropped', 'adopted', 'adopted', 'adopted', 'dropped']);
+  assert.equal(nodes.get('e07')!.parent, nodes.get('e06'));
+  assert.equal(buildTree(sample.slice(0, 6)).nodes.get('e03')!.closure, undefined);
+});
+
+test('上下键跨并列方案保持结果所在层，边界不跳到无关分支', () => {
+  const { nodes } = buildTree(sample);
+  const jump = (id: string, direction: -1 | 1) => parallel(nodes.get(id)!, direction)?.event.event_id;
+  assert.equal(jump('e05', 1), 'e07');
+  assert.equal(jump('e07', -1), 'e05');
+  assert.equal(jump('e09', 1), 'e11');
+  assert.equal(jump('e12', -1), 'e10');
+  assert.equal(jump('e12', 1), 'e14');
+  assert.equal(jump('e14', 1), undefined);
+  assert.equal(jump('e08', -1), undefined);
+});
+
+test('按连续同名子主题聚合，优先于 session，旧事件只在显式会话变化时分组', () => {
+  const events = sample.map((e, i) => ({ ...e, session: 's' + i, subtopic: i === 14 ? '迁移准备' : e.subtopic }));
+  assert.deepEqual(buildTree(events).segments.map(s => s.nodes.length), [2, 5, 7, 1]);
+  const { nodes, segments } = buildTree(legacy.map((e, i) => ({ ...e, session: i < 6 ? 's1' : 's2' })), 6);
+  const ask = nodes.get('e06')!;
+  const answer = nodes.get('e07')!;
+  assert.deepEqual(segments.map(s => s.name), ['s1', 's2']);
+  assert.equal(ask.closure, answer.event);
+  assert.equal(answer.parent, ask);
+  assert.equal(ask.unread, 1);
+  assert.equal(answer.segment, segments[1]);
+  assert.deepEqual(ids(segments[1].roots), ['e08']);
+  const switched = legacy.map((e, i) => i === 3 ? { ...e, actor: 'claude-code' } : e);
+  assert.deepEqual(buildTree(switched).segments.map(s => s.name), ['默认主题']);
+  assert.equal(buildTree(legacy).nodes.get('e04')!.related, true);
+  assert.equal(buildTree(legacy.slice(0, 4)).nodes.get('e04')!.parent, undefined);
+  const extra = { ...legacy[2], event_id: 'other' };
+  const two = [legacy[0], extra, ...legacy.slice(2)].map((e, i) => ({ ...e, seq: i + 1 }));
+  assert.equal(buildTree(two).nodes.get('e04')!.parent, undefined);
+});
+
+test('问题解决后只有未走通的旧方案隐式舍弃，resolve 默认采纳，开放任务不猜结果', () => {
+  const reports = sample.map((e): StoredEvent => 'outcome' in e ? { ...e, outcome: undefined } : e);
+  assert.equal(buildTree(reports.slice(0, 6)).nodes.get('e05')!.outcome, undefined);
+  const { nodes } = buildTree(reports);
+  assert.equal(nodes.get('e05')!.outcome, 'dropped');
+  assert.equal(nodes.get('e06')!.outcome, undefined);
+  assert.equal(nodes.get('e07')!.outcome, 'adopted');
+  const explicit = sample.map((e): StoredEvent => e.type === 'resolve' ? { ...e, outcome: 'dropped' } : e);
+  const alternatives = buildTree(explicit);
+  assert.equal(alternatives.nodes.get('e03')!.closure, explicit[6]);
+  assert.equal(alternatives.nodes.get('e07')!.outcome, 'dropped');
+  assert.equal(nodes.get('e14')!.outcome, undefined);
+  assert.equal(buildTree(reports.slice(0, 7).map((e, i) => i === 6 ? { ...e, parent_id: 'e04' } : e))
+    .nodes.get('e03')!.closure?.seq, 7);
+});

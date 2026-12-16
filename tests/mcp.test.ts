@@ -1,0 +1,178 @@
+import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { startService } from '../src/server.js';
+import { mcpFixture, readTask } from './mcp-fixture.js';
+
+const start = {
+  v: 1, task_id: 'retry:01', event_id: 'first', actor: 'test', type: 'start',
+  base_version: 0, text: '模拟回执丢失，只应落库一条', next: '读回版本',
+};
+
+test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能替代关联引用', async t => {
+  const { clients: [client] } = await mcpFixture(t, 1);
+  const { tools } = await client.listTools();
+  const schema = tools.find(tool => tool.name === 'report_event')!.inputSchema;
+  assert.equal(schema.additionalProperties, false);
+  for (const field of ['session', 'parent_id', 'subtopic', 'subagent', 'outcome']) {
+    assert.equal(schema.required?.includes(field), false);
+    assert.partialDeepStrictEqual(schema.properties?.[field], { type: 'string' });
+  }
+  for (const field of ['subtopic', 'subagent']) {
+    assert.partialDeepStrictEqual(schema.properties?.[field], { minLength: 1, maxLength: 64 });
+  }
+  assert.partialDeepStrictEqual(schema.properties?.outcome, { enum: ['adopted', 'dropped'] });
+  const report = (event: Record<string, unknown>) => client.callTool({ name: 'report_event', arguments: event });
+  async function deny(event: Record<string, unknown>, code: string) {
+    const response = await report(event);
+    assert.equal(response.isError, true);
+    assert.partialDeepStrictEqual(response.structuredContent, { error: { code } });
+  }
+
+  await deny({ ...start, parent_id: 'first' }, 'INVALID_EVENT');
+  await deny({ ...start, subtopic: ' ' }, 'INVALID_EVENT');
+  await deny({ ...start, subagent: '翻译' }, 'INVALID_EVENT');
+  await deny({ ...start, outcome: 'adopted' }, 'INVALID_EVENT');
+  await deny({ ...start, session: 'invalid id' }, 'INVALID_EVENT');
+  assert.equal((await report({ ...start, session: 's1' })).isError, false);
+  assert.equal((await report({ ...start, task_id: 'other', event_id: 'remote' })).isError, false);
+  const child = { ...start, type: 'progress', base_version: 1, event_id: 'child', session: 's2', parent_id: 'first' };
+  await deny({ ...child, parent_id: 'remote' }, 'INVALID_PARENT_ID');
+  await deny({ ...child, parent_id: 'missing' }, 'INVALID_PARENT_ID');
+  await deny({ ...child, subagent: ' ' }, 'INVALID_EVENT');
+  await deny({ ...child, outcome: 'failed' }, 'INVALID_EVENT');
+  await deny({ ...child, type: 'ask', outcome: 'adopted' }, 'INVALID_EVENT');
+  await deny({ ...child, type: 'resolve', evidence: '复测' }, 'INVALID_EVENT');
+  assert.equal((await report(child)).isError, false);
+  await deny({ ...child, parent_id: 'remote' }, 'EVENT_ID_CONFLICT');
+  await deny({ ...child, session: 's1' }, 'EVENT_ID_CONFLICT');
+  const state = await readTask(client, start.task_id);
+  assert.equal(state.version, 2);
+  assert.equal(state.events[0].session, 's1');
+  assert.partialDeepStrictEqual(state.events[1], child);
+});
+
+test('MCP 全量回放无任何扩展字段的旧版 v1 简报', async t => {
+  const { clients: [client] } = await mcpFixture(t, 1);
+  const legacy = (await readFile('tests/fixtures/legacy.ndjson', 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line));
+  for (const event of legacy) {
+    for (const key of ['session', 'parent_id', 'subtopic', 'subagent', 'outcome']) assert.ok(!(key in event));
+    const ack = await client.callTool({ name: 'report_event', arguments: event });
+    assert.equal(ack.isError, false);
+    assert.partialDeepStrictEqual(ack.structuredContent, { seq: event.base_version + 1 });
+    if (event.type === 'ask' || event.type === 'answer') {
+      const state = await readTask(client, event.task_id, event.base_version);
+      assert.deepEqual(state.events, [state.last_event]);
+      assert.equal(state.status, event.type === 'ask' ? 'waiting' : 'running');
+      assert.deepEqual(state.pending_ask, event.type === 'ask' ? state.last_event : null);
+    }
+  }
+  const state = await readTask(client, legacy[0].task_id);
+  assert.equal(state.status, 'done');
+  assert.equal(state.version, 8);
+  assert.deepEqual(state.events.map(({ seq, received_at, ...event }) => event), legacy);
+});
+
+// Keep the real SDK, adapter, service and database in the loop. Only the local
+// relay changes responses, including a socket drop after a successful commit.
+async function setup(t: TestContext, intercept: (
+  attempt: number, res: ServerResponse, send: () => Promise<Response>,
+) => Promise<void> | void) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd-mcp-'));
+  const service = await startService({ port: 0, dataDir });
+  const writes: string[] = [];
+  const relay = createServer(async (req, res) => {
+    const url = `http://127.0.0.1:${service.port}${req.url}`;
+    if (req.method === 'GET') {
+      const response = await fetch(url);
+      res.writeHead(response.status).end(await response.text());
+      return;
+    }
+    const body = await text(req);
+    writes.push(body);
+    await intercept(writes.length, res, () => fetch(url, {
+      method: 'POST', body,
+      headers: { authorization: req.headers.authorization!, 'content-type': req.headers['content-type']! },
+    }));
+  });
+  relay.listen(0, '127.0.0.1');
+  await once(relay, 'listening');
+  const address = relay.address();
+  assert.ok(address && typeof address !== 'string');
+  const client = new Client({ name: 'retry-test', version: '1.0.0' });
+  t.after(async () => {
+    await client.close();
+    relay.close();
+    await once(relay, 'close');
+    await service.close();
+    await rm(dataDir, { recursive: true });
+  });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('../src/mcp.js', import.meta.url))],
+    env: { SITREPD_PORT: String(address.port), SITREPD_DATA_DIR: dataDir },
+  }));
+  return {
+    writes,
+    report: (event = start) => client.callTool({ name: 'report_event', arguments: event }),
+    get: (args: Record<string, unknown>) => client.callTool({ name: 'get_task', arguments: args }),
+  };
+}
+
+test('MCP 提交成功后断开连接，原文重试只落一条，版本冲突不自动重发', async t => {
+  const { writes, report, get } = await setup(t, async (n, res, send) => {
+    const response = await send();
+    const body = await response.text();
+    if (n === 1) {
+      assert.equal(response.status, 200);
+      assert.equal(JSON.parse(body).duplicate, false);
+      res.destroy();
+    } else {
+      res.writeHead(response.status).end(body);
+    }
+  });
+  const ack = await report();
+  assert.equal(ack.isError, false);
+  assert.deepEqual(ack.structuredContent, {
+    task_id: start.task_id, event_id: start.event_id, seq: 1, version: 1, duplicate: true,
+  });
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0], writes[1]);
+  const conflict = await report({ ...start, type: 'progress', event_id: 'second' });
+  assert.equal(conflict.isError, true);
+  assert.match(JSON.stringify(conflict.structuredContent), /VERSION_CONFLICT/);
+  assert.match(JSON.stringify(conflict.structuredContent), /"version":1/);
+  assert.equal(writes.length, 3);
+  const read = await get({ task_id: start.task_id });
+  assert.equal((read.structuredContent as { events: unknown[] }).events.length, 1);
+});
+
+test('MCP 拒绝未知字段和版本，故障或无效回执三次后明确提示未送达', async t => {
+  const { writes, report, get } = await setup(t, (n, res) => {
+    if (n === 1) res.writeHead(503).end('{}');
+    if (n === 2) res.end('incomplete response');
+    if (n === 3) res.end(JSON.stringify({
+      task_id: start.task_id, event_id: 'wrong', seq: 1, version: 1, duplicate: false,
+    }));
+  });
+  const extra = { ...start, unexpected: true };
+  assert.equal((await report(extra)).isError, true);
+  const reserved = { ...start, ['__proto__']: 'unexpected' };
+  assert.equal((await report(reserved)).isError, true);
+  assert.equal((await report({ ...start, v: 2 })).isError, true);
+  assert.equal((await get({ task_id: start.task_id, after_seq: -1 })).isError, true);
+  assert.equal(writes.length, 0);
+  const result = await report();
+  assert.equal(result.isError, true);
+  assert.match(JSON.stringify(result.content), /未送达/);
+  assert.equal(writes.length, 3);
+  assert.equal(new Set(writes).size, 1);
+});

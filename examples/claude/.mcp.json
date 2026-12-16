@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "sitrepd": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/opt/sitrepd/dist/src/mcp.js"],
+      "env": {
+        "SITREPD_PORT": "4317"
+      }
+    }
+  }
+}
