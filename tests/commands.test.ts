@@ -227,6 +227,58 @@ test('CLI refuses branch attempts to finish, ask or answer without moving the ta
   }
 });
 
+test('handoff preserves main phase, next, authors and verification details after a late branch report', async t => {
+  const { report, dir, pointer, service, client } = await trackedWorkspace(t);
+  try {
+    await report('start', '验证发布', '--task', 'release', '--actor', 'codex', '--project', 'site',
+      '--subtopic', '阶段A', '--next', '运行测试');
+    const initial = await pointer();
+    const verification = ['progress', '回归通过', '--event-id', 'tests', '--actor', 'codex', '--detail', '28/28 tests passed',
+      '--subtopic', '阶段B', '--next', '交接'];
+    await report(...verification);
+    assert.deepEqual(await pointer(), { ...initial, subtopic: '阶段B' });
+
+    // Simulate another checkout with an older binding. The service knows the current stage.
+    await writeFile(join(dir, '.sitrepd', 'current.json'), JSON.stringify(initial));
+    const review = ['progress', '复核完毕', '--event-id', 'review', '--actor', 'claude-code', '--next', '主干验收'];
+    await report(...review);
+    assert.equal((await client.get('release')).last_event.subtopic, '阶段B');
+    await report('use', 'release');
+    const binding = await pointer();
+    assert.equal(binding.subtopic, '阶段B');
+    await report('progress', '检查外链', '--task', 'release', '--actor', 'worker', '--event-id', 'probe',
+      '--subagent', 'links', '--subtopic', '阶段A', '--next', '分支重试');
+    assert.deepEqual(await pointer(), binding);
+    const main = { actor: 'claude-code', next: '主干验收', subtopic: '阶段B', version: 4 };
+    assert.partialDeepStrictEqual(await client.get('release'), main);
+    const data = JSON.parse(await report('resume', '--json'));
+    const milestones = [
+      { seq: 2, event_id: 'tests', actor: 'codex', detail: '28/28 tests passed' },
+      { seq: 3, event_id: 'review', actor: 'claude-code' },
+    ];
+    assert.partialDeepStrictEqual(data, {
+      ...main, adopted: [{ subtopic: '阶段B', events: milestones }], recent: milestones,
+      active_subagents: [{ subagent: 'links', event_id: 'probe', actor: 'worker', text: '检查外链', next: '分支重试' }],
+    });
+    const markdown = await report('resume');
+    for (const fragment of ['当前阶段 · 阶段B', 'by codex', '28/28 tests passed', 'by claude-code',
+      'Active Sub-Agents', 'probe', '检查外链', '分支重试', '--task=release']) {
+      assert.ok(markdown.includes(fragment), fragment);
+    }
+    assert.match(markdown, /当前下一步（Next）\n主干验收/);
+
+    await report('progress', '开始验收', '--subtopic', '阶段C', '--next', '发布');
+    for (const retry of [verification, review]) assert.equal(JSON.parse(await report(...retry)).duplicate, true);
+    assert.equal((await pointer()).subtopic, '阶段C');
+    assert.equal((await client.get('release')).version, 5);
+    await report('progress', '核验', '--base-version', '5', '--task', 'release', '--actor', 'tester',
+      '--workspace', dir, '--next', '提交');
+    assert.equal((await client.get('release')).last_event.subtopic, '阶段C');
+  } finally {
+    await service.close();
+  }
+});
+
 test('untrack removes only the validated binding, preserving history and neighboring files', async t => {
   const { cli, dir, pointer, report, client, service } = await trackedWorkspace(t);
   try {

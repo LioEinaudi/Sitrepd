@@ -2,13 +2,13 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { basename, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { SitrepClient, type Endpoint } from './client.js';
+import { SitrepClient, type Endpoint, type Task } from './client.js';
 import { config } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon, type Health } from './daemon.js';
 import { actorSchema, AppError, assertMainControl, idSchema, parseEvent, type ReportEvent } from './protocol.js';
-import { buildBrief, formatBrief } from './resume.js';
+import { buildBrief, currentSubtopic, formatBrief } from './resume.js';
 import { version } from './version.js';
-import { readPointer, writePointer, type Pointer } from './workspace.js';
+import { readPointer, syncSubtopic, writePointer, type Pointer } from './workspace.js';
 
 const string = { type: 'string' } as const;
 const flag = { type: 'boolean' } as const;
@@ -99,14 +99,13 @@ function newTask(workspace: string) {
   return (name.slice(0, 110) || 'task') + '-' + randomBytes(3).toString('hex');
 }
 
-async function currentVersion(client: SitrepClient, taskId: string, eventId?: string) {
-  // With an explicit ID, a later invocation may be recovering a lost ack.
-  // Recover the original base and let the server compare the whole payload.
-  const task = await client.get(taskId, eventId ? 0 : Number.MAX_SAFE_INTEGER);
-  return task.events.find(event => event.event_id === eventId)?.base_version ?? task.version;
+function reportStage(task: Task) {
+  // A legacy session ID can be 128 characters, twice the subtopic limit.
+  const phase = currentSubtopic(task);
+  return actorSchema.safeParse(phase).success ? phase : undefined;
 }
 
-async function submit(client: SitrepClient, event: ReportEvent, automatic: boolean) {
+async function submit(client: SitrepClient, event: ReportEvent, automatic: boolean, inheritStage: boolean) {
   for (let conflicts = 0; ; conflicts++) {
     try {
       return await client.report(event);
@@ -120,7 +119,8 @@ async function submit(client: SitrepClient, event: ReportEvent, automatic: boole
       // before refreshing so simultaneous sub-agents don't retry in lockstep.
       await delay(randomInt(15, 90) * (conflicts + 1));
       const state = await client.get(event.task_id, Number.MAX_SAFE_INTEGER);
-      event = parseEvent({ ...event, base_version: state.version });
+      event = parseEvent({ ...event, base_version: state.version,
+        subtopic: inheritStage ? reportStage(state) ?? event.subtopic : event.subtopic });
     }
   }
 }
@@ -150,15 +150,22 @@ export async function report(type: ReportEvent['type'], args: string[]) {
   if (task_id === undefined) throw new Error('请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。');
   const defaults = binding?.task_id === task_id ? binding : undefined;
   if (type === 'finish') fields.result ??= 'done';
+  if (!start && !await getHealth(client.endpoint)) throw new Error('服务离线，请先执行 sitrepd up。');
+  const automatic = !start && pinned === undefined;
+  const state = !start && (automatic || subtopic === undefined)
+    ? await client.get(task_id, requestedId ? 0 : Number.MAX_SAFE_INTEGER) : undefined;
+  // An explicit event ID may recover a lost receipt after the main stage
+  // changed. Keep the original defaults, including an absent subtopic.
+  const original = state?.events.find(event => event.event_id === requestedId);
+  const base_version = Number(pinned ?? original?.base_version ?? state?.version ?? 0);
+  const phase = state && reportStage(state);
   const payload = {
     v: 1, type, task_id, text: positionals[0], actor: actor ?? defaults?.actor ?? 'agent',
-    subtopic: subtopic ?? defaults?.subtopic, files: files?.split(',').map(name => name.trim()),
+    subtopic: subtopic ?? (original ? original.subtopic : phase ?? defaults?.subtopic),
+    files: files?.split(',').map(name => name.trim()),
     ...(parent !== undefined && { parent_id: parent }),
     ...(parentTask !== undefined && { parent_task: parentTask }), ...fields,
   };
-  if (!start && !await getHealth(client.endpoint)) throw new Error('服务离线，请先执行 sitrepd up。');
-  const automatic = !start && pinned === undefined;
-  const base_version = automatic ? await currentVersion(client, task_id, requestedId) : Number(pinned ?? 0);
   const event_id = requestedId ?? 'e' + String(base_version + 1).padStart(2, '0') + '-' + randomBytes(5).toString('hex');
   let event = parseEvent({ ...payload, event_id, base_version });
   const previous = start ? startBinding(workspace, client) : undefined;
@@ -169,7 +176,7 @@ export async function report(type: ReportEvent['type'], args: string[]) {
       if (project) event = parseEvent({ ...event, project });
     }
   }
-  const ack = await submit(client, event, automatic);
+  const ack = await submit(client, event, automatic, subtopic === undefined);
   console.log(JSON.stringify(ack));
   if (event.type === 'start') {
     if (noBind) {
@@ -184,6 +191,12 @@ export async function report(type: ReportEvent['type'], args: string[]) {
     }
     console.log(`跨 Agent 接力时每次上报请固定 --task=${task_id}，或在当前会话设置 SITREPD_TASK=${task_id}。`);
     showDashboard(client.dashboard(task_id), !!open);
+  } else if (defaults && !fields.subagent && subtopic !== undefined && !ack.duplicate) {
+    try {
+      syncSubtopic(workspace, defaults, subtopic);
+    } catch (error) {
+      console.error(`简报已送达，工作区阶段未同步。${(error as Error).message}`);
+    }
   }
 }
 
@@ -222,11 +235,7 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   }
   const task = await client.get(validId(id));
   if (use) {
-    // Legacy session IDs allow 128 characters. Don't turn a long valid ID
-    // into an invalid subtopic when binding an older v1 task.
-    const { subtopic, session } = task.last_event;
-    const topic = subtopic ?? (actorSchema.safeParse(session).success ? session : undefined);
-    bind(workspace, client, id, values.actor ?? task.actor, values.subtopic ?? topic, task.project);
+    bind(workspace, client, id, values.actor ?? task.actor, values.subtopic ?? reportStage(task), task.project);
     return console.log(`已绑定 ${id} · ${task.status}\n${client.dashboard(id)}`);
   }
   // An explicit ID is a historical lookup, even when it matches the binding.
