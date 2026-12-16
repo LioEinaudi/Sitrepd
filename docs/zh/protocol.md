@@ -36,13 +36,13 @@
 |---|---|---|
 | `project` | 仅 `start` | 所属项目的短名称（最长 64 UTF-16，CLI 用 `--project <项目名>`），用于在 L1 项目任务树中分组。区别于指定目录路径的 `sitrepd install-skill --project <目录>` |
 | `parent_task` | 仅 `start` | 同服务中已存在的前置任务 ID（CLI 用 `--parent-task <task_id>`），用于 L1 项目任务树的跨任务连线。双方都写 `project` 时须属于同一项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`。区别于任务内的 `parent_id`（`--parent`） |
-| `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中英文（CLI 用 `--subtopic`）。L2 任务执行画布按主干连续阶段用紧致 SVG 虚线包边，阶段标题只显示名称和时间，分支节点跟随主干所属阶段并保留自身原始 `subtopic`，`subagent` 事件不改变主干阶段。CLI 显式切换主干阶段后同步当前匹配的指针，后续省略 `--subtopic` 优先服务端阶段 |
+| `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中英文（CLI 用 `--subtopic`）。L2 任务执行画布按主干连续阶段用紧致 SVG 虚线包边，阶段标题只显示名称和时间。分支节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，`subagent` 事件不改变主干阶段。CLI 显式切换主干阶段仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段 |
 | `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。缺少 `subtopic` 时回退使用该值，两者都缺少时归入默认阶段 |
 | `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。关键里程碑、问题、方案决策、修复与结案强烈推荐写 2–4 句，在 L3 节点详情中以纯文本展示 |
 | `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
 | `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案。区别于跨任务 `parent_task` |
 | `subagent` | 仅 `progress`、`decision`、`problem`、`resolve` | 执行这一分支的子智能体名称（CLI 用 `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。在子任务和对应的结果上沿用同一名称。给 `ask`、`answer`、`finish` 携带 `subagent` 会触发 HTTP `403` `SUBAGENT_FORBIDDEN`，给 `start` 携带仍返回 HTTP `400` `INVALID_EVENT` |
-| `outcome` | 仅 `progress`、`decision`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径（CLI 用 `--outcome`）。`resolve` 缺省视为采纳，显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
+| `outcome` | 仅 `progress`、`decision`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径（CLI 用 `--outcome`）。`resolve` 缺省视为已采纳，因此子代理 `resolve` 没写 `outcome` 时默认已采纳且不在活跃分支重复出现。显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
 
 `actor` 与 `subagent` 仅为声明式标签，不是身份认证，不能授权。不过 `subagent` 受协议字段约束。仅主 Agent 管理待答（`ask`/`answer`）或结案（`finish`），分支应先通过 `progress`、`problem`、`decision` 或 `resolve` 上报进展，由主 Agent 汇总。给 `ask`、`answer`、`finish` 携带 `subagent` 会在 HTTP / CLI / MCP 一致触发 HTTP `403` `SUBAGENT_FORBIDDEN`，且状态与版本不变。`parent_task` 决定 L1 项目任务树的跨任务关系，`parent_id` 决定 L2 执行画布内事件节点的挂载位置。`resolve` 和 `answer` 必须另带 `ref`，明确指向要关闭的问题或提问。缺少 `parent_id` 时，画布将修复放在原问题下，将答复放在原提问下。
 
@@ -84,7 +84,7 @@
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`。只有 CLI `sitrepd resume`（别名 `brief`，目标 ID 按显式位置 ID > `SITREPD_TASK` > 同服务指针定位，无目标时自动选择唯一活跃任务，否则列出候选）会计算 `base_version` 与分阶段交接汇总（展示 `project` 和 `parent_task`，保留主干 `actor` 及里程碑/死胡同的 `actor`/`seq`，最近五条里程碑保留完整 `detail`，更早保留至多 240 字和省略号）。`resume --json` 额外增加 `recent`（最近五条非 `start` 完整摘要）、`active_subagents`（未标 `adopted`/`dropped` 的分支）、`handoff_command`，已结案绑定任务的 `follow_up_hint` 增加 `untrack_command`（命令模板自动补齐非默认 `--port`/`--data-dir` 与显式异地 `--workspace`，不安全路径用占位符）。项目树或 `subagent_states` 之前写入的旧版 v1 快照保持只读兼容（SQLite `user_version` 维持 `1`、无迁移），读取时按需补算计数而不改写历史记录。
+`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`。只有 CLI `sitrepd resume`（别名 `brief`，目标 ID 按显式位置 ID > `SITREPD_TASK` > 同服务指针定位，无目标时自动选择唯一活跃任务，否则列出候选）会计算 `base_version` 与分阶段交接汇总（展示 `project` 和 `parent_task`，保留主干 `actor` 及里程碑/死胡同的 `actor`/`seq`，最近五条里程碑保留完整 `detail`，更早保留至多 240 字和省略号）。`resume --json` 额外增加 `recent`（最近五条非 `start` 完整摘要）、`active_subagents`（仍活跃的分支，排除已标 `adopted`/`dropped` 的分支以及未写 `outcome` 默认视为已采纳的子代理 `resolve`）、`handoff_command`，已结案绑定任务的 `follow_up_hint` 增加 `untrack_command`（命令模板自动补齐非默认 `--port`/`--data-dir` 与显式异地 `--workspace`，不安全路径用占位符）。项目树或 `subagent_states` 之前写入的旧版 v1 快照保持只读兼容（SQLite `user_version` 维持 `1`、无迁移），读取时按需补算计数而不改写历史记录。
 
 | 字段 | 含义 |
 |---|---|
@@ -95,7 +95,7 @@
 | subtopic | 可选字段，当前主干阶段。主干最新显式阶段持续生效，子代理事件不覆盖。读取旧快照时按主干最近的 `subtopic` 或 `session` 恢复 |
 | started_at、updated_at | 服务接收首报、最近简报的 UTC 时间 |
 | open_problems、pending_ask | 未解决的原始问题数组（详情接口保持数组形态）、待答事件或 null |
-| subagent_states | 可选字段，按子代理分支名记录各分支最新的 `{ event_id, seq, actor, text, next, outcome?, updated_at }` |
+| subagent_states | 可选字段，按子代理分支名记录各分支最新的 `{ event_id, seq, actor, text, next, outcome?, updated_at }`。分支最新事件为未写 `outcome` 的 `resolve` 时默认已采纳，不计入活跃分支 |
 | last_event、events | 最近接受的事件（含 `subagent` 事件）和按 `seq` 升序的增量列表，包含原始字段及 `seq`、`received_at` |
 
 默认中文演示完整回放后，按上例查询将返回 `e13`、`e14` 和 `e15`，`project` 为 `帮助中心迁移`，状态为 `done`，版本为 15，`stage_count` 为 3，`problem_counts` 为 `{"open":0,"closed":1}`，`open_problems` 为空数组，`pending_ask` 和 `next` 均为 `null`。
@@ -127,7 +127,7 @@
 - `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at` 与 `version`（兼容省略 `version` 的旧响应）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份，`up` 和 `status` 发现版本不同或缺失时会提示执行 `sitrepd restart`。
 - `GET /api/tasks` 返回任务列表摘要、服务时间、静默阈值、模拟标记和服务实例 ID。每条摘要含 `task_id`、`goal`、`actor`、`version`、`status`、`started_at`、`updated_at`、可选 `project`、可选 `parent_task`、`next`、`stage_count`、数字 `open_problems`、数字 `closed_problems`，以及仅 `done` 时返回且最多 120 字符的可选 `evidence`。旧版 v1 快照只读兼容，SQLite `user_version` 维持 `1`、无迁移。重启后页面重新读取当前任务历史，避免拼接恢复前的旧记录。
 - `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version`、`stage_count`、`problem_counts`、数组形态的 `open_problems`、可选 `subagent_states` 与增量 `events`）、画布轮询以及 `sitrepd resume`（`resume` 不带 `after_seq`，获取全部历史）。路径参数按 URL 编码，旧快照只读兼容（SQLite `user_version` 维持 `1`、无迁移）。
-- `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。CLI 上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK` > 匹配服务的工作区指针。选中的环境值无效即报错。`start` 在无显式和环境 ID 时自动生成新 ID，绝不根据指针选服务或复用任务 ID。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`。
+- `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。CLI 上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK` > 匹配服务的工作区指针。选中的环境值无效即报错。显式 `--task` 或 `SITREPD_TASK` 固定任务的后续上报独立选择服务且不继承指针字段，完整 CLI 解析与重试规则见 [README](./README.md) 与[宿主接入说明](./hosts.md)。`start` 在无显式和环境 ID 时自动生成新 ID，绝不根据指针选服务或复用任务 ID。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`。
 - `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 和 `sitrepd restart` 从本机非浏览器客户端优雅停服。服务校验 `Authorization: Bearer <token>`（来自 `write.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
 - 浏览器页面支持 `?project=<name>`（L1 项目任务树）、`?project=<name>&task=<id>` 与旧 `?task=<id>`（L2 任务执行画布），同时传入时任务优先，未指定项目的任务归入**独立任务**。
 

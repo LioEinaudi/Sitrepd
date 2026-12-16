@@ -73,6 +73,11 @@ function locationOptions(context?: Location) {
     (workspace && relative(process.cwd(), workspace) ? pathOption('workspace', workspace, '<原工作区>') : '');
 }
 
+export function serviceHint(endpoint: Endpoint) {
+  const options = locationOptions({ port: endpoint.port, dataDir: endpoint.dataDir });
+  return options && `固定任务时请同时传入${options}，或设置 SITREPD_PORT / SITREPD_DATA_DIR。`;
+}
+
 function followUp(task: TaskState, options: string) {
   const { task_id, project } = task;
   // A project name is untrusted report text. Never interpolate shell syntax,
@@ -134,7 +139,8 @@ export function buildBrief(task: Task, url: string, fromBinding = false, context
   const { task_id, project, parent_task, status, version, goal, actor, updated_at, open_problems, pending_ask, next } = task;
   const subtopic = currentSubtopic(task) ?? '默认阶段';
   const active_subagents = Object.entries(task.subagent_states ?? {})
-    .filter(([, state]) => !state.outcome)
+    // Older snapshots did not record the implicit adoption of a resolve.
+    .filter(([, state]) => !state.outcome && index.get(state.event_id)?.type !== 'resolve')
     .map(([subagent, state]) => ({ subagent, ...state }));
   const recent = task.events.slice(-recentLimit).filter(event => event.type !== 'start').map(event => ({
     ...entry(event, index), subtopic: stage(event), ...('outcome' in event && { outcome: event.outcome }),
@@ -144,6 +150,7 @@ export function buildBrief(task: Task, url: string, fromBinding = false, context
   return {
     task_id, project, parent_task, status, version, base_version: version, goal, actor, subtopic, updated_at, url,
     ended, follow_up_hint: ended && fromBinding ? followUp(task, options) : null,
+    service_hint: context && serviceHint(context) || undefined,
     handoff_command: ended ? null : handoff(task, options),
     adopted: Array.from(groups, ([subtopic, events]) => ({ subtopic, events })),
     dropped, recent, active_subagents,
@@ -177,6 +184,7 @@ function line(item: ReturnType<typeof entry>) {
 
 export function formatBrief(brief: ReturnType<typeof buildBrief>): string {
   const lines = [`# 交接简报 · ${brief.task_id} · ${brief.status}`];
+  if (brief.service_hint) lines.push('', '> ' + brief.service_hint);
   if (brief.follow_up_hint) {
     lines.push('', '> [!IMPORTANT]', '> **工作区绑定任务已结案。** 有新工作时，请在同一工作区和服务上续单。',
       '> 替换占位符后执行。若已设置 `SITREPD_TASK`，请先清除或用 `--task` 指定新 ID。',
