@@ -458,6 +458,38 @@ test('resume suggests a linked follow-up only for a terminal task selected by th
   }
 });
 
+test('start creates a linked task despite a stale session pin and warns before the next report', async t => {
+  const { pointer, session, report, client, service } = await trackedWorkspace(t);
+  try {
+    const old = 'old-ended-task';
+    await report('start', '初次检查', '--task', old, '--project', '文档站', '--next', '检查目录');
+    await report('finish', '已核对', '--evidence', '10/10');
+    const pinned = session(old, client.endpoint);
+    const brief = await pinned('resume');
+    assert.match(brief, /sitrepd start .*--parent-task "old-ended-task"/);
+    assert.doesNotMatch(brief, /请先清除|unset SITREPD_TASK/);
+    const output = await pinned('start', '续单任务', '--parent-task', old, '--actor', 'claude-code', '--next', '第一步');
+    const { task_id } = JSON.parse(output.split('\n')[0]);
+    assert.notEqual(task_id, old);
+    assert.equal((await pointer()).task_id, task_id);
+    assert.partialDeepStrictEqual(await client.get(task_id), {
+      project: '文档站', parent_task: old, actor: 'claude-code', status: 'running',
+    });
+    assert.ok(output.includes(`SITREPD_TASK=${old} 仍指向旧任务`));
+    assert.ok(output.includes(`SITREPD_TASK=${task_id}`) && output.includes(`--task=${task_id}`));
+    assert.equal(JSON.parse(await pinned('resume', '--json')).task_id, old);
+    await pinned('progress', '继续', '--task', task_id, '--next', '验证');
+    assert.equal((await client.get(old)).version, 2);
+    const invalid = session('invalid id', client.endpoint);
+    const fresh = await invalid('start', '另开', '--no-bind', '--next', '验证');
+    assert.notEqual(JSON.parse(fresh.split('\n')[0]).task_id, task_id);
+    const named = await pinned('start', '指定任务', '--task', 'named', '--no-bind', '--next', '检查');
+    assert.equal(JSON.parse(named.split('\n')[0]).task_id, 'named');
+  } finally {
+    await service.close();
+  }
+});
+
 test('handoff, follow-up and untrack commands retain the resolved endpoint and explicit workspace', async t => {
   const { cli, dir, dataDir, report, service, pointer } = await trackedWorkspace(t);
   try {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -40,6 +42,83 @@ test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitign
   writePointer(subdir, data);
   assert.deepEqual(readPointer(root), other);
   assert.deepEqual(readPointer(subdir), data);
+});
+
+test('绑定、同步和移除都能回收已退出进程的锁及超时锁', t => {
+  const { root, data } = workspace(t);
+  const lock = join(root, '.sitrepd', 'current.json.lock');
+  mkdirSync(join(root, '.sitrepd'));
+  const pid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { cwd: root, windowsHide: true }));
+  const old = new Date(Date.now() - 30_000);
+  for (const stale of [
+    () => writeFileSync(lock, JSON.stringify({ pid, created_at: Date.now() })),
+    () => writeFileSync(lock, String(pid)), // pre-upgrade lock
+    () => {
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, created_at: Date.now() }));
+      utimesSync(lock, old, old);
+    },
+    () => {
+      writeFileSync(lock, '{');
+      utimesSync(lock, old, old);
+    },
+  ]) {
+    stale();
+    writePointer(root, data);
+    assert.deepEqual(readPointer(root), data);
+    assert.ok(!existsSync(lock));
+    stale();
+    syncSubtopic(root, data, '验收');
+    assert.equal(readPointer(root)?.subtopic, '验收');
+    assert.ok(!existsSync(lock));
+    stale();
+    assert.equal(removePointer(root), true);
+    assert.ok(!existsSync(lock));
+  }
+});
+
+test('保留新鲜的活锁和未写完的锁，拒绝符号链接锁', t => {
+  const { root, data } = workspace(t);
+  const lock = join(root, '.sitrepd', 'current.json.lock');
+  writePointer(root, data);
+  for (const raw of [JSON.stringify({ pid: process.ppid, created_at: Date.now() }), '']) {
+    writeFileSync(lock, raw);
+    assert.throws(() => removePointer(root), { code: 'EEXIST' });
+    assert.equal(readFileSync(lock, 'utf8'), raw);
+    assert.deepEqual(readPointer(root), data);
+    unlinkSync(lock);
+  }
+  const other = join(root, 'other');
+  mkdirSync(other);
+  symlinkSync(other, lock, 'junction');
+  assert.throws(() => writePointer(root, data), /符号链接/);
+  assert.throws(() => syncSubtopic(root, data, '验收'), /符号链接/);
+  assert.throws(() => removePointer(root), /符号链接/);
+  assert.deepEqual(readPointer(root), data);
+});
+
+test('释放锁时只删除本次持有的锁，容忍锁已消失或换主', t => {
+  const { root, data } = workspace(t);
+  const lock = join(root, '.sitrepd', 'current.json.lock');
+  writePointer(root, data);
+  // The expected task ID is read inside the critical section.
+  for (const replace of [false, true]) {
+    const expected = {
+      ...data,
+      get task_id() {
+        const owner = JSON.parse(readFileSync(lock, 'utf8'));
+        assert.equal(owner.pid, process.pid);
+        assert.ok(Number.isSafeInteger(owner.created_at));
+        assert.ok(owner.nonce);
+        if (process.platform !== 'win32') assert.equal(statSync(lock).mode & 0o777, 0o600);
+        unlinkSync(lock);
+        if (replace) writeFileSync(lock, JSON.stringify({ ...owner, nonce: 'successor' }));
+        return data.task_id;
+      },
+    };
+    syncSubtopic(root, expected, '验收');
+    if (replace) assert.equal(JSON.parse(readFileSync(lock, 'utf8')).nonce, 'successor');
+    else assert.ok(!existsSync(lock));
+  }
 });
 
 test('阶段回执抵达前已改绑、取消或损坏的指针不会被覆盖或重建', t => {

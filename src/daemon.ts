@@ -16,7 +16,7 @@ const state = z.object({
   started_at: z.string().datetime(),
 });
 const health = state.extend({
-  ok: z.literal(true), instance: z.string().uuid(), version: z.string().optional(),
+  ok: z.literal(true), instance: z.string().uuid(), version: z.string().optional(), build: z.string().optional(),
 });
 export type Health = z.infer<typeof health>;
 
