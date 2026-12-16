@@ -9,6 +9,8 @@ python -m pip install psutil
 node benchmarks/scripts/bench.mjs --smoke
 node benchmarks/scripts/bench.mjs --rounds 3 --out local
 node benchmarks/scripts/footprint.mjs
+node benchmarks/scripts/build.mjs
+node benchmarks/scripts/summarize.mjs local
 ```
 
 Results go under `benchmarks/results/`. Use a fresh `--out` name to keep previous data. `--only ts` or `--only rust` runs one implementation. `--max 10000` omits the largest history. The default is 100,000. `PYTHON` may point to a Python executable. The sampler runs separately at 25 ms intervals. It tracks only the daemon PID, reports the Windows process high-water mark when available, and uses sampled RSS elsewhere. CPU percentages are relative to one logical CPU.
@@ -24,3 +26,10 @@ Results go under `benchmarks/results/`. Use a fresh `--out` name to keep previou
 - A shared cell submits 128 logical events. Independent cells submit 320. Each reported latency includes retries. The rate divides acknowledged logical writes by wall time before verification. The harness then checks all stored payloads, ownership, absence of duplicates, contiguous sequence numbers and trunk actor. Any unexpected failure aborts the run. Raw timings are in milliseconds, storage in bytes and throughput in operations per second.
 
 See the [comparison and methodology](../docs/benchmark.md).
+
+## Result files
+
+- `baseline.json` and `optimized.json` hold the two measured campaigns. `times` arrays contain individual samples. Durations are rounded to 0.0001 ms for storage. Throughput uses the series wall clock. Each successful trial is persisted before starting the next.
+- `build.mjs` measures TypeScript compilation followed by a fresh locked offline Cargo build using a disposable target directory under `rust/target`. It writes `build.json`, including the production footprint measured by `footprint.mjs`. Run it separately from the request benchmark.
+- `summarize.mjs` reads the baseline and the named campaign (default `optimized`) and regenerates `summary.json`, `details.md`, `comparison.svg` and `concurrency.svg`. It expects complete paired results with a stable build per backend. Use a separate worktree to avoid replacing the checked-in summaries.
+- Reported P50, P95 and P99 use nearest ranks across pooled calls. Per-round rates, CPU and memory use the median and range of the three observations. A round begins with fresh processes and a closed fixture. Initial steady-state calls are discarded as documented above.
