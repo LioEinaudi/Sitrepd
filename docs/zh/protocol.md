@@ -15,7 +15,8 @@
   "subtopic": "迁移准备",
   "base_version": 0,
   "type": "start",
-  "text": "迁移团队帮助中心，保留 240 篇文章和全部旧链接，图片无缺失，站内搜索可用",
+  "text": "迁移帮助中心，保留 240 篇文章和全部旧链接",
+  "detail": "读者常从收藏夹和客服邮件打开旧网址，换站后仍要能找到原文。发布前还要逐张核验图片，并用常见提问验证站内搜索。",
   "next": "盘点文章、附件和旧网址"
 }
 ```
@@ -32,9 +33,9 @@
 
 | 字段 | 允许的事件 | 用法 |
 |---|---|---|
-| `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中文。画布把连续同名的简报归入一个子主题框 |
+| `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中英文。画布只按主干连续阶段划分虚线框，分支子节点跟随主干所属框并保留自身原始主题 |
 | `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。画布缺少 `subtopic` 时回退使用该值，两者都缺少时归入默认主题 |
-| `detail` | 全部 | 较长的精简补充说明或复测要点（最长 4000 UTF-16，CLI 用 `--detail`），在详情卡内以纯文本展示 |
+| `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。关键里程碑、问题、方案决策、修复与结案强烈推荐写 2–4 句，在详情卡的详细描述区域以纯文本展示 |
 | `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
 | `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案 |
 | `subagent` | 除 `start` 外 | 执行这一分支的子智能体名称（CLI 用 `--subagent`）。在子任务和对应的结果上沿用同一名称 |
@@ -50,6 +51,8 @@
 - 在**并行验收与发布**阶段，`e08` 派发三项检查，`e09`、`e11`、`e13` 均指向 `e08`。各自的结果 `e10`、`e12`、`e14` 分别指向对应的检查节点。链接检查和图片核验被采纳，共同连入 `e15`。模糊搜索扩展词被舍弃，分支在 `e14` 结束。
 
 ### 事件类型
+
+`text` 是画布一句话总结（建议中文 10–25 字或英语一句简短结论），语言应与用户当前对话一致。背景、具体改动、观察到的失败或对比数据建议放在 `detail`（详细描述），不要暴露内部推理、原始日志或隐私信息。
 
 | type | text 的含义 | 类型专用字段 | 提交后 |
 |---|---|---|---|
@@ -112,10 +115,10 @@
 
 ## 本机 HTTP 接口
 
-- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance` 和 `started_at`。`sitrepd up`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。
+- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at` 与 `version`（兼容省略 `version` 的旧响应）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份，`up` 和 `status` 发现版本不同或缺失时会提示执行 `sitrepd restart`。
 - `GET /api/tasks` 返回任务摘要、服务时间、静默阈值、模拟标记和服务实例 ID。重启后页面重新读取当前任务的历史，避免拼接恢复前的旧记录。
 - `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version` 与 `events`，支持增量读取）、画布轮询以及 `sitrepd resume`（`resume` 不带 `after_seq`，获取全部历史）。路径参数按 URL 编码。
 - `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。
-- `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 从本机非浏览器客户端优雅停服；校验 `Authorization: Bearer <token>`（来自 `write.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
+- `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 和 `sitrepd restart` 从本机非浏览器客户端优雅停服。服务校验 `Authorization: Bearer <token>`（来自 `write.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
 
 完整回放见[模拟演练](./demo.md)。
