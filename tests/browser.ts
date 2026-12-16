@@ -535,6 +535,10 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   const panel = await inspector(page, 'e07');
   const event = (await readTask(client, taskId)).events[6];
   assert.ok(event.type === 'resolve');
+  assert.ok(event.detail && event.files?.length);
+  assert.equal(await panel.locator('.detail').textContent(), event.detail);
+  assert.deepEqual(await panel.locator('.file-chip').allTextContents(), event.files);
+  assert.ok(!(await node(page, 'e07').textContent())!.includes(event.detail));
   const text = await panel.innerText();
   for (const field of [event.text, event.next, '#7', '所属问题', '#3', '距上一步']) {
     assert.ok(text.includes(field), field);
@@ -854,7 +858,8 @@ test('基础 v1 使用默认主题，ask/answer 单独展示于可选问答模�
   await requests.click();
   assert.ok((await panel.innerText()).includes(legacy[6].text));
   await panel.locator('[data-jump="e07"]').click();
-  await inspector(page, 'e07');
+  const legacyPanel = await inspector(page, 'e07');
+  assert.equal(await legacyPanel.locator('.technical, .files').count(), 0);
 });
 
 test('嵌套方案按父节点分叉，跨层修复按原问题闭环，设置同步后仍保留选择', async t => {
@@ -997,10 +1002,12 @@ test('冷备回退后可重新标为已读，同序号的新分支不会混入�
 test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML 原样展示', async t => {
   const { newPage, submit } = await setup(t);
   const html = '<img src="/no-such-file" onerror="throw 1"> /missing/not-a-file';
+  const detail = (html + '\n' + 'a'.repeat(4000)).slice(0, 4000);
+  const files = [html, '/missing/not-a-file', 'x'.repeat(256)];
   const task_id = 'x'.repeat(128);
   await submit({ ...sample[0], type: 'start', next: html },
     { ...sample[0], type: 'start', task_id, actor: 'z'.repeat(64), text: '中'.repeat(990), next: 'a'.repeat(990) },
-    { ...sample[14], task_id, subtopic: html, subagent: html, base_version: 1, type: 'finish', result: 'done', text: html, evidence: html });
+    { ...sample[14], task_id, subtopic: html, subagent: html, base_version: 1, type: 'finish', result: 'done', text: html, evidence: html, detail, files });
   const page = await newPage(320, true);
   await unread(page, 1);
   const original = await camera(page);
@@ -1031,6 +1038,10 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   const panel = await inspector(page, 'e15');
   assert.equal(await panel.locator('.original').innerText(), html);
   assert.equal(await panel.locator('.evidence').innerText(), html);
+  assert.equal(await panel.locator('.detail').textContent(), detail);
+  assert.deepEqual(await panel.locator('.file-chip').allTextContents(), files);
+  assert.equal(await panel.locator('.detail *, .file-chip *, .files a').count(), 0);
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.ok((await page.locator('.subtopic-frame').last().textContent())!.includes(html));
   assert.ok((await panel.locator('.signature').textContent())!.includes(html));
   assert.equal(await page.locator('img').count(), 0);
