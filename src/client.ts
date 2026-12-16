@@ -1,7 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { readToken } from './config.js';
-import { AppError, idSchema, projectSchema, versionSchema, type ReportEvent, type StoredEvent, type TaskState } from './protocol.js';
+import {
+  AppError, idSchema, projectSchema, subagentStateSchema, versionSchema, type ReportEvent, type StoredEvent, type TaskState,
+} from './protocol.js';
 
 export type Endpoint = { port: number; dataDir: string };
 export type Task = TaskState & { events: StoredEvent[] };
@@ -24,8 +26,12 @@ const index = z.object({ tasks: z.array(common.extend({
   next: z.string().nullable().optional(), evidence: z.string().optional(),
   open_problems: versionSchema.optional(), closed_problems: versionSchema.optional(),
 })) });
+const branches = z.record(subagentStateSchema);
 const task = common.extend({
   problem_counts: z.object({ open: versionSchema, closed: versionSchema }).optional(),
+  subtopic: z.string().optional(),
+  // Validate without replacing the record. Zod 3 drops the valid branch name "__proto__".
+  subagent_states: z.unknown().refine(value => branches.safeParse(value).success).optional(),
   events: z.array(z.unknown()), last_event: z.object({}).passthrough(),
   next: z.string().nullable(), open_problems: z.array(z.unknown()), pending_ask: z.object({}).passthrough().nullable(),
 });

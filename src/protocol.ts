@@ -70,10 +70,22 @@ export const eventSchema = z.discriminatedUnion('type', [
 export type ReportEvent = z.infer<typeof eventSchema>;
 export type StoredEvent = ReportEvent & { seq: number; received_at: string };
 
+export const subagentStateSchema = z.object({
+  event_id: idSchema, seq: versionSchema, actor: actorSchema, text: textSchema,
+  next: textSchema, outcome: branch.outcome, updated_at: z.string(),
+});
+
+export function subagentState(event: Extract<StoredEvent, { subagent?: string }>) {
+  const { event_id, seq, actor, text, next, outcome, received_at } = event;
+  return { event_id, seq, actor, text, next, ...(outcome && { outcome }), updated_at: received_at };
+}
+
 export interface TaskState {
   task_id: string;
   project?: string;
   parent_task?: string;
+  subtopic?: string;
+  subagent_states?: Record<string, z.infer<typeof subagentStateSchema>>;
   stage_count?: number;
   problem_counts?: { open: number; closed: number };
   version: number;
@@ -166,15 +178,20 @@ export function advance(previous: TaskState | undefined, event: StoredEvent): Ta
     throw new AppError(409, 'OPEN_PROBLEMS', '尚有未解决的问题，不能标为完成');
   }
 
+  const isSubagent = 'subagent' in event && !!event.subagent;
   return {
     task_id: event.task_id,
     project: event.type === 'start' ? event.project : previous?.project,
     parent_task: event.type === 'start' ? event.parent_task : previous?.parent_task,
     version: event.seq,
     goal: previous?.goal ?? event.text,
-    actor: event.actor,
+    actor: isSubagent ? previous!.actor : event.actor,
+    subtopic: isSubagent ? previous!.subtopic : event.subtopic ?? previous?.subtopic,
+    subagent_states: isSubagent
+      ? { ...previous?.subagent_states, [event.subagent!]: subagentState(event) }
+      : previous?.subagent_states,
     status: event.type === 'finish' ? event.result : event.type === 'ask' ? 'waiting' : 'running',
-    next: event.type === 'finish' ? null : event.next,
+    next: isSubagent ? previous!.next : event.type === 'finish' ? null : event.next,
     started_at: previous?.started_at ?? event.received_at,
     updated_at: event.received_at,
     open_problems: open,
