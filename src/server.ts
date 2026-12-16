@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { initDataDir } from './config.js';
-import { AppError, idSchema, MAX_BYTES } from './protocol.js';
+import { AppError, idSchema, MAX_BYTES, type TaskSummary } from './protocol.js';
 import { Store } from './store.js';
 import { version } from './version.js';
 
@@ -123,8 +123,17 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
         return json(res, 200, { ok: true, pid: process.pid, port, data_dir: dataDir, instance, started_at, version });
       }
       if (raw === '/api/tasks') {
-        const tasks = store.list().map(({ task_id, goal, actor, version, status, updated_at, started_at }) =>
-          ({ task_id, goal, actor, version, status, updated_at, started_at }));
+        const tasks = store.list().map((task): TaskSummary => {
+          const { task_id, goal, actor, version, status, updated_at, started_at,
+            project, parent_task, next, stage_count, problem_counts, last_event } = task;
+          const proof = status === 'done' && last_event.type === 'finish' ? last_event.evidence : undefined;
+          const chars = Array.from(proof ?? '');
+          return {
+            task_id, goal, actor, version, status, updated_at, started_at, project, parent_task, next, stage_count,
+            open_problems: problem_counts.open, closed_problems: problem_counts.closed,
+            evidence: chars.length > 120 ? chars.slice(0, 119).join('') + '…' : proof,
+          };
+        });
         return json(res, 200, { tasks, stale_seconds: staleSeconds, server_time: Date.now(), demo, instance });
       }
       const match = /^\/api\/tasks\/([^/]+)$/.exec(pathname);

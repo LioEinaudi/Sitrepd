@@ -24,6 +24,7 @@ export const getTaskSchema = z.object({
 // Preserve the submitted text. Whitespace-only content cannot stand in for a report.
 const shortText = (limit: number) => z.string().max(limit).regex(/\S/);
 export const actorSchema = shortText(64);
+export const projectSchema = shortText(64);
 export const textSchema = shortText(1000);
 const common = {
   v: z.literal(1),
@@ -43,7 +44,10 @@ const active = { ...followup, next: textSchema };
 const branch = { ...active, outcome: z.enum(['adopted', 'dropped']).optional() };
 
 export const eventSchema = z.discriminatedUnion('type', [
-  z.object({ ...common, next: textSchema, type: z.literal('start') }).strict(),
+  z.object({
+    ...common, next: textSchema, type: z.literal('start'),
+    project: projectSchema.optional(), parent_task: idSchema.optional(),
+  }).strict(),
   z.object({ ...branch, type: z.literal('progress') }).strict(),
   z.object({ ...branch, type: z.literal('problem') }).strict(),
   z.object({ ...branch, type: z.literal('resolve'), ref: idSchema, evidence: textSchema }).strict(),
@@ -66,6 +70,10 @@ export type StoredEvent = ReportEvent & { seq: number; received_at: string };
 
 export interface TaskState {
   task_id: string;
+  project?: string;
+  parent_task?: string;
+  stage_count?: number;
+  problem_counts?: { open: number; closed: number };
   version: number;
   goal: string;
   actor: string;
@@ -77,6 +85,15 @@ export interface TaskState {
   pending_ask: StoredEvent | null;
   last_event: StoredEvent;
 }
+
+export type TaskSummary = Pick<TaskState,
+  'task_id' | 'project' | 'parent_task' | 'goal' | 'actor' | 'status' | 'version' | 'started_at' | 'updated_at' | 'next'
+> & {
+  stage_count: number;
+  open_problems: number;
+  closed_problems: number;
+  evidence?: string;
+};
 
 export interface Receipt {
   task_id: string;
@@ -139,6 +156,8 @@ export function advance(previous: TaskState | undefined, event: StoredEvent): Ta
 
   return {
     task_id: event.task_id,
+    project: event.type === 'start' ? event.project : previous?.project,
+    parent_task: event.type === 'start' ? event.parent_task : previous?.parent_task,
     version: event.seq,
     goal: previous?.goal ?? event.text,
     actor: event.actor,

@@ -63,11 +63,11 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   const { tools } = await client.listTools();
   const schema = tools.find(tool => tool.name === 'report_event')!.inputSchema;
   assert.equal(schema.additionalProperties, false);
-  for (const field of ['session', 'parent_id', 'subtopic', 'subagent', 'outcome']) {
+  for (const field of ['session', 'project', 'parent_task', 'parent_id', 'subtopic', 'subagent', 'outcome']) {
     assert.equal(schema.required?.includes(field), false);
     assert.partialDeepStrictEqual(schema.properties?.[field], { type: 'string' });
   }
-  for (const field of ['subtopic', 'subagent']) {
+  for (const field of ['project', 'subtopic', 'subagent']) {
     assert.partialDeepStrictEqual(schema.properties?.[field], { minLength: 1, maxLength: 64 });
   }
   assert.partialDeepStrictEqual(schema.properties?.outcome, { enum: ['adopted', 'dropped'] });
@@ -87,10 +87,18 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   await deny({ ...start, session: 'invalid id' }, 'INVALID_EVENT');
   await deny({ ...start, detail: ' ' }, 'INVALID_EVENT');
   await deny({ ...start, files: ['x'.repeat(257)] }, 'INVALID_EVENT');
-  const metadata = { session: 's1', detail: '第一行\n第二行', files: ['docs/missing.md', '<em>text</em>'] };
+  const metadata = { project: '文档站', session: 's1', detail: '第一行\n第二行', files: ['docs/missing.md', '<em>text</em>'] };
   assert.equal((await report({ ...start, ...metadata })).isError, false);
-  assert.equal((await report({ ...start, task_id: 'other', event_id: 'remote' })).isError, false);
+  const branch = { ...start, task_id: 'other', event_id: 'remote', project: metadata.project, parent_task: start.task_id };
+  await deny({ ...branch, parent_task: 'missing' }, 'INVALID_PARENT_TASK');
+  await deny({ ...branch, project: 'other' }, 'INVALID_PARENT_TASK');
+  assert.equal((await report(branch)).isError, false);
+  assert.partialDeepStrictEqual(await readTask(client, 'other'), {
+    project: metadata.project, parent_task: start.task_id, stage_count: 1, problem_counts: { open: 0, closed: 0 },
+  });
   const child = { ...start, type: 'progress', base_version: 1, event_id: 'child', session: 's2', parent_id: 'first' };
+  await deny({ ...child, parent_task: 'other' }, 'INVALID_EVENT');
+  await deny({ ...child, project: metadata.project }, 'INVALID_EVENT');
   await deny({ ...child, parent_id: 'remote' }, 'INVALID_PARENT_ID');
   await deny({ ...child, parent_id: 'missing' }, 'INVALID_PARENT_ID');
   await deny({ ...child, subagent: ' ' }, 'INVALID_EVENT');
@@ -102,6 +110,8 @@ test('MCP 工具发现与同任务挂载，失败不改版本，父节点不能�
   await deny({ ...child, session: 's1' }, 'EVENT_ID_CONFLICT');
   const state = await readTask(client, start.task_id);
   assert.equal(state.version, 2);
+  assert.equal(state.stage_count, 1);
+  assert.equal(state.project, metadata.project);
   assert.partialDeepStrictEqual(state.events[0], metadata);
   assert.partialDeepStrictEqual(state.events[1], child);
 });
