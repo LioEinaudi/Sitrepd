@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { SitrepClient } from '../src/client.js';
+import { getHealth, stopDaemon } from '../src/daemon.js';
 import { parseEvent } from '../src/protocol.js';
 import { startService } from '../src/server.js';
 
@@ -31,6 +35,115 @@ async function workspace(t: TestContext) {
   const pointer = async () => JSON.parse(await readFile(join(dir, '.sitrepd', 'current.json'), 'utf8'));
   return { cli, dir, dataDir, pointer };
 }
+
+test('semantic CLI creates a managed task, replays exact events and hands off open and dropped paths', async t => {
+  const { cli, dir, dataDir, pointer } = await workspace(t);
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const client = new SitrepClient({ dataDir, port });
+  const endpoint = ['--data-dir', dataDir, '--port', String(port)];
+  await writeFile(join(dir, '.gitignore'), '*.tmp\n');
+  try {
+    await assert.rejects(cli('start', '缺少下一步', ...endpoint), /INVALID_EVENT/);
+    assert.equal(await getHealth(client.endpoint), null);
+    const output = await cli('start', '完善文档', '--workspace', dir, '--actor', 'main', '--subtopic', '目录',
+      '--event-id', 'first', '--next', '检查链接', '--open', ...endpoint);
+    const { task_id } = JSON.parse(output.split('\n')[0]);
+    assert.match(task_id, /^project-[a-f0-9]+$/);
+    assert.ok(output.includes(client.dashboard(task_id)) && output.includes('ssh -N -L'));
+    assert.deepEqual(await pointer(), { task_id, actor: 'main', subtopic: '目录', port, data_dir: dataDir });
+    assert.equal(await readFile(join(dir, '.gitignore'), 'utf8'), '*.tmp\n');
+    assert.match(await readFile(join(dir, '.git/info/exclude'), 'utf8'), /^\/\.sitrepd\/$/m);
+    await assert.rejects(cli('progress', '过期', '--base-version', '0', '--next', '继续'), /VERSION_CONFLICT/);
+    await assert.rejects(cli('progress', '多余证据', '--evidence', 'x', '--next', '继续'), /INVALID_EVENT/);
+    await assert.rejects(cli('problem', '空路径', '--files', 'a,,b', '--next', '继续'), /INVALID_EVENT/);
+    const problem = ['problem', '两条链接失效', '--next', '更换跳转方式', '--event-id', 'broken'];
+    assert.equal(JSON.parse(await cli(...problem)).seq, 2);
+    await cli('decision', '使用标题跳转', '--parent', 'broken', '--event-id', 'title',
+      '--files', 'tools/title.ts', '--next', '回放');
+    const duplicate = JSON.parse(await cli(...problem));
+    assert.deepEqual(duplicate, { task_id, event_id: 'broken', seq: 2, version: 3, duplicate: true });
+    await assert.rejects(cli('problem', '更换内容', ...problem.slice(2)), /EVENT_ID_CONFLICT/);
+    await cli('progress', '文章同名导致误跳', '--parent', 'title', '--outcome', 'dropped',
+      '--detail', 'HTTP 200 但 ID 不符', '--files', 'reports/a.csv, reports/b.csv', '--next', '按编号查找');
+    const brief = await cli('resume');
+    for (const fragment of ['base_version=4', 'Dropped Dead-Ends', '两条链接失效', '文章同名导致误跳',
+      'tools/title.ts', 'HTTP 200 但 ID 不符', '--ref broken', '按编号查找']) assert.ok(brief.includes(fragment), fragment);
+    const data = JSON.parse(await cli('brief', '--json'));
+    assert.deepEqual(data.dropped[0].files, ['tools/title.ts', 'reports/a.csv', 'reports/b.csv']);
+    assert.equal(data.open_problems[0].event_id, 'broken');
+    await cli('resolve', '按编号跳转', '--ref', 'broken', '--evidence', '2/2 链接正常', '--next', '确认发布时间');
+    await cli('ask', '现在发布吗', '--event-id', 'publish', '--next', '等待确认');
+    await assert.rejects(cli('progress', '绕过确认', '--next', '继续'), /WAITING_FOR_ANSWER/);
+    await cli('answer', '已获确认', '--ref', 'publish', '--next', '发布');
+    await assert.rejects(cli('finish', '缺少依据'), /INVALID_EVENT/);
+    await cli('finish', '交付完成', '--evidence', '发布后复测通过', '--files', 'docs/index.md');
+    const state = await client.get(task_id);
+    assert.equal(state.version, 8);
+    assert.equal(state.status, 'done');
+    assert.equal(state.last_event.actor, 'main');
+    assert.deepEqual(state.last_event.files, ['docs/index.md']);
+    assert.match(await cli('resume'), /2\/2 链接正常/);
+    await cli('down', ...endpoint);
+  } finally {
+    if (await getHealth(client.endpoint)) await stopDaemon(client.endpoint);
+  }
+});
+
+test('parallel CLI sub-agents rebase rejected versions without dropping or duplicating events', async t => {
+  const { cli, dataDir } = await workspace(t);
+  const service = await startService({ port: 0, dataDir });
+  const client = new SitrepClient({ port: service.port, dataDir });
+  const id = 'parallel';
+  const agents = ['links', 'images', 'search'];
+  // Hold the first snapshot responses until every independent process has
+  // read version 1. This exercises conflicts even on fast, single-core hosts.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  let conflicts = 0;
+  const relay = createServer(async (req, res) => {
+    const post = req.method === 'POST';
+    const response = await fetch(client.url.slice(0, -1) + req.url, post ? {
+      method: 'POST', body: await text(req),
+      headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
+    } : {});
+    const data = await response.json();
+    if (req.url === '/api/health') data.port = port;
+    else if (!post) {
+      if (++reads >= agents.length) release();
+      await gate;
+    } else if (data.error?.code === 'VERSION_CONFLICT') conflicts++;
+    res.writeHead(response.status).end(JSON.stringify(data));
+  }).listen(0, '127.0.0.1');
+  await once(relay, 'listening');
+  const address = relay.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  try {
+    await cli('start', '验证文档', '--event-id', 'dispatch', '--task', id, '--next', '派发',
+      '--data-dir', dataDir, '--port', String(service.port));
+    const calls = await Promise.all(agents.map(agent => cli('progress', agent + ' passed',
+      '--task', id, '--parent', 'dispatch', '--subagent', agent, '--outcome', 'adopted',
+      '--port', String(port), '--data-dir', dataDir, '--next', '汇总')));
+    assert.ok(conflicts >= 2);
+    assert.deepEqual(calls.map(line => JSON.parse(line).seq).sort(), [2, 3, 4]);
+    const { events, version } = await client.get(id);
+    assert.equal(version, 4);
+    assert.equal(new Set(events.map(event => event.event_id)).size, 4);
+    assert.deepEqual(events.slice(1).map(e => 'subagent' in e && e.subagent).sort(), agents.sort());
+    assert.deepEqual(events.map(e => e.base_version), [0, 1, 2, 3]);
+    assert.equal(JSON.parse(await cli('resume', '--json')).adopted[0].events.length, agents.length);
+  } finally {
+    release();
+    await new Promise<void>(resolve => relay.close(() => resolve()));
+    await service.close();
+  }
+});
 
 test('resume selects an explicit ID, a binding or one active task and otherwise lists choices', async t => {
   const { cli, dir, dataDir, pointer } = await workspace(t);

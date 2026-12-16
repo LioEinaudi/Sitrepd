@@ -1,9 +1,11 @@
-import { relative, resolve } from 'node:path';
+import { randomBytes, randomInt } from 'node:crypto';
+import { basename, relative, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { SitrepClient } from './client.js';
 import { config } from './config.js';
 import { ensureDaemon, getHealth, showDashboard, stopDaemon } from './daemon.js';
-import { actorSchema, idSchema } from './protocol.js';
+import { actorSchema, AppError, idSchema, parseEvent, type ReportEvent } from './protocol.js';
 import { buildBrief, formatBrief } from './resume.js';
 import { readPointer, writePointer, type Pointer } from './workspace.js';
 
@@ -43,6 +45,80 @@ function bind(workspace: string, client: SitrepClient, task_id: string, actor: s
   writePointer(workspace, { task_id, port: client.endpoint.port, data_dir: client.endpoint.dataDir, actor, subtopic });
 }
 
+function newTask(workspace: string) {
+  const name = basename(resolve(workspace)).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[._-]+|[._-]+$/g, '');
+  return (name.slice(0, 110) || 'task') + '-' + randomBytes(3).toString('hex');
+}
+
+async function currentVersion(client: SitrepClient, taskId: string, eventId?: string) {
+  // With an explicit ID, a later invocation may be recovering a lost ack.
+  // Recover the original base and let the server compare the whole payload.
+  const task = await client.get(taskId, eventId ? 0 : Number.MAX_SAFE_INTEGER);
+  return task.events.find(event => event.event_id === eventId)?.base_version ?? task.version;
+}
+
+async function submit(client: SitrepClient, event: ReportEvent, automatic: boolean) {
+  for (let conflicts = 0; ; conflicts++) {
+    try {
+      return await client.report(event);
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      if (error.code === 'DELIVERY_UNCONFIRMED') {
+        throw new Error(`${error.code} · ${error.message} --task ${event.task_id} --event-id ${event.event_id} --base-version ${event.base_version}`);
+      }
+      if (!automatic || conflicts >= 2 || error.status !== 409 || error.code !== 'VERSION_CONFLICT') throw error;
+      // This response confirms the event was not inserted. Stagger writers
+      // before refreshing so simultaneous sub-agents don't retry in lockstep.
+      await delay(randomInt(15, 90) * (conflicts + 1));
+      const state = await client.get(event.task_id, Number.MAX_SAFE_INTEGER);
+      event = parseEvent({ ...event, base_version: state.version });
+    }
+  }
+}
+
+export async function report(type: ReportEvent['type'], args: string[]) {
+  const start = type === 'start';
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    ...location, task: string, actor: string, subtopic: string, detail: string, files: string,
+    'base-version': string, 'event-id': string, parent: string, subagent: string, outcome: string,
+    next: string, ref: string, evidence: string, result: string,
+    ...(start && { open: flag, 'no-open': flag }),
+  } });
+  const { workspace = process.cwd(), task, actor, subtopic, files, parent,
+    'event-id': requestedId, 'base-version': pinned, port, 'data-dir': dataDir,
+    open, 'no-open': noOpen, ...fields } = values;
+  if (positionals.length !== 1 || (open && noOpen)) throw new Error('请提供一段文本，--open 与 --no-open 互斥。');
+  if (pinned !== undefined && (!/^\d+$/.test(pinned) || (start && Number(pinned) !== 0))) {
+    throw new Error('--base-version 必须为非负整数，start 只能使用版本 0。');
+  }
+  const { client, binding } = connect({ port, 'data-dir': dataDir, workspace }, start ? undefined : readPointer(workspace));
+  const task_id = task ?? (start ? newTask(workspace) : binding?.task_id);
+  if (task_id === undefined) throw new Error('请提供 --task，或先用 sitrepd use <task_id> 绑定工作区。');
+  const defaults = binding?.task_id === task_id ? binding : undefined;
+  if (type === 'finish') fields.result ??= 'done';
+  const payload = {
+    v: 1, type, task_id: validId(task_id), text: positionals[0], actor: actor ?? defaults?.actor ?? 'agent',
+    subtopic: subtopic ?? defaults?.subtopic, files: files?.split(',').map(name => name.trim()),
+    ...(parent !== undefined && { parent_id: parent }), ...fields,
+  };
+  if (!start && !await getHealth(client.endpoint)) throw new Error('服务离线，请先执行 sitrepd up。');
+  const automatic = !start && pinned === undefined;
+  const base_version = automatic ? await currentVersion(client, task_id, requestedId) : Number(pinned ?? 0);
+  const event_id = requestedId ?? 'e' + String(base_version + 1).padStart(2, '0') + '-' + randomBytes(5).toString('hex');
+  const event = parseEvent({ ...payload, event_id, base_version });
+  if (start) await ensureDaemon(client.endpoint);
+  const ack = await submit(client, event, automatic);
+  console.log(JSON.stringify(ack));
+  if (start) {
+    try {
+      bind(workspace, client, task_id, event.actor, event.subtopic);
+    } catch (error) {
+      throw new Error(`任务已创建，工作区绑定失败。${(error as Error).message} 请用 sitrepd use ${task_id} 重新绑定。`);
+    }
+    showDashboard(client.dashboard(task_id), !!open);
+  }
+}
+
 export async function handoff(command: 'use' | 'resume' | 'brief', args: string[]) {
   const use = command === 'use';
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -60,6 +136,9 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
     if (!use) throw error; // Explicit use can repair an invalid binding.
   }
   const { client, binding } = connect(values, pointer);
+  if ((use || binding || values['data-dir'] !== undefined) && !await getHealth(client.endpoint)) {
+    throw new Error('服务离线，请先执行 sitrepd up。');
+  }
   let id = positionals[0] ?? binding?.task_id;
   if (id === undefined) {
     const tasks = await client.list();
