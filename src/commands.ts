@@ -4,9 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { SitrepClient } from './client.js';
 import { config } from './config.js';
-import { ensureDaemon, getHealth, showDashboard, stopDaemon } from './daemon.js';
+import { ensureDaemon, getHealth, showDashboard, stopDaemon, type Health } from './daemon.js';
 import { actorSchema, AppError, idSchema, parseEvent, type ReportEvent } from './protocol.js';
 import { buildBrief, formatBrief } from './resume.js';
+import { version } from './version.js';
 import { readPointer, writePointer, type Pointer } from './workspace.js';
 
 const string = { type: 'string' } as const;
@@ -164,21 +165,31 @@ export async function handoff(command: 'use' | 'resume' | 'brief', args: string[
   console.log(values.json ? JSON.stringify(brief) : formatBrief(brief));
 }
 
-export async function manage(command: 'up' | 'down' | 'status', args: string[]) {
+function printHealth(info: Health) {
+  const running = info.version?.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 128) || '未知';
+  console.log(`sitrepd 在线 · PID ${info.pid} · 版本 ${running}`);
+  if (info.version !== version) {
+    console.log(`⚠ 守护进程版本与 CLI ${version} 不一致，请使用相同的端口和数据目录执行 sitrepd restart。`);
+  }
+}
+
+export async function manage(command: 'up' | 'restart' | 'down' | 'status', args: string[]) {
+  const start = command === 'up' || command === 'restart';
   const { values } = parseArgs({ args, options: {
-    ...location, ...(command === 'up' && { open: flag, 'no-open': flag, 'stale-seconds': string }),
+    ...location, ...(start && { open: flag, 'no-open': flag, 'stale-seconds': string }),
   } });
   // A checkout can select what status displays, never a daemon to start or stop.
   const pointer = command === 'status' ? readPointer(values.workspace ?? process.cwd()) : undefined;
   const { client, binding } = connect(values, pointer);
   const { port, dataDir } = client.endpoint;
-  if (command === 'up') {
+  if (start) {
     const staleSeconds = Number(values['stale-seconds'] ?? 1800);
     if (!Number.isSafeInteger(staleSeconds) || staleSeconds < 1 || (values.open && values['no-open'])) {
       throw new Error('--stale-seconds 须为正整数，--open 和 --no-open 互斥。');
     }
+    if (command === 'restart' && await getHealth(client.endpoint)) await stopDaemon(client.endpoint);
     const info = await ensureDaemon({ port, dataDir, staleSeconds });
-    console.log('sitrepd 在线 · PID ' + info.pid);
+    printHealth(info);
     return showDashboard(client.url, !!values.open);
   }
   if (command === 'down') {
@@ -186,7 +197,8 @@ export async function manage(command: 'up' | 'down' | 'status', args: string[]) 
     return console.log('sitrepd 已离线 · ' + client.url);
   }
   const info = await getHealth(client.endpoint);
-  console.log(info ? 'sitrepd 在线 · PID ' + info.pid : 'sitrepd 离线');
+  if (info) printHealth(info);
+  else console.log('sitrepd 离线');
   console.log(`端口 ${port} · ${client.url}\n数据目录 ${dataDir}`);
   if (!info) return;
   const tasks = await client.list();
