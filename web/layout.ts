@@ -57,7 +57,7 @@ function assignInlets(group: Edge[], center: number, spine: boolean) {
   }
 }
 
-export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Set(), narrow = false) {
+export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Set(), narrow = false, anchor?: Tile) {
   const { width, height, gap, fork, rowGap, pad, head, foot, gutter } = narrow ? compact : desktop;
   const pitch = height + rowGap;
   const tiles = new Map<string, Tile>();
@@ -159,10 +159,15 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
   const { top, bottom } = routeDelayed(delayed, stages, center, narrow);
   for (const [target, group] of incoming) assignInlets(group, center, spineTargets.has(target));
   bounds.height = Math.max(head + (rows - 1) * pitch + height + foot, bottom) - top;
-  if (top < 0) {
-    for (const tile of tiles.values()) tile.y -= top;
-    for (const frame of frames) frame.y -= top;
-    for (const edge of edges) if (edge.via !== undefined) edge.via -= top;
+  // Folding changes lane counts and thus the spine's height. Keep the
+  // clicked tile in world space rather than panning the camera to compensate.
+  const current = anchor && tiles.get(anchor.node.event.event_id);
+  const shift = anchor && current ? anchor.y - current.y : -top;
+  bounds.y = top + shift;
+  if (shift) {
+    for (const tile of tiles.values()) tile.y += shift;
+    for (const frame of frames) frame.y += shift;
+    for (const edge of edges) if (edge.via !== undefined) edge.via += shift;
   }
   return { tiles, frames, edges, bounds };
 }

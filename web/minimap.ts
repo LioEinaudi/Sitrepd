@@ -54,7 +54,7 @@ export class Minimap {
     if (!tiles.size) return this.sync();
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
     this.left = (width - bounds.width * this.scale) / 2;
-    this.top = (height - bounds.height * this.scale) / 2;
+    this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;
     const drawRect = (box: Box, type: string) => {
       const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
       rect.classList.add(type);

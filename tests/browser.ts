@@ -748,6 +748,51 @@ test('左右按序号跨过折叠分支和阶段，上下在同级方案和结�
   await unread(page, 15);
 });
 
+test('展开和收起分支保留镜头、操作节点和点阵位置，只有显式全图才重置', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage();
+  await unread(page, 15);
+  const root = node(page, 'e08');
+  const toggle = root.locator('.branch-toggle');
+  const initial = await camera(page);
+  await page.locator('.subtopic-go').last().click();
+  await settled(page);
+  await page.mouse.move(720, 150);
+  await page.mouse.down();
+  await page.mouse.move(799, 184, { steps: 5 });
+  await page.mouse.up();
+  const before = await camera(page);
+  assert.ok(before.zoom > initial.zoom);
+  const position = await box(root);
+  const grid = () => page.locator('#canvas-stage').evaluate(el => el.style.backgroundPosition);
+  const origin = await grid();
+  for (const expanded of [false, true]) {
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), String(expanded));
+    assert.equal(await page.locator('#canvas-stage[data-moving]').count(), 0);
+    assert.deepEqual(await camera(page), before);
+    assert.deepEqual(await box(root), position);
+    assert.equal(await grid(), origin);
+    assert.equal(await page.locator('#minimap .map-node').count(), expanded ? 15 : 9);
+    const map = await box(page.locator('#minimap'));
+    const frame = await box(page.locator('#minimap .map-frame').first());
+    approx(frame.y + frame.height / 2, map.y + map.height / 2, 1);
+    await page.locator('#lang-toggle').click();
+    assert.deepEqual(await camera(page), before);
+    assert.deepEqual(await box(root), position);
+  }
+  await page.locator('#fit').click();
+  assert.deepEqual(await camera(page), initial);
+  // Interrupt a flight in the same frame, before the browser can advance it.
+  await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('#zoom-in')!.click();
+    document.querySelector<HTMLButtonElement>('[data-event-id="e08"] .branch-toggle')!.click();
+  });
+  assert.deepEqual(await camera(page), initial);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+});
+
 test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);
@@ -777,11 +822,13 @@ test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头',
 
   for (const { root, next, lanes } of forks) {
     const toggle = node(page, root).locator('.branch-toggle');
+    const position = await box(node(page, root));
     const gap = async () => (await box(node(page, next))).x - (await box(node(page, root))).right;
     const initialGap = await gap();
     for (const collapsed of [true, false]) {
       await toggle.click();
-      await settled(page);
+      assert.deepEqual(await camera(page), initial);
+      assert.deepEqual(await box(node(page, root)), position);
       const count = collapsed ? 15 - lanes.flat().length : 15;
       assert.equal(await toggle.getAttribute('aria-expanded'), String(!collapsed));
       assert.equal(await page.locator('.node:visible').count(), count);
