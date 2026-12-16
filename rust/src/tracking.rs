@@ -151,13 +151,9 @@ pub fn untrack(args: &[String]) -> Result<()> {
     let error = "请指定有效的 --port 和 --data-dir。";
     let port = options
         .get("port")
-        .map(str::parse::<u16>)
-        .transpose()
-        .context(error)?;
-    ensure!(
-        port != Some(0) && options.get("data-dir") != Some(""),
-        "{error}"
-    );
+        .map(|v| crate::config::parse_port(v).context(error))
+        .transpose()?;
+    ensure!(options.get("data-dir") != Some(""), "{error}");
     let data_dir = options
         .get("data-dir")
         .map(|p| absolute(Path::new(p)))

@@ -8,6 +8,18 @@ use std::{
 
 pub const BUILD: &str = env!("SITREPD_BUILD");
 
+// The semantic CLI accepts integral Number() values, including 4.317e3.
+pub fn parse_port(raw: &str) -> Option<u16> {
+    let s = raw.trim();
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if s.get(..2).is_some_and(|p| p.eq_ignore_ascii_case(prefix)) {
+            return u16::from_str_radix(&s[2..], radix).ok().filter(|p| *p > 0);
+        }
+    }
+    let n = s.parse::<f64>().ok()?;
+    (n.fract() == 0.0 && (1.0..=65535.0).contains(&n)).then_some(n as u16)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub port: u16,
@@ -27,22 +39,18 @@ impl Endpoint {
         let env_port = env::var("SITREPD_PORT").ok();
         let parsed = port
             .or(env_port.as_deref())
-            .map_or(f64::from(defaults.port), |v| {
-                v.trim().parse().unwrap_or(0.0)
-            });
+            .map_or(defaults.port, |v| parse_port(v).unwrap_or_default());
         let env_dir = env::var_os("SITREPD_DATA_DIR").filter(|v| !v.is_empty());
         let path = dir
             .map(PathBuf::from)
             .or_else(|| env_dir.map(PathBuf::from))
             .unwrap_or(defaults.data_dir);
         ensure!(
-            parsed.fract() == 0.0
-                && (1.0..=65535.0).contains(&parsed)
-                && !path.as_os_str().is_empty(),
+            parsed != 0 && !path.as_os_str().is_empty(),
             "请指定有效的 --port、--data-dir 和 --workspace。"
         );
         Ok(Self {
-            port: parsed as u16,
+            port: parsed,
             data_dir: absolute(&path)?,
         })
     }
