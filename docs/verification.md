@@ -2,7 +2,13 @@ English | [简体中文](zh/verification.md)
 
 # Sitrepd Canvas & Service Verification
 
-The latest Phase 3 full pass was verified on **2026-12-16** on **Windows** in the following environment.
+## [Rust migration verification](rust-migration.md#verification-commands)
+
+On Windows (2026-12-16), `npm test` passed 125 tests, `npm run test:browser` passed 27 tests, and `npm run test:rust` passed 28 unit, 3 integration, 63 black-box, and 27 browser tests. Both backends passed with no failures or skips.
+
+## Historical Phase 3 results
+
+The Phase 3 pass was verified on **2026-12-16** on **Windows** in the following environment.
 
 - Node.js `22.19.0` · npm `10.9.3` · SQLite `3.50.4`
 - `@modelcontextprotocol/sdk` `1.32.2`

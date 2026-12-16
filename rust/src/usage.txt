@@ -1,0 +1,30 @@
+sitrepd-rust [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo]
+sitrepd-rust serve --temp --demo --seed [--lang zh|en] [--port 4317] [--stale-seconds 1800]
+  --lang 仅选择演示数据语言，默认 zh。界面语言可在画布右上角切换。
+sitrepd-rust up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
+sitrepd-rust restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
+sitrepd-rust down | status [--port 4317] [--data-dir 目录]
+sitrepd-rust init [--workspace 目录] [--agents] [--claude] [--dry-run]
+  默认向 AGENTS.md 和 CLAUDE.md 写入追踪围栏，--dry-run 仅预览，不开启追踪。
+sitrepd-rust untrack [--workspace 目录] [--port 4317] [--data-dir 目录]
+  仅移除 .sitrepd/current.json，保留项目指令和历史记录。服务参数仅用于核对绑定。
+sitrepd-rust use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
+sitrepd-rust resume | brief [task_id] [--compact [--recent N] | --full] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
+  跨 Agent 接力推荐 resume --compact。--recent 取 1–20（默认 5），单独使用时启用精简模式。
+  --full 展开所有阶段明细和失败路线。交接只读，绑定任务已结案时提示用 --parent-task 续单。
+sitrepd-rust start <目标> --next <下一步> [--task ID] [--no-bind] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
+  并行任务用 --no-bind 保留工作区绑定。start 忽略 SITREPD_TASK，未传 --task 时生成新 ID。
+sitrepd-rust progress | problem | decision | ask <文本> --next <下一步>
+sitrepd-rust resolve <文本> --ref <问题 ID> --evidence <依据> --next <下一步>
+sitrepd-rust answer <文本> --ref <提问 ID> --next <下一步>
+sitrepd-rust finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
+  上报选项  --task --actor --subtopic 阶段 --detail --files a,b --event-id --base-version
+            --parent 父节点ID --subagent --outcome adopted|dropped（按事件类型）
+            --workspace --data-dir --port
+  start、progress、answer 可用 --prompt 从标准输入分三行读取身份、真实内容和下一步。
+  续报依次使用 --task、SITREPD_TASK、同服务工作区绑定。resume 和 brief 的位置 ID 优先于环境变量。
+  --subagent 仅限 progress、problem、decision、resolve，须用 --task 或 SITREPD_TASK 固定任务。
+  子代理不得 finish、ask 或 answer（403 SUBAGENT_FORBIDDEN）。
+sitrepd-rust mcp [--auto-start] [--port 4317] [--data-dir 目录]
+sitrepd-rust install-skill [--claude] [--codex] [--all] [--project 目录]
+sitrepd-rust replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]

@@ -2,6 +2,8 @@
 
 # Sitrepd · 项目任务树与执行画布
 
+默认后端仍为 TypeScript。另见[可选 Rust 后端的构建与兼容性说明](../rust-migration.md)和[双端性能对比](../benchmark.md)。
+
 用三层视图追踪 Claude Code 和 Codex 的长任务。L1 **项目任务树**串联同项目的多个任务，L2 **任务执行画布**按**阶段**展开单个任务的执行过程，L3 **节点详情**展示完整上下文。阶段标题只显示名称和时间，SVG 虚线按节点紧致包边，只按主干连续阶段分组。分支子节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，非重叠分支复用横向泳道。决策连到执行结果，舍弃的路径就此结束，采纳的路径汇入下一步。点击节点可在节点详情中查看总结、可选详细描述（`detail`）、自报 `files` 列表、分支耗时与验证依据。
 
 所有内容均为 **Agent 自报**。服务只接收 CLI 或 MCP 主动提交的结构化事件，不读取会话、终端或工具日志，不扫描 Git 工作树或操作系统进程来推断进度（常规操作仅访问本地绑定 `.sitrepd/current.json`、本地 Git 排除元数据和托管守护进程自身 PID，额外显式执行 `sitrepd init` 时才会读写目标项目指令文件 `AGENTS.md` 与 `CLAUDE.md`，不扫描工作树来推断进度），不探测汇报中提到的磁盘路径，也不调用模型、安装 Hooks 或执行报告中的引用。
@@ -274,7 +276,7 @@ sitrepd untrack
 
 页面约每 2 秒轮询列表，按 `after_seq` 补齐当前任务。断线保留最后画面并尝试重连。进行中或待答任务超过静默阈值时提示“状态未知”，保留最后自报状态。
 
-**新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，用 `defineModule` 声明 `id`、`title`、`icon`、`select` 和 `render`，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性 `visible`。使用文本节点渲染简报，执行 `npm run build` 并刷新。隐藏模块不删除历史。
+**新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，用 `defineModule` 声明 `id`、`title`、`icon`、`select` 和 `render`，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性 `visible`。使用文本节点渲染简报，执行 `npm run build` 并刷新。隐藏模块不删除历史。针对 Rust 后端新增 Web 模块时，还需在 [`rust/src/assets.rs`](../../rust/src/assets.rs) 的 `scripts!` 中注册不含扩展名的模块名，运行 `npm run build:rust`，并重启 Rust 服务。
 
 ## 接口与故障处理
 

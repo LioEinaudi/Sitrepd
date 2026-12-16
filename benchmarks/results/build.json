@@ -1,0 +1,48 @@
+{
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": "v22.19.0",
+  "tsc": "Version 5.9.3",
+  "psutil": "7.2.2",
+  "tsc_seconds": 2.126,
+  "cargo_seconds": 66.188,
+  "host": "x86_64-pc-windows-msvc",
+  "sourceLines": {
+    "tsBackend": 2373,
+    "rustBackend": 4668,
+    "rustInlineTests": 827,
+    "rustBuildScript": 47,
+    "rustToolSchemasAndUsage": 208
+  },
+  "dependencies": {
+    "npm": {
+      "directProduction": 2,
+      "lockedAll": 100,
+      "lockedProduction": 95,
+      "installedProduction": 95
+    },
+    "cargo": {
+      "directProduction": 23,
+      "nativeProduction": 162,
+      "lockedAll": 209
+    }
+  },
+  "runtimeBytes": {
+    "ts": {
+      "app": {
+        "packageManifest": 1510,
+        "backendJS": 115230,
+        "web": 141051,
+        "demo": 20657,
+        "skill": 24998
+      },
+      "appBytes": 303446,
+      "productionNodeModules": 14953047,
+      "nodeBinary": 85268464,
+      "withExistingNode": 15256493,
+      "standalone": 100524957
+    },
+    "rust": {
+      "standalone": 11117056
+    }
+  }
+}
