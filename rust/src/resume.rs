@@ -1,0 +1,638 @@
+//! Read-only handoffs. Grouping is by the name on each report, while
+//! recency is global and the current stage follows the main agent.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
+
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use regex::Regex;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    config::{Endpoint, same_dir},
+    protocol::valid_id,
+};
+
+mod markdown;
+pub use markdown::markdown;
+
+const DEFAULT_STAGE: &str = "默认阶段";
+const RECENT: usize = 5;
+const DEAD_ENDS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Default,
+    Compact(usize),
+    Full,
+}
+
+impl Mode {
+    pub fn parse(compact: bool, full: bool, recent: Option<&str>) -> Result<Self> {
+        let limit = if let Some(text) = recent {
+            text.parse::<usize>()
+                .ok()
+                .filter(|n| (1..=20).contains(n) && n.to_string() == text)
+                .context("--recent 必须为 1–20 的正整数。")?
+        } else {
+            RECENT
+        };
+        if compact || recent.is_some() {
+            ensure!(!full, "--full 与 --compact 或 --recent 互斥。");
+            Ok(Self::Compact(limit))
+        } else if full {
+            Ok(Self::Full)
+        } else {
+            Ok(Self::Default)
+        }
+    }
+}
+
+fn string<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+fn array(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn stage_name(v: &Value) -> Option<&str> {
+    v["subtopic"].as_str().or_else(|| v["session"].as_str())
+}
+fn stage(v: &Value) -> &str {
+    stage_name(v).unwrap_or(DEFAULT_STAGE)
+}
+
+pub fn current_subtopic(task: &Value) -> Option<&str> {
+    task["subtopic"].as_str().or_else(|| {
+        // Old daemons may supply only last_event on incremental reads.
+        std::iter::once(&task["last_event"])
+            .chain(array(&task["events"]).iter().rev())
+            .filter(|e| e["subagent"].is_null())
+            .find_map(stage_name)
+    })
+}
+
+fn shorten(text: &str, limit: usize) -> String {
+    let mut chars = text.chars();
+    if chars.nth(limit).is_some() {
+        text.chars().take(limit - 1).chain(['…']).collect()
+    } else {
+        text.to_owned()
+    }
+}
+
+fn clean(text: &str) -> String {
+    text.replace(
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+        " ",
+    )
+}
+
+fn conclusion(event: &Value) -> String {
+    let text = string(event, "text");
+    let text = if let Some(evidence) = event["evidence"].as_str() {
+        format!("{} · 依据 {evidence}", shorten(text, 60))
+    } else {
+        text.to_owned()
+    };
+    shorten(&clean(&text), 120)
+}
+
+fn option(key: &str, value: &str) -> String {
+    let sep = if value.starts_with('-') { "=" } else { " " };
+    format!(" --{key}{sep}\"{value}\"")
+}
+
+fn safe_option(key: &str, value: &str, placeholder: &str, compact: bool) -> String {
+    static SAFE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N} ._:+/\\-]+$").unwrap());
+    let project = key == "project";
+    let mut quoted = value.to_owned();
+    if !project && cfg!(windows) && quoted.ends_with('\\') {
+        quoted.pop();
+        quoted.push('/');
+    }
+    if SAFE.is_match(&quoted)
+        && !quoted.ends_with('\\')
+        && !quoted.contains("\\\\")
+        && !(project && quoted.contains('\\'))
+    {
+        option(key, &quoted)
+    } else if compact {
+        format!(" --{key}-b64={}", URL_SAFE_NO_PAD.encode(value))
+    } else {
+        option(key, placeholder)
+    }
+}
+
+fn location(endpoint: &Endpoint, workspace: Option<&Path>, compact: bool) -> String {
+    let defaults = Endpoint::defaults();
+    let mut options = String::new();
+    if compact || endpoint.port != defaults.port {
+        options.push_str(&format!(" --port {}", endpoint.port));
+    }
+    if compact || !same_dir(&endpoint.data_dir, &defaults.data_dir) {
+        options.push_str(&safe_option(
+            "data-dir",
+            &endpoint.data_dir.to_string_lossy(),
+            "<原数据目录>",
+            compact,
+        ));
+    }
+    if let Some(dir) = workspace
+        && (compact || !same_dir(dir, Path::new(".")))
+    {
+        options.push_str(&safe_option(
+            "workspace",
+            &dir.to_string_lossy(),
+            "<原工作区>",
+            compact,
+        ));
+    }
+    options
+}
+
+pub fn service_hint(endpoint: &Endpoint) -> Option<String> {
+    let suffix = location(endpoint, None, false);
+    (!suffix.is_empty())
+        .then(|| format!("固定任务时请同时传入{suffix}，或设置 SITREPD_PORT / SITREPD_DATA_DIR。"))
+}
+
+fn follow_up(task: &Value, options: &str, compact: bool) -> Value {
+    let mut command = if compact {
+        "sitrepd-rust start --prompt"
+    } else {
+        "sitrepd-rust start \"<新目标>\""
+    }
+    .to_owned();
+    if let Some(name) = task["project"].as_str() {
+        command.push_str(&safe_option("project", name, "<原项目名>", compact));
+    }
+    command.push_str(&option("parent-task", string(task, "task_id")));
+    if !compact {
+        command.push_str(" --actor \"<your-agent>\" --next \"<第一步>\"");
+    }
+    command.push_str(options);
+    json!({"parent_task":task["task_id"],"project":task["project"],"command":command,
+        "untrack_command":format!("sitrepd-rust untrack{options}")})
+}
+
+fn handoff(task: &Value, options: &str, compact: bool) -> Result<String> {
+    let id = string(task, "task_id");
+    let waiting = task["status"] == "waiting";
+    let ask = task["pending_ask"]["event_id"]
+        .as_str()
+        .filter(|s| valid_id(s));
+    ensure!(
+        !compact || !waiting || ask.is_some(),
+        "待答任务缺少有效的提问 ID。"
+    );
+    let mut action = match (waiting, compact) {
+        (true, true) => "answer",
+        (true, false) => "answer \"<真实答复>\"",
+        (false, true) => "progress",
+        (false, false) => "progress \"<阶段进展>\"",
+    }
+    .to_owned();
+    if waiting {
+        action.push_str(&option("ref", ask.unwrap_or("<提问 ID>")));
+    }
+    let suffix = if compact {
+        "--prompt"
+    } else {
+        "--actor \"<your-agent>\" --next \"<下一步>\""
+    };
+    Ok(format!(
+        "sitrepd-rust {action} --task={id} {suffix}{options}"
+    ))
+}
+
+fn copy_fields(target: &mut Value, source: &Value, fields: &[&str]) {
+    for &key in fields {
+        if let Some(value) = source.get(key) {
+            target[key] = value.clone();
+        }
+    }
+}
+
+fn summary(event: &Value) -> Value {
+    let mut entry = json!({});
+    copy_fields(
+        &mut entry,
+        event,
+        &["seq", "event_id", "type", "actor", "text"],
+    );
+    entry
+}
+
+// Build an index once. Keep only references while deciding what to include,
+// so compact mode does not clone detailed historical payloads.
+struct History<'a> {
+    events: &'a [Value],
+    index: HashMap<&'a str, &'a Value>,
+    accepted: HashSet<&'a str>,
+    dropped: Vec<&'a Value>,
+}
+
+impl<'a> History<'a> {
+    fn new(events: &'a [Value]) -> Self {
+        let index = events.iter().map(|e| (string(e, "event_id"), e)).collect();
+        let mut abandoned = HashSet::new();
+        let mut continuing = HashSet::new();
+        // An unmarked decision with only dropped descendants is context for
+        // those routes, not an implicitly accepted milestone.
+        for e in events.iter().rev() {
+            let Some(parent) = e["parent_id"].as_str() else {
+                continue;
+            };
+            let id = string(e, "event_id");
+            if e["outcome"] == "dropped"
+                || (e["outcome"].is_null()
+                    && e["type"] != "resolve"
+                    && abandoned.contains(id)
+                    && !continuing.contains(id))
+            {
+                abandoned.insert(parent);
+            } else {
+                continuing.insert(parent);
+            }
+        }
+        let mut accepted = HashSet::new();
+        let mut dropped = Vec::new();
+        for e in events {
+            let id = string(e, "event_id");
+            if e["outcome"] == "dropped" {
+                dropped.push(e);
+                continue;
+            }
+            match string(e, "type") {
+                "start" | "problem" | "ask" => continue,
+                "decision" | "progress"
+                    if e["outcome"] != "adopted"
+                        && (!e["parent_id"].is_null()
+                            || !e["subagent"].is_null()
+                            || (abandoned.contains(id) && !continuing.contains(id))) =>
+                {
+                    continue;
+                }
+                _ => {
+                    accepted.insert(id);
+                }
+            }
+        }
+        Self {
+            events,
+            index,
+            accepted,
+            dropped,
+        }
+    }
+
+    fn entry(&self, event: &Value, limit: Option<usize>) -> Value {
+        let mut item = summary(event);
+        if let Some(detail) = event["detail"].as_str() {
+            item["detail"] = match limit {
+                Some(n) => shorten(detail, n).into(),
+                None => detail.into(),
+            };
+        }
+        copy_fields(&mut item, event, &["files", "subagent", "evidence"]);
+        if let Some(target) = self.index.get(string(event, "ref")) {
+            item["ref"] = target["event_id"].clone();
+            item["reference"] = summary(target);
+        }
+        item
+    }
+
+    fn recent_entry(&self, event: &Value) -> Value {
+        let mut item = self.entry(event, None);
+        item["subtopic"] = stage(event).into();
+        copy_fields(&mut item, event, &["outcome"]);
+        item
+    }
+
+    fn dead_end(&self, event: &Value, compact: bool) -> Value {
+        let mut route = Vec::new();
+        let mut node = event;
+        while let Some(&parent) = self.index.get(string(node, "parent_id")) {
+            if parent["seq"].as_u64() >= node["seq"].as_u64() || parent["type"] == "start" {
+                break;
+            }
+            route.push(parent);
+            if parent["type"] == "problem" {
+                break;
+            }
+            node = parent;
+        }
+        route.reverse();
+        let mut item = self.entry(event, compact.then_some(160));
+        let mut seen = HashSet::new();
+        // ref (the problem closed) may differ from parent_id (placement).
+        let mut files: Vec<_> = self
+            .index
+            .get(string(&item, "ref"))
+            .copied()
+            .into_iter()
+            .chain(route.iter().copied())
+            .chain([event])
+            .flat_map(|e| array(&e["files"]))
+            .filter_map(Value::as_str)
+            .filter(|file| seen.insert(*file))
+            .collect();
+        if compact && files.len() > 20 {
+            seen.clear();
+            files = array(&event["files"])
+                .iter()
+                .filter_map(Value::as_str)
+                .chain(files)
+                .filter(|file| seen.insert(*file))
+                .take(20)
+                .collect();
+        }
+        let mut context: Vec<_> = route
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| {
+                e["event_id"] != item["ref"]
+                    && (i + 1 == route.len() || matches!(string(e, "type"), "decision" | "problem"))
+            })
+            .map(|(_, e)| *e)
+            .collect();
+        if compact {
+            context.drain(..context.len().saturating_sub(2));
+        }
+        item["context"] = context
+            .iter()
+            .map(|step| {
+                let mut result = summary(step);
+                if compact {
+                    result["text"] = shorten(string(step, "text"), 120).into();
+                }
+                result
+            })
+            .collect();
+        item["subtopic"] = stage(event).into();
+        item["files"] = json!(files);
+        item
+    }
+
+    fn active(&self, task: &Value, compact: bool) -> Value {
+        let Some(states) = task["subagent_states"].as_object() else {
+            return json!([]);
+        };
+        let mut branches: Vec<_> = states.iter().collect();
+        // JS Object.entries emits integer keys before insertion-ordered names.
+        branches.sort_by_key(|(name, _)| {
+            name.parse::<u32>()
+                .ok()
+                .filter(|n| n.to_string() == **name)
+                .unwrap_or(u32::MAX)
+        });
+        branches
+            .into_iter()
+            .filter_map(|(name, state)| {
+                let event = self.index.get(string(state, "event_id"));
+                if !state["outcome"].is_null() || event.is_some_and(|e| e["type"] == "resolve") {
+                    return None;
+                }
+                let mut branch = state.clone();
+                branch["subagent"] = name.as_str().into();
+                if compact && let Some(detail) = event.and_then(|e| e["detail"].as_str()) {
+                    branch["detail"] = shorten(detail, 300).into();
+                }
+                Some(branch)
+            })
+            .collect()
+    }
+
+    fn detailed(&self, brief: &mut Value, full: bool) {
+        let mut groups = Map::new();
+        let accepted = || {
+            self.events
+                .iter()
+                .filter(|e| self.accepted.contains(string(e, "event_id")))
+        };
+        let mut remaining = accepted().filter(|e| e["type"] != "answer").count();
+        for e in accepted() {
+            let mut item = self.entry(e, None);
+            if !full && e["type"] != "answer" {
+                if remaining > RECENT
+                    && let Some(detail) = e["detail"].as_str()
+                {
+                    // Unlike compact windows, this limit excludes the ellipsis.
+                    if let Some((end, _)) = detail.char_indices().nth(240) {
+                        item["detail"] = format!("{}…", &detail[..end]).into();
+                    }
+                }
+                remaining -= 1;
+            }
+            groups
+                .entry(stage(e))
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(item);
+        }
+        if !full && self.events.len() > 30 {
+            brief["notice"] =
+                "事件较多，跨 Agent 接力推荐使用 `sitrepd-rust resume --compact` 降低上下文占用。"
+                    .into();
+        }
+        brief["adopted"] = groups
+            .into_iter()
+            .map(|(subtopic, events)| json!({"subtopic":subtopic,"events":events}))
+            .collect();
+        brief["dropped"] = self
+            .dropped
+            .iter()
+            .map(|e| self.dead_end(e, false))
+            .collect();
+        brief["recent"] = self.events[self.events.len().saturating_sub(RECENT)..]
+            .iter()
+            .filter(|e| e["type"] != "start")
+            .map(|e| self.recent_entry(e))
+            .collect();
+    }
+
+    fn compact(&self, brief: &mut Value, limit: usize, options: &str) {
+        let id = string(brief, "task_id");
+        let full = if id.starts_with('-') {
+            format!("sitrepd-rust resume --full{options} -- {id}")
+        } else {
+            format!("sitrepd-rust resume {id} --full{options}")
+        };
+        let mut groups = Map::new();
+        let mut milestones = Vec::new();
+        for event in self.events {
+            let name = stage(event);
+            let group = groups.entry(name).or_insert_with(
+                || json!({"subtopic":name,"progress_count":0,"resolved_count":0,"latest":""}),
+            );
+            if event["type"] == "resolve" {
+                group["resolved_count"] = (group["resolved_count"].as_u64().unwrap() + 1).into();
+            }
+            if self.accepted.contains(string(event, "event_id")) {
+                group["latest"] = conclusion(event).into();
+                if event["type"] != "answer" {
+                    group["progress_count"] =
+                        (group["progress_count"].as_u64().unwrap() + 1).into();
+                    milestones.push(event);
+                }
+            }
+        }
+        let omitted = milestones.len().saturating_sub(limit);
+        let omitted_dropped = self.dropped.len().saturating_sub(DEAD_ENDS);
+        brief["mode"] = "compact".into();
+        brief["full_command"] = full.into();
+        brief["stage_summary"] = groups.into_iter().map(|(_, value)| value).collect();
+        brief["recent"] = milestones[omitted..]
+            .iter()
+            .map(|e| self.recent_entry(e))
+            .collect();
+        brief["omitted_adopted"] = omitted.into();
+        brief["dropped"] = self.dropped[omitted_dropped..]
+            .iter()
+            .map(|e| self.dead_end(e, true))
+            .collect();
+        brief["omitted_dropped"] = omitted_dropped.into();
+    }
+}
+
+pub fn build(
+    task: &Value,
+    url: &str,
+    from_binding: bool,
+    endpoint: &Endpoint,
+    workspace: Option<&Path>,
+    mode: Mode,
+) -> Result<Value> {
+    ensure!(valid_id(string(task, "task_id")), "无效的 task_id。");
+    let history = History::new(array(&task["events"]));
+    let ended = !matches!(string(task, "status"), "running" | "waiting");
+    let compact = matches!(mode, Mode::Compact(_));
+    let options = location(endpoint, workspace, compact);
+    let blocker = |event: &Value| history.entry(event, compact.then_some(300));
+    let mut brief = json!({
+        "base_version":task["version"],"subtopic":current_subtopic(task).unwrap_or(DEFAULT_STAGE),
+        "url":url,"ended":ended,
+        "follow_up_hint":(ended&&from_binding).then(||follow_up(task,&options,compact)),
+        "handoff_command":(!ended).then(||handoff(task,&options,compact)).transpose()?,
+        "active_subagents":history.active(task,compact),
+        "open_problems": array(&task["open_problems"]).iter().map(blocker).collect::<Vec<_>>(),
+        "pending_ask":(!task["pending_ask"].is_null()).then(||blocker(&task["pending_ask"])),
+        "next":task["next"]
+    });
+    copy_fields(
+        &mut brief,
+        task,
+        &[
+            "task_id",
+            "project",
+            "parent_task",
+            "status",
+            "version",
+            "goal",
+            "actor",
+            "updated_at",
+        ],
+    );
+    if !compact && let Some(hint) = service_hint(endpoint) {
+        brief["service_hint"] = hint.into();
+    }
+    match mode {
+        Mode::Compact(limit) => history.compact(&mut brief, limit, &options),
+        _ => history.detailed(&mut brief, mode == Mode::Full),
+    }
+    Ok(brief)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untrusted_names_are_data() {
+        for bad in [
+            "$(launch)",
+            "line\nbreak",
+            "%EXAMPLE%",
+            "`command`",
+            "!x!",
+            "a|b",
+        ] {
+            let encoded = safe_option("project", bad, "<原项目名>", true);
+            assert!(encoded.starts_with(" --project-b64="));
+            assert!(!encoded.contains(bad));
+            assert_eq!(
+                safe_option("project", bad, "<原项目名>", false),
+                " --project \"<原项目名>\""
+            );
+        }
+        assert_eq!(option("ref", "-old"), " --ref=\"-old\"");
+    }
+
+    #[test]
+    fn detailed_window_uses_global_recency_and_code_points() -> Result<()> {
+        let prefix = "📚".repeat(240);
+        let detail = format!("{prefix}a");
+        let events: Vec<Value> = (1..=6)
+            .map(|i| {
+                json!({
+                    "type": "progress", "event_id": i.to_string(), "seq":i,
+                    "subtopic": if i%2==0 {"A"} else {"B"}, "detail":detail
+                })
+            })
+            .collect();
+        let task = json!({"task_id":"doc","status":"running","events":events,"version":6});
+        let brief = build(
+            &task,
+            "http://localhost",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Default,
+        )?;
+        assert_eq!(
+            brief["adopted"][0]["events"][0]["detail"],
+            format!("{prefix}…")
+        );
+        assert_eq!(brief["adopted"][1]["events"][0]["detail"], detail);
+        assert_eq!(brief["recent"][0]["event_id"], "2");
+        Ok(())
+    }
+
+    #[test]
+    fn demo_adoption_and_failed_routes() -> Result<()> {
+        let events: Vec<Value> = include_str!("../../demo/fusion.ndjson")
+            .lines()
+            .enumerate()
+            .map(|(n, line)| {
+                let mut e: Value = serde_json::from_str(line).unwrap();
+                e["seq"] = (n + 1).into();
+                e
+            })
+            .collect();
+        let task = json!({"task_id":"docs-move","status":"done","events":events,"version":15});
+        let brief = build(
+            &task,
+            "http://localhost",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Compact(5),
+        )?;
+        let ids: Vec<_> = array(&brief["recent"])
+            .iter()
+            .map(|e| string(e, "event_id"))
+            .collect();
+        assert_eq!(ids, ["e07", "e08", "e10", "e12", "e15"]);
+        assert_eq!(brief["dropped"][0]["context"][0]["event_id"], "e03");
+        assert_eq!(brief["dropped"][1]["context"][1]["event_id"], "e13");
+        assert_eq!(brief["omitted_adopted"], 1);
+        assert_eq!(markdown(&brief).matches("```").count(), 2);
+        Ok(())
+    }
+}

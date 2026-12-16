@@ -1,0 +1,575 @@
+//! Local selection and Git privacy checks. Only a receipt can update a phase,
+//! and the service and task are checked again under the pointer lock.
+
+use std::{
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{self, Command},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    config::{Endpoint, absolute, same_dir},
+    protocol::{safe_integer, valid_id, valid_text},
+};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Pointer {
+    pub task_id: String,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub actor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtopic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl Pointer {
+    fn valid(&self) -> bool {
+        let path = self.data_dir.to_string_lossy();
+        valid_id(&self.task_id)
+            && self.port > 0
+            && self.data_dir.is_absolute()
+            && !path.contains('\0')
+            && (!cfg!(windows) || path.as_bytes().get(1) == Some(&b':'))
+            && valid_text(&self.actor, 64)
+            && self.subtopic.as_deref().is_none_or(|s| valid_text(s, 64))
+            && self.project.as_deref().is_none_or(|s| valid_text(s, 64))
+    }
+
+    pub fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            port: self.port,
+            data_dir: self.data_dir.clone(),
+        }
+    }
+
+    pub fn matches(&self, endpoint: &Endpoint) -> bool {
+        self.port == endpoint.port && same_dir(&self.data_dir, &endpoint.data_dir)
+    }
+}
+
+pub fn entry(path: &Path) -> Result<Option<Metadata>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    #[cfg(windows)]
+    let redirected = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    };
+    #[cfg(not(windows))]
+    let redirected = metadata.is_symlink();
+    ensure!(!redirected, "不允许使用符号链接 {}", path.display());
+    Ok(Some(metadata))
+}
+
+#[cfg(windows)]
+fn file_identity(path: &Path, _: &Metadata) -> Result<(u64, u64, u64)> {
+    let info = winapi_util::file::information(File::open(path)?)?;
+    Ok((
+        info.volume_serial_number(),
+        info.file_index(),
+        info.number_of_links(),
+    ))
+}
+
+#[cfg(unix)]
+fn file_identity(_: &Path, info: &Metadata) -> Result<(u64, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Ok((info.dev(), info.ino(), info.nlink()))
+}
+
+pub fn single_file(path: &Path, info: &Metadata) -> Result<bool> {
+    Ok(info.is_file() && file_identity(path, info)?.2 == 1)
+}
+
+pub fn root(dir: Option<&str>) -> Result<PathBuf> {
+    let start = absolute(Path::new(dir.unwrap_or(".")))?;
+    for parent in start.ancestors() {
+        if entry(&parent.join(".git"))?.is_some() {
+            return Ok(parent.to_owned());
+        }
+    }
+    Ok(start)
+}
+
+pub fn tracking_root(dir: Option<&str>) -> Result<PathBuf> {
+    let start = dir.unwrap_or(".");
+    ensure!(!start.trim().is_empty(), "--workspace 目录不能为空。");
+    for part in absolute(Path::new(start))?.ancestors() {
+        ensure!(
+            entry(part)?.is_some_and(|m| m.is_dir()),
+            "工作区目录不存在或无效 {}",
+            part.display()
+        );
+    }
+    root(dir)
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let mut git = Command::new("git");
+    // Keep user configuration, but do not let environment overrides redirect
+    // check-ignore to a different repository or index.
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+    ] {
+        git.env_remove(key);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x08000000);
+    }
+    let output = git
+        .current_dir(root)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .output()?;
+    ensure!(output.status.success(), "Git 元数据检查失败。");
+    Ok(String::from_utf8(output.stdout)?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
+}
+
+fn check_private(root: &Path) -> Result<()> {
+    let marker = root.join(".git");
+    let Some(info) = entry(&marker)? else {
+        return Ok(());
+    };
+    if info.is_dir() && entry(&marker.join("HEAD"))?.is_none() {
+        return Ok(());
+    }
+    git(root, &["check-ignore", "-q", "--", ".sitrepd/current.json"]).context(
+        "Git 未确认 .sitrepd/current.json 已忽略，请检查 Git 命令、已跟踪文件和忽略规则。",
+    )?;
+    Ok(())
+}
+
+fn exclude_pointer(root: &Path) -> Result<()> {
+    let marker = root.join(".git");
+    let Some(meta) = entry(&marker)? else {
+        return Ok(());
+    };
+    let common = if meta.is_dir() {
+        marker
+    } else {
+        let path = PathBuf::from(git(
+            root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?);
+        ensure!(
+            path.is_absolute() && entry(&path)?.is_some_and(|m| m.is_dir()),
+            "Git 元数据目录无效。"
+        );
+        path
+    };
+    let info_dir = common.join("info");
+    if entry(&info_dir)?.is_none() {
+        fs::create_dir_all(&info_dir)?;
+    }
+    let file = info_dir.join("exclude");
+    let rules = if let Some(info) = entry(&file)? {
+        ensure!(
+            single_file(&file, &info)?,
+            "Git info/exclude 必须是普通文件"
+        );
+        fs::read_to_string(&file)?
+    } else {
+        String::new()
+    };
+    if !rules.lines().any(|line| line == "/.sitrepd/") {
+        let nl = if rules.contains("\r\n") { "\r\n" } else { "\n" };
+        let prefix = if rules.is_empty() || rules.ends_with('\n') {
+            ""
+        } else {
+            nl
+        };
+        let mut dest = OpenOptions::new().append(true).create(true).open(file)?;
+        write!(dest, "{prefix}/.sitrepd/{nl}")?;
+    }
+    Ok(())
+}
+
+const INVALID: &str =
+    "工作区 .sitrepd/current.json 无效，请用 sitrepd-rust use <task_id> 重新绑定。";
+
+pub fn pointer(root: &Path) -> Result<Option<Pointer>> {
+    let dir = root.join(".sitrepd");
+    if entry(&dir)?.is_none() {
+        return Ok(None);
+    }
+    let file = dir.join("current.json");
+    let Some(info) = entry(&file)? else {
+        return Ok(None);
+    };
+    check_private(root)?;
+    ensure!(info.is_file() && info.len() <= 64 * 1024, "{INVALID}");
+    // Do not expose invalid or potentially sensitive fields via parse errors.
+    let raw = fs::read(file)?;
+    let mut data: Value = serde_json::from_slice(&raw).ok().context(INVALID)?;
+    let port = safe_integer(&data["port"]).context(INVALID)?;
+    data["port"] = port.into();
+    ensure!(
+        ["project", "subtopic"]
+            .iter()
+            .all(|key| data.get(*key).is_none_or(Value::is_string)),
+        "{INVALID}"
+    );
+    let pointer: Pointer = serde_json::from_value(data).ok().context(INVALID)?;
+    ensure!(pointer.valid(), "{INVALID}");
+    Ok(Some(pointer))
+}
+
+fn create(path: &Path, mode: u32) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(windows)]
+    let _ = mode;
+    options.write(true).create_new(true).open(path)
+}
+
+pub fn replace(file: &Path, contents: &[u8], mode: u32) -> Result<()> {
+    let temp = file.with_file_name(format!("{}.tmp", Uuid::new_v4()));
+    let mut output = create(&temp, mode)?;
+    let result = output.write_all(contents);
+    drop(output);
+    if let Err(err) = result.and_then(|()| fs::rename(&temp, file)) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn confirmed_dead(pid: u32) -> bool {
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    kill(Pid::from_raw(pid as i32), None) == Err(Errno::ESRCH)
+}
+
+#[cfg(windows)]
+fn confirmed_dead(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let own = Pid::from_u32(process::id());
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid, own]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    // Require a positive control when PID enumeration might be unavailable.
+    system.process(own).is_some() && system.process(pid).is_none()
+}
+
+#[derive(PartialEq)]
+struct Lock {
+    bytes: Vec<u8>,
+    identity: (u64, u64, u64),
+    modified: SystemTime,
+    changed: Option<SystemTime>,
+}
+
+impl Lock {
+    fn load(path: &Path) -> Result<Option<Self>> {
+        let Some(info) = entry(path)? else {
+            return Ok(None);
+        };
+        ensure!(
+            info.is_file() && info.len() <= 4096,
+            "工作区锁必须是普通小文件，不能是链接。"
+        );
+        let identity = file_identity(path, &info)?;
+        ensure!(identity.2 == 1, "工作区锁必须是普通小文件，不能是链接。");
+        let bytes = fs::read(path)?;
+        Ok(Some(Self {
+            bytes,
+            identity,
+            modified: info.modified()?,
+            changed: info.created().ok(),
+        }))
+    }
+
+    fn stale(&self) -> bool {
+        if self
+            .modified
+            .elapsed()
+            .is_ok_and(|d| d > Duration::from_secs(15))
+        {
+            return true;
+        }
+        // Empty or incomplete fresh locks may still be under construction.
+        let Ok(value) = serde_json::from_slice::<Value>(&self.bytes) else {
+            return false;
+        };
+        let Some(pid @ 1..=2147483647) = value.as_u64().or_else(|| value["pid"].as_u64()) else {
+            return false;
+        };
+        pid as u32 != process::id() && confirmed_dead(pid as u32)
+    }
+}
+
+fn tolerate_missing<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(err)
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
+// Keep network I/O outside this short critical section. Stale lock recovery
+// rechecks the bytes and file identity, release checks our random nonce.
+fn mutate<T>(root: &Path, change: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let file = root.join(".sitrepd/current.json");
+    let path = file.with_file_name("current.json.lock");
+    let owner = json!({
+        "pid": process::id(),
+        "created_at": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+        "nonce": Uuid::new_v4().to_string()
+    })
+    .to_string();
+    for attempt in 0..=100 {
+        entry(&path)?;
+        match create(&path, 0o600) {
+            Ok(mut lock) => {
+                lock.write_all(owner.as_bytes())?;
+                drop(lock);
+                let result = change(&file);
+                tolerate_missing((|| {
+                    if Lock::load(&path)?.is_some_and(|held| held.bytes == owner.as_bytes()) {
+                        fs::remove_file(&path)?;
+                    }
+                    Ok(())
+                })())?;
+                return result;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
+                tolerate_missing((|| {
+                    if let Some(held) = Lock::load(&path)? {
+                        if !held.stale() {
+                            thread::sleep(Duration::from_millis(10));
+                        } else if Lock::load(&path)?.as_ref() == Some(&held) {
+                            fs::remove_file(&path)?;
+                        }
+                    }
+                    Ok(())
+                })())?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!()
+}
+
+fn save(path: &Path, pointer: &Pointer) -> Result<()> {
+    ensure!(pointer.valid(), "{INVALID}");
+    let mut content = serde_json::to_vec(pointer)?;
+    content.push(b'\n');
+    replace(path, &content, 0o600)
+}
+
+pub fn write(root: &Path, value: &Pointer) -> Result<()> {
+    ensure!(
+        value.valid(),
+        "--actor 和 --subtopic 须为非空短文本，最多 64 个字符。"
+    );
+    let dir = root.join(".sitrepd");
+    if entry(&dir)?.is_none() {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir)?;
+    }
+    mutate(root, |file| {
+        entry(file)?;
+        exclude_pointer(root)?;
+        check_private(root)?;
+        save(file, value)
+    })
+}
+
+pub fn sync_subtopic(root: &Path, expected: &Pointer, phase: &str) -> Result<()> {
+    if entry(&root.join(".sitrepd"))?.is_none() {
+        return Ok(());
+    }
+    mutate(root, |file| {
+        let Some(mut current) = pointer(root)? else {
+            return Ok(());
+        };
+        if current.task_id == expected.task_id
+            && current.matches(&expected.endpoint())
+            && current.subtopic.as_deref() != Some(phase)
+        {
+            current.subtopic = Some(phase.to_owned());
+            save(file, &current)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn remove(root: &Path, port: Option<u16>, data_dir: Option<&Path>) -> Result<bool> {
+    if entry(&root.join(".sitrepd"))?.is_none() {
+        return Ok(false);
+    }
+    mutate(root, |file| {
+        let Some(current) = pointer(root)? else {
+            return Ok(false);
+        };
+        if port.is_some_and(|p| p != current.port)
+            || data_dir.is_some_and(|d| !same_dir(d, &current.data_dir))
+        {
+            bail!("指定的服务与工作区绑定不匹配，未移除指针。")
+        }
+        fs::remove_file(file)?;
+        Ok(true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example(root: &Path) -> Pointer {
+        Pointer {
+            task_id: "first".into(),
+            actor: "main".into(),
+            data_dir: root.join("data"),
+            port: 5180,
+            subtopic: None,
+            project: None,
+        }
+    }
+
+    #[test]
+    fn locks_and_late_receipts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let one = example(root);
+        write(root, &one)?;
+        let lock = root.join(".sitrepd/current.json.lock");
+        fs::write(&lock, "")?;
+        assert!(!Lock::load(&lock)?.unwrap().stale());
+        OpenOptions::new()
+            .write(true)
+            .open(&lock)?
+            .set_modified(SystemTime::now() - Duration::from_secs(20))?;
+        let other = Pointer {
+            port: 5181,
+            ..one.clone()
+        };
+        write(root, &other)?;
+        sync_subtopic(root, &one, "stale")?;
+        assert!(pointer(root)?.unwrap().subtopic.is_none());
+        assert!(remove(root, None, None)?);
+        sync_subtopic(root, &one, "stale")?;
+        assert!(pointer(root)?.is_none());
+        mutate(root, |_| {
+            fs::write(&lock, "successor")?;
+            Ok(())
+        })?;
+        assert_eq!(fs::read_to_string(lock)?, "successor");
+        Ok(())
+    }
+
+    #[test]
+    fn active_and_abandoned_pid_locks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let one = example(root);
+        write(root, &one)?;
+        let lock = root.join(".sitrepd/current.json.lock");
+        let mut child = Command::new("git")
+            .current_dir(root)
+            .args(["hash-object", "--stdin"])
+            .stdin(process::Stdio::piped())
+            .stdout(process::Stdio::null())
+            .spawn()?;
+        let pid = child.id();
+        fs::write(&lock, pid.to_string())?;
+        let active = Lock::load(&lock)?.unwrap();
+        let alive = !active.stale();
+        child.wait()?;
+        assert!(alive);
+        assert!(active.stale());
+        write(root, &one)?;
+        assert!(!lock.exists());
+        fs::write(&lock, json!({"pid":pid}).to_string())?;
+        assert!(remove(root, None, None)?);
+        assert!(!lock.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn private_git_rules_and_pointer_visibility() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q"])?;
+        let one = example(root);
+        let exclude = root.join(".git/info/exclude");
+        fs::create_dir_all(root.join(".git/info"))?;
+        fs::write(&exclude, "# local\r\n*.tmp")?;
+        fs::write(root.join(".gitignore"), "!/.sitrepd/\n")?;
+        assert!(write(root, &one).is_err());
+        let file = root.join(".sitrepd/current.json");
+        assert!(!file.exists());
+        fs::write(root.join(".gitignore"), "/.sitrepd/\n")?;
+        write(root, &one)?;
+        assert_eq!(
+            fs::read_to_string(exclude)?,
+            "# local\r\n*.tmp\r\n/.sitrepd/\r\n"
+        );
+        git(root, &["add", "-f", "--", ".sitrepd/current.json"])?;
+        let original = fs::read(&file)?;
+        assert!(pointer(root).is_err());
+        assert!(write(root, &one).is_err());
+        assert!(remove(root, None, None).is_err());
+        assert_eq!(fs::read(file)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn pointer_rejects_unknown_or_null_fields() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let one = example(root);
+        write(root, &one)?;
+        for (field, val) in [
+            ("extra", json!(1)),
+            ("subtopic", Value::Null),
+            ("project", json!(" ")),
+        ] {
+            let mut value = json!(&one);
+            value[field] = val;
+            fs::write(root.join(".sitrepd/current.json"), value.to_string())?;
+            assert!(remove(root, None, None).is_err());
+        }
+        Ok(())
+    }
+}
