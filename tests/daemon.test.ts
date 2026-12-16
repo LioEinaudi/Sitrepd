@@ -51,7 +51,7 @@ async function fixture(t: TestContext, occupied?: RequestListener) {
 
 test('后台启动、SSH 转发提示、复用、状态、关闭与重启', async t => {
   const { cli, dir, target, url, file } = await fixture(t);
-  assert.match(await cli('status'), /离线/);
+  assert.match(await cli('status'), /^Sitrepd 离线/);
   const output = await cli('up', '--open', '--stale-seconds', '77');
   const { port } = target;
   const info = await getHealth(target);
@@ -69,8 +69,8 @@ test('后台启动、SSH 转发提示、复用、状态、关闭与重启', asyn
   assert.ok((await cli('up', '--no-open')).includes(String(info.pid)));
   assert.deepEqual(await getHealth(target), info);
   const status = await cli('status');
-  for (const value of ['在线', String(info.pid), dir, url]) assert.ok(status.includes(value), value);
-  await cli('down');
+  for (const value of ['Sitrepd 在线', String(info.pid), dir, url]) assert.ok(status.includes(value), value);
+  assert.match(await cli('down'), /^Sitrepd 已离线/);
   await assert.rejects(stat(file), { code: 'ENOENT' });
   assert.equal(await getHealth(target), null);
   // Simulate the stale metadata left behind after a previous process died.
@@ -150,6 +150,7 @@ test('up 和 status 对版本或指纹缺失和不匹配提示重启，拒绝停
     { version }, { version, build: previousBuild }]) {
     for (const command of ['up', 'status']) {
       const output = await cli(command);
+      assert.match(output, /^Sitrepd 在线/);
       assert.match(output, /sitrepd restart/);
       assert.ok(output.includes(running.version ?? '未知') && output.includes(version));
       if (running.build) assert.ok(output.includes(`(${running.build})`));

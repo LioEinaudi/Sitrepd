@@ -1,6 +1,6 @@
 <div align="center">
 
-# sitrepd
+# Sitrepd
 
 **A local-only, self-reported project task map and execution canvas for long-running Claude Code & Codex agents.**
 
@@ -21,7 +21,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/project-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/project-map.png">
-  <img alt="sitrepd L1 Project Task Map showing the 4-task Help Center Migration project tree with docs-move, docs-index, docs-localize, and the cancelled docs-suggest branch" src="docs/project-map.png" width="100%">
+  <img alt="Sitrepd L1 Project Task Map showing the 4-task Help Center Migration project tree with docs-move, docs-index, docs-localize, and the cancelled docs-suggest branch" src="docs/project-map.png" width="100%">
 </picture>
 
 <p align="center">
@@ -31,7 +31,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/dashboard.png">
-  <img alt="sitrepd L2 Execution Canvas showing the 15-node docs-move task across 3 stage frames with dropped dead-end branches and parallel QA fan-in merges" src="docs/dashboard.png" width="100%">
+  <img alt="Sitrepd L2 Execution Canvas showing the 15-node docs-move task across 3 stage frames with dropped dead-end branches and parallel QA fan-in merges" src="docs/dashboard.png" width="100%">
 </picture>
 
 <p align="center">
@@ -40,11 +40,11 @@
 
 ---
 
-## Why `sitrepd`?
+## Why Sitrepd?
 
-Long-running coding agents explore dead ends, retry fixes, fan out parallel sub-agents, and span multiple linked tasks, turning linear terminal logs into walls of noise. `sitrepd` organizes those milestones into a three-level view—**L1 Project Task Map**, **L2 Execution Canvas**, and **L3 Node Inspector**—without spying on your session.
+Long-running coding agents explore dead ends, retry fixes, fan out parallel sub-agents, and span multiple linked tasks, turning linear terminal logs into walls of noise. Sitrepd organizes those milestones into a three-level view—**L1 Project Task Map**, **L2 Execution Canvas**, and **L3 Node Inspector**—without spying on your session.
 
-- **Strictly Self-Reported (Zero Scraping)** — `sitrepd` stores only structured events explicitly submitted by an agent via CLI or MCP. It never reads chat transcripts, terminals, or tool logs, and never scans Git working trees or OS processes to infer progress (it accesses only the local workspace binding `.sitrepd/current.json`, local Git exclude metadata, and its own managed daemon PID, plus reading and writing the target project instruction files `AGENTS.md` and `CLAUDE.md` when you explicitly run `sitrepd init`, without scanning the working tree to infer progress). It never probes disk paths listed in reports, and never invokes an LLM, installs hooks, or executes references.
+- **Strictly Self-Reported (Zero Scraping)** — Sitrepd stores only structured events explicitly submitted by an agent via CLI or MCP. It never reads chat transcripts, terminals, or tool logs, and never scans Git working trees or OS processes to infer progress (it accesses only the local workspace binding `.sitrepd/current.json`, local Git exclude metadata, and its own managed daemon PID, plus reading and writing the target project instruction files `AGENTS.md` and `CLAUDE.md` when you explicitly run `sitrepd init`, without scanning the working tree to infer progress). It never probes disk paths listed in reports, and never invokes an LLM, installs hooks, or executes references.
 - **L1 Project Task Map & L2 Stage-Grouped Execution Canvas** — Related tasks link into a project tree via `project` and `parent_task`, while untagged or legacy tasks stay under **Standalone**. Inside each task's **Execution Canvas**, **Stage** frames (`subtopic`) group consecutive main-trunk phases only, with headers showing just the stage name and time range and compact SVG dashed borders wrapping nodes tightly. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while preserving their own original `subtopic` without splitting the frame, and non-overlapping branches reuse horizontal lanes.
 - **Dead-Ends, Fan-In Merges & L3 Node Inspector** — Decisions connect directly to their execution outcomes. `dropped` paths terminate cleanly on the spot, while `adopted` paths and `resolve` fixes merge into the next milestone. Click any node to open the **Node Inspector** for its **Summary** (`text`), optional **Description** (`detail`), self-reported `files`, branch duration (`⏱`), and verification evidence.
 - **Local-First, Read-Only & Installable Web UI** — Listens strictly on `127.0.0.1`, enforces Host/Origin/CSP/token guards, renders every report field as plain text, supports `/?project=<name>`, `/?project=<name>&task=<id>`, and legacy `/?task=<id>` deep links (with `task` taking precedence), supports standalone Chrome/Edge app-window installation via a local web manifest (without promising offline caching), and persists atomically to Node's built-in SQLite (`node:sqlite` in WAL + `FULL` sync mode).
@@ -85,10 +85,10 @@ node dist/src/cli.js down
 - **`sitrepd up [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the local service silently on demand or reuses an existing matching instance without opening a browser by default. Records runtime metadata in `daemon.json` and logs in `daemon.log`. Serves `GET /api/health` with `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, `version`, and `build` (a 12-character lowercase hex SHA-256 fingerprint of core build artifacts and package metadata computed at startup without Git, compatible with older services omitting `version` or `build`). `up` displays both version and build fingerprint and prompts you to run `sitrepd restart` with the same port and data directory if either is missing or mismatches.
 - **`sitrepd restart [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the managed daemon directly when offline. When online, verifies managed instance identity before restarting only that managed daemon. Never stops a foreground `serve` instance.
 - **`sitrepd status`** — Displays online daemon info (including version and build fingerprint), the active workspace task (when bound), and recent tasks. Prompts you to run `sitrepd restart` with the same port and data directory when `/api/health` reports a missing or mismatched `version` or `build`.
-- **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health` before stopping only the managed `sitrepd` process.
+- **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health` before stopping only the managed Sitrepd process.
 - **Foreground modes** — `npm run dev`, `npm start`, `npm run demo`, `npm run demo:en`, `sitrepd serve` (add `--temp --demo --seed` and optional `--lang en` for the 24-report demo), and `sitrepd replay` remain supported.
 
-The server binds exclusively to `127.0.0.1`. Neither `up`, `restart`, nor `start` opens a browser window by default. Pass `--open` to attempt opening the canvas on a desktop host. Inside SSH or a headless session without a desktop, `sitrepd` never pops up a browser window and always prints the port-forwarding command below.
+The server binds exclusively to `127.0.0.1`. Neither `up`, `restart`, nor `start` opens a browser window by default. Pass `--open` to attempt opening the canvas on a desktop host. Inside SSH or a headless session without a desktop, Sitrepd never pops up a browser window and always prints the port-forwarding command below.
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
@@ -111,7 +111,7 @@ Replace `user@host` with your SSH target and visit [`http://127.0.0.1:4317/`](ht
 | `--task` | `SITREPD_TASK` | Target task ID for CLI follow-up commands only (`--task` > `SITREPD_TASK` > workspace pointer, while MCP always passes `task_id` in JSON). Explicit `--task` takes precedence, and an invalid `SITREPD_TASK` errors only when that variable is actually used. Pinning a follow-up with `--task` or `SITREPD_TASK` never inherits `port`, `data_dir`, `actor`, or stage from the pointer. `start` always ignores `SITREPD_TASK` (even if invalid), using only an explicit `--task` or generating a new ID otherwise. If `SITREPD_TASK` differs, `start` prints a reminder because subsequent reporting and `resume` still read it unless updated or overridden with `--task` or a positional ID. |
 | `--auto-start` (`dist/src/cli.js mcp`) | `SITREPD_AUTO_START` | Disabled by default. Pass `--auto-start` to `sitrepd mcp` / `node dist/src/cli.js mcp`, or set `SITREPD_AUTO_START=1` when launching `dist/src/mcp.js` directly, to bootstrap the local service only if `report_event` hits connection refused. |
 
-### Unified `sitrepd` CLI
+### Unified Sitrepd CLI
 
 All CLI reporting commands and MCP adapters communicate uniformly with the single local HTTP service using `write.token`. Direct invocation of `dist/src/main.js`, `dist/src/mcp.js`, and `dist/src/replay.js` remains supported.
 
@@ -119,7 +119,7 @@ All CLI reporting commands and MCP adapters communicate uniformly with the singl
 |---|---|
 | `sitrepd up` / `restart` / `down` / `status` | Start or reuse the managed daemon, restart a verified managed daemon (or start when offline), inspect status with version and build notices, or stop only the managed instance. |
 | `sitrepd install-skill [--all\|--claude\|--codex] [--project <dir>]` | Sync only the bundled `agent-report` `SKILL.md` for Claude Code and Codex globally (default `--all`) or into a project directory path (`--project <dir>`, distinct from `start --project <name>`) without modifying other Skills, host configs, or project instructions. |
-| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]` | Create, append, or update in place the fenced `sitrepd` tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). Supports `--agents`/`--claude` and `--dry-run`, never creates a pointer or starts tracking, and updates existing fences when re-run. |
+| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). Supports `--agents`/`--claude` and `--dry-run`, never creates a pointer or starts tracking, and updates existing fences when re-run. |
 | `sitrepd start <text> --next <step> [--task <id>] [--project <name>] [--parent-task <task_id>] [--actor <name>] [--subtopic <stage>] [--no-bind] [--open]` | Start the service on demand, ignore `SITREPD_TASK` and generate a new task ID unless `--task` is given, optionally attach `--project` / `--parent-task`, and bind `.sitrepd/current.json`. Pass `--no-bind` with a new `--task` for parallel tasks. |
 | `sitrepd use <task_id>` | Bind the workspace pointer `.sitrepd/current.json` to an existing task and remember its `project`. |
 | `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` | Verify the binding against `--port` and `--data-dir` (when given) and remove only the validated `.sitrepd/current.json` pointer; keeps project rules, service data, history, and task state intact. |
@@ -210,7 +210,7 @@ Follow the [Host Integration Guide](docs/hosts.md) to configure [Claude Code](ex
 - **Why `init` + pointer** — `SKILL.md` is loaded on demand, so multi-turn work or host switches can easily drop reporting. Codex and Claude Code automatically read `AGENTS.md` and `CLAUDE.md`. The fence only triggers tracking when `.sitrepd/current.json` exists, directs agents to run `sitrepd resume --compact` and follow the single CLI command to continue or open a linked follow-up, and restricts `finish` to explicit user closure or starting a new major phase. This does not depend on UI hooks, log scanning, or models. Without a pointer and without an explicit user request, agents must not start tracking.
 - **How `sitrepd init` writes files** — `sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]` searches upward from `--workspace <dir>` (or the current directory) for the nearest Git root, falling back to the selected directory if none exists. By default it creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md`, skips files already up to date, and preserves all other content. Re-run `sitrepd init` whenever you upgrade an existing fence. Because these are regular project files, you decide whether to commit them to Git.
 - **Resume & cross-agent handoff**
-  - **Start every bound session with `--compact`** — When `.sitrepd/current.json` exists, run `sitrepd resume --compact` (alias `brief`) first and follow the single CLI command it prints. Use `sitrepd resume --full` when you need full adopted stage details and all failed paths, and `get_task` when inspecting raw events (see [Unified `sitrepd` CLI](#unified-sitrepd-cli) for modes, `--json`, and `--prompt` details).
+  - **Start every bound session with `--compact`** — When `.sitrepd/current.json` exists, run `sitrepd resume --compact` (alias `brief`) first and follow the single CLI command it prints. Use `sitrepd resume --full` when you need full adopted stage details and all failed paths, and `get_task` when inspecting raw events (see [Unified Sitrepd CLI](#unified-sitrepd-cli) for modes, `--json`, and `--prompt` details).
   - **Continue the same `running` task across hosts** — Codex, Claude Code, and other CLI/MCP-capable agents share the same local service and workspace pointer. Keep reporting to the same task with your own `--actor` (such as `codex` or `claude-code`), keeping the task `running` across iterations.
   - **Parallel tasks & sub-agent branches** — Start parallel tasks with `sitrepd start --no-bind --task <new-id>` and pin CLI reports with `--task=<id>` or a per-session `SITREPD_TASK=<id>`. Sub-agent CLI commands (`--subagent`) must pass `--task` or `SITREPD_TASK` and may only submit `progress`, `problem`, `decision`, or `resolve` (`ask`/`answer`/`finish` return `403 SUBAGENT_FORBIDDEN`), leaving main-trunk state intact for main-agent rollup.
   - **CLI vs. MCP** — Both main agents and sub-agents can use CLI or MCP (`report_event` and `get_task`). Over MCP, pass `task_id` and `actor` explicitly. Unlike CLI `resume`, MCP `get_task` returns raw snapshot fields (including optional `subagent_states`) and full raw `events` without pointer resolution, handover hints, or command templates.
@@ -289,7 +289,7 @@ Match the language of the user's current conversation (concise Chinese in Chines
 | **Keyboard** | With the **Node Inspector** open, press `←` / `→` to step sequentially by report sequence and `↑` / `↓` to jump across adjacent parallel lanes. Press `Esc` once to close popovers, drawer, or the Node Inspector, press `Esc` again to fit the full graph, and press `Esc` a third time to return to the Project Task Map. |
 | **Top-Left HUD** | Click the menu button or press `Ctrl+B` / `⌘B` to toggle the **Projects & tasks** drawer (expand or collapse by project, click a project title for its task map, click a task row directly for its canvas, with legacy and ungrouped tasks under **Standalone**). In L2, click the project breadcrumb to return to the Project Task Map. Click the title for overview details, and click the unread badge (`+N new ✓`) to mark rendered nodes read. |
 | **Top-Right HUD** | Click `EN / 中` to switch UI language (follows browser language on first open, persists in `sitrepd:lang`, never translates agent text). In L2, open **Problems** or **Decisions** and click any row to locate its node. Click the gear icon to reorder or toggle modules or enable **Q&A**. Light/dark theme follows the OS by default and remembers manual toggles per browser. |
-| **Bottom-Left HUD** | Click `sitrepd` to open the built-in shortcut guide. |
+| **Bottom-Left HUD** | Click Sitrepd to open the built-in shortcut guide. |
 | **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight troubleshooting & decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
 
@@ -309,19 +309,19 @@ See [Agent Self-Report Protocol v1](docs/protocol.md) for schemas, strict allow-
 
 ### Security & Trust Boundary
 
-On first start, `sitrepd` initializes the data directory, `write.token` (32 random hex-encoded bytes), and `sitrepd.sqlite` (plus `daemon.json` and `daemon.log` when managed via `up`). On Linux, new directories are created with mode `0700` and new tokens with `0600` (keep pre-existing directories restricted to your user, while Windows relies on directory ACLs). CLI commands and MCP adapters read `write.token` from disk on every write and send it in `Authorization: Bearer <token>`. Never embed the token in configs, CLI flags, URLs, logs, events, or Git. Rotate the token by stopping the service, removing `write.token`, and restarting.
+On first start, Sitrepd initializes the data directory, `write.token` (32 random hex-encoded bytes), and `sitrepd.sqlite` (plus `daemon.json` and `daemon.log` when managed via `up`). On Linux, new directories are created with mode `0700` and new tokens with `0600` (keep pre-existing directories restricted to your user, while Windows relies on directory ACLs). CLI commands and MCP adapters read `write.token` from disk on every write and send it in `Authorization: Bearer <token>`. Never embed the token in configs, CLI flags, URLs, logs, events, or Git. Rotate the token by stopping the service, removing `write.token`, and restarting.
 
-The browser UI is strictly read-only. The HTTP service validates `Host`, `Origin`, `Sec-Fetch-Site`, and the Bearer token, loads zero external assets (strict `Content-Security-Policy`), and renders every report field as plain text. Any other local process on the same host able to reach the loopback port can read task reports, so `sitrepd` is designed for trusted single-user development machines. Write authentication does not verify report truthfulness or human identity, so never submit secrets, personal data, or sensitive paths.
+The browser UI is strictly read-only. The HTTP service validates `Host`, `Origin`, `Sec-Fetch-Site`, and the Bearer token, loads zero external assets (strict `Content-Security-Policy`), and renders every report field as plain text. Any other local process on the same host able to reach the loopback port can read task reports, so Sitrepd is designed for trusted single-user development machines. Write authentication does not verify report truthfulness or human identity, so never submit secrets, personal data, or sensitive paths.
 
 ### SQLite WAL Storage & Upgrades
 
-SQLite runs in `WAL` journal mode with `synchronous = FULL`. Every write executes inside a single `BEGIN IMMEDIATE` transaction (1-second `busy_timeout`) that checks idempotency and version, appends the event, and updates the task snapshot atomically before returning a receipt. Only **one** foreground or managed HTTP service is allowed per data directory at a time—`sitrepd` enforces this via a SQLite exclusive lock on local disk (do not share a data directory across hosts on network storage), and the service must be shut down cleanly before taking a cold backup. History is retained until manually archived, and opening a task loads its full event history (suited for concise milestone briefings).
+SQLite runs in `WAL` journal mode with `synchronous = FULL`. Every write executes inside a single `BEGIN IMMEDIATE` transaction (1-second `busy_timeout`) that checks idempotency and version, appends the event, and updates the task snapshot atomically before returning a receipt. Only **one** foreground or managed HTTP service is allowed per data directory at a time—Sitrepd enforces this via a SQLite exclusive lock on local disk (do not share a data directory across hosts on network storage), and the service must be shut down cleanly before taking a cold backup. History is retained until manually archived, and opening a task loads its full event history (suited for concise milestone briefings).
 
 Schema versioning uses `PRAGMA user_version` (currently `1`, where empty databases initialize to `1` and unknown versions refuse to start). Updates that remain on `PRAGMA user_version = 1` need no manual migration and can follow [Upgrading & Restarting the Daemon](#upgrading--restarting-the-daemon). Before a major upgrade or future schema change, stop the service, back up the database files, verify the new build against a **copy** of your data directory, and roll back using the previous build and pre-upgrade backup if incompatible.
 
 ### Cold Backup & Restore
 
-Stop incoming writes, shut down `sitrepd` cleanly (`sitrepd down` for a managed daemon or `Ctrl+C` in foreground mode), and verify the process has exited. If it crashed earlier, start once against the same directory and shut down cleanly first. Always copy the database together with any companion `-wal` and `-shm` files rather than copying only the main file while live. See the [SQLite WAL documentation](https://www.sqlite.org/wal.html#the_wal_file).
+Stop incoming writes, shut down Sitrepd cleanly (`sitrepd down` for a managed daemon or `Ctrl+C` in foreground mode), and verify the process has exited. If it crashed earlier, start once against the same directory and shut down cleanly first. Always copy the database together with any companion `-wal` and `-shm` files rather than copying only the main file while live. See the [SQLite WAL documentation](https://www.sqlite.org/wal.html#the_wal_file).
 
 ```sh
 # Linux — adjust `data` to your actual data directory.
