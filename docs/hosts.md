@@ -27,7 +27,7 @@ sitrepd install-skill
 - **Host selection** — Defaults to `--all` (syncing both Claude Code and Codex). Pass `--claude` to sync Claude Code only, or `--codex` to sync Codex only.
 - **Global paths (default)** — Writes to `~/.claude/skills/agent-report/SKILL.md` for Claude Code and `~/.agents/skills/agent-report/SKILL.md` for Codex.
 - **Project scope** — Pass `--project <dir>` to write to `<dir>/.claude/skills/agent-report/SKILL.md` and `<dir>/.agents/skills/agent-report/SKILL.md` instead. Note that `install-skill --project <dir>` takes a target directory path, whereas `sitrepd start --project <name>` sets a logical project name for grouping tasks on the L1 Project / Task Map.
-- **Safe updates** — Prints `installed`, `updated`, or `up-to-date` for each target. Updating replaces only the same-named `SKILL.md` file and never touches other Skills or host config files.
+- **Safe updates** — Prints `installed`, `updated`, or `up-to-date` for each target. `install-skill` installs or updates only the same-named `SKILL.md` file; it never modifies other Skills, host configs, or project instructions (`AGENTS.md` / `CLAUDE.md`), and does not start tracking.
 
 | Host | Config file in target project root | Global [Skill](../skills/agent-report/SKILL.md) path (`install-skill`) | Invoke at session start |
 |---|---|---|---|
@@ -69,11 +69,77 @@ Open a fresh session from the root of the target project. Inspect config files, 
 
 Both hosts should discover `report_event` and `get_task`. Tool discovery only confirms that the host can launch the stdio adapter. To confirm end-to-end persistence, submit an event and read it back. If the adapter reports an unconfirmed delivery (`DELIVERY_UNCONFIRMED` or `"未送达"`), verify that the local service is running (or enable `SITREPD_AUTO_START=1` for `dist/src/mcp.js`, or `--auto-start` for `dist/src/cli.js mcp`), that the port and data directory match, and that the client has permission to read the data directory. Never print `write.token` while troubleshooting.
 
-## Enable Reporting Explicitly
+## Continuous Tracking & Cross-Agent Handoff
 
-Enable `sitrepd` only when you explicitly ask the agent to track a long task, or when an active `.sitrepd/current.json` pointer already exists in the workspace. Installing the Skill alone does not guarantee that a model will report proactively on every run.
+> [!NOTE]
+> `sitrepd init` writes or updates a short fenced instruction block in the current target project's `AGENTS.md` and `CLAUDE.md`, delimited by `<!-- sitrepd:begin -->` and `<!-- sitrepd:end -->`. Use `sitrepd init --dry-run` to preview target paths and content without writing to disk, pass `--agents` or `--claude` to target a single file, or copy the snippet manually from [`examples/project-instructions.md`](../examples/project-instructions.md).
 
-In daily long tasks, both main agents and sub-agents can report via CLI (`sitrepd` or `node /path/to/sitrepd/dist/src/cli.js`) or MCP. `start` accepts optional `--project <name>` and `--parent-task <task_id>`, creates a new task by default when `--task` is omitted, writes `.sitrepd/current.json` (including `project` when set) at the repo root or `--workspace`, and inside a Git repository appends `/.sitrepd/` to local `.git/info/exclude` (requiring `git` to be available to verify `.sitrepd/` is ignored). `up`, `restart`, `down`, `start`, `mcp`, and `replay` never pick a service (port or data directory) from the pointer. Once the service is chosen, `start` inherits `project` from a workspace pointer matching the same port and data directory when `--project` is omitted (explicit `--project` always wins, and `--parent-task` is never inherited). `sitrepd use <task_id>` also records the bound task's `project` in the pointer, and follow-up reporting commands select the task from a matching pointer when `--task` is omitted. `parent_task` must point to an existing prerequisite task, and when both tasks specify `project` they must share the same project or the service returns HTTP `409` `INVALID_PARENT_TASK` (distinct from intra-task `--parent`, which targets an event in the same task). Tasks without a `project` appear under **Standalone**. On session handover, start by running `sitrepd resume` (alias `brief`, resolving explicit `task_id`, then a matching pointer, then the sole active task, or listing candidates, and showing `project` and `parent_task`) or calling MCP `get_task`. Keep reports anchored on five mandatory checkpoints — kickoff, after tests or benchmarks, blockers or falsified approaches marked `dropped`, sub-agent dispatch and collection, and final handoff.
+Because `SKILL.md` is loaded on demand, multi-turn work or switching between hosts can easily drop reporting. Codex and Claude Code automatically read `AGENTS.md` and `CLAUDE.md`, prompting supported agents to check `.sitrepd/current.json` at the start of a new session and keep reporting continuously while a workspace pointer is present. This relies on agents following instructions—there is no log scanning, hooks, automatic execution, or unconditional guarantee. If no `.sitrepd/current.json` pointer exists and the user has not explicitly asked to track with `sitrepd`, agents must not start tracking.
+
+### Initialize Project Instructions (`sitrepd init`)
+
+```sh
+sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
+```
+
+- **Target resolution** — Walks upward from `--workspace <dir>` (or the current directory) to the nearest Git root; if no Git repository is found, uses the selected directory.
+- **In-place fenced updates** — Creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md` by default, skips files already up to date, and preserves all other project rules. Use `--agents` or `--claude` to select one file, and `--dry-run` to inspect paths and content without writing.
+- **Boundaries & Git** — `AGENTS.md` and `CLAUDE.md` are regular project files; you decide whether to commit them. `init` never creates `.sitrepd/current.json` or starts tracking, and `install-skill` installs only the Skill.
+
+### Handoff, Shared Service, Follow-Up Chaining & Untracking
+
+Both main agents and sub-agents can report via CLI (`sitrepd` or `node /path/to/sitrepd/dist/src/cli.js`) or MCP. `start` accepts optional `--project <name>` and `--parent-task <task_id>`, creates a new task by default when `--task` is omitted, writes `.sitrepd/current.json` (including `project` when set) at the repo root or `--workspace`, and inside a Git repository appends `/.sitrepd/` to local `.git/info/exclude` (requiring `git` to verify `.sitrepd/` is ignored). `sitrepd use <task_id>` also records the bound task's `project` in the pointer, and follow-up reporting commands select the task from a matching pointer when `--task` is omitted. `parent_task` must reference an existing prerequisite task and share the same `project` when both specify one (otherwise HTTP `409` `INVALID_PARENT_TASK`; distinct from intra-task `--parent`, which targets an event). Tasks without a `project` appear under **Standalone**.
+
+- **Resume first & share one `running` task** — When `.sitrepd/current.json` exists, start every new session with `sitrepd resume` (alias `brief`) to inspect `project`, `parent_task`, `base_version`, grouped adopted outcomes, `dropped` paths, open problems, pending ask, and `next`. Codex, Claude Code, and other CLI/MCP-capable agents share the same local service and workspace binding and continue reporting to the same `running` task with their own `--actor codex` or `--actor claude-code`. Over MCP, pass `actor` on `report_event`; `get_task` preserves its raw fields (`project`, `parent_task`, `version`, `status`, `stage_count`, `problem_counts`, `open_problems`, `pending_ask`, `next`, and `events`) and MCP never manages the workspace pointer. Use `get_task` when diagnosing `INVALID_PARENT_ID`, since `resume` omits undecided branches.
+- **`waiting` state** — Use `ask` only when a human decision is genuinely required. While a task is `waiting`, wait for a real reply in the **original host session** and submit `answer --ref <id>`; never fabricate a reply or jump directly to `progress`.
+- **Ended bound task (`done` / `failed` / `cancelled`)** — When `resume` detects a workspace-bound ended task and there is substantial new work, the taking-over agent follows the prompt and automatically chains a new task via `sitrepd start "<new goal>" --project "<original project>" --parent-task "<previous_task_id>" --actor "<your-agent>" --next "<first step>"` (omitting `--project` if the original task had none). If the project name contains special characters, the suggested command uses a placeholder while the raw value stays in JSON, and when targeting the same service you can omit `--project` to inherit it from the matching pointer. When using a custom service, `start` must still explicitly pass `--port`, `--data-dir`, and `--workspace` if needed, because `up`, `restart`, `down`, `start`, `mcp`, and `replay` never select a service from the pointer (once the service is chosen, `start` can inherit `project` from a matching pointer when `--project` is omitted, while `--parent-task` is never inherited).
+- **Read-only `resume` & `--json` fields** — `resume` is strictly read-only and never creates a task. Inspecting an ended task by explicit `task_id` (`sitrepd resume <task_id>`) does not prompt for a follow-up. In `--json` mode, `resume` includes `ended` (boolean) and `follow_up_hint` (`{ parent_task, project, command }`, with `project` set to `null` if Standalone), which is returned **only** when implicitly selecting a workspace-bound ended task and is `null` in all other cases.
+- **Ongoing `progress` vs. `finish`** — During ongoing iteration, a single reply, stage delivery, or commit submits `progress` with `--detail` verification results and `--next`, keeping the task `running` (never opening a new task per turn). Submit `finish` (`done` requires `--evidence`, `failed`, or `cancelled`) only when the user explicitly confirms closure, acceptance wrap-up, or starting the next independent major phase.
+- **Stop auto-reporting anytime (`sitrepd untrack`)** — `sitrepd untrack [--workspace <dir>]` removes only the validated `.sitrepd/current.json` pointer. It does not delete `AGENTS.md`/`CLAUDE.md`, service data, or task history, and does not end the task; subsequent ordinary conversations simply stop auto-reporting.
+
+### Recommended Phased Command Flow
+
+Run each stage separately as needed so you do not accidentally clear your workspace binding right after starting:
+
+1. **One-time setup** (sync Skill and add fenced project instructions):
+
+```sh
+sitrepd install-skill
+sitrepd init --dry-run
+sitrepd init
+```
+
+2. **Start tracking a task** (starts the local service on demand and writes `.sitrepd/current.json`):
+
+```sh
+sitrepd start "Migrate auth tokens to short-lived JWTs" --project "Auth" --next "Audit refresh token flow" --open
+```
+
+3. **Resume and hand off the same `running` task across agents**
+
+```sh
+# Start of a resumed or handed-off session
+sitrepd resume
+
+# Continue the same running task across Codex and Claude Code
+sitrepd progress "Refresh flow audited" --actor "codex" --detail "Verified token rotation in 14 auth integration tests." --next "Implement short-lived signing"
+sitrepd progress "Short-lived JWT signing complete" --actor "claude-code" --detail "Auth suite 28/28 passed with 15m TTL." --next "Wait for rollout review"
+```
+
+Run the separate follow-up command below only after the bound task has already ended (`done`, `failed`, or `cancelled`) and substantial new work begins. Replace `"<previous_task_id>"` with the actual previous task ID, and do not copy-paste it together with the `running` commands above so you do not create a new task by mistake.
+
+```sh
+# Ended bound task only (done/failed/cancelled)
+sitrepd start "Add token revocation endpoint" --project "Auth" --parent-task "<previous_task_id>" --actor "claude-code" --next "Design revocation store"
+```
+
+4. **Stop auto-reporting anytime** (removes only `.sitrepd/current.json` without ending the task):
+
+```sh
+sitrepd untrack
+```
+
+## Isolated Live Troubleshooting Drill
 
 The live troubleshooting drill below uses a real model session and runs against an isolated workspace, data directory, and port so it never alters your original repository's `.sitrepd/current.json` binding or production data. For a deterministic replay without an LLM, run `npm run demo:en` (equivalent to `sitrepd serve --temp --demo --seed --lang en`, loading the 24-event **Help Center Migration** project from `demo/project-en.ndjson`) or `npm run demo` (Chinese **帮助中心迁移** in a separate fresh temporary database), both opening directly on the L1 Project / Task Map with UI language toggled independently via `EN` / `中` (see the [README](../README.md)).
 
@@ -84,8 +150,8 @@ drill=$(mktemp -d) || exit 1
 mkdir "$drill/ws"
 printf '%s\n' "$drill"
 node /opt/sitrepd/dist/src/cli.js start \
-  'Import roster with only "Alice" using strict JSON parsing' \
-  --next 'Test strict JSON parsing on ["Alice",]' \
+  "Import roster with only \"Alice\" using strict JSON parsing" \
+  --next "Test strict JSON parsing on [\"Alice\",]" \
   --subtopic "Import Roster" \
   --workspace "$drill/ws" \
   --data-dir "$drill/data" \
@@ -93,7 +159,7 @@ node /opt/sitrepd/dist/src/cli.js start \
   --open
 ```
 
-Then, in Claude Code, replace `<DRILL_DIR>` with the unique temporary path printed above without assuming another session has the same environment variable, and submit the prompt below verbatim (adjusting `/opt/sitrepd` if installed elsewhere). In Codex CLI, replace `/agent-report` with `$agent-report`.
+Then, in Claude Code, replace `<DRILL_DIR>` with the unique temporary path printed above without assuming another session has the same environment variable, and submit the prompt below verbatim (adjusting `/opt/sitrepd` if installed elsewhere). In Codex CLI, replace `/agent-report` with `$agent-report`. Because this is a self-contained drill, the prompt explicitly asks the agent to close the drill task once verified.
 
 ```text
 /agent-report Continue the isolated sitrepd drill already started in workspace <DRILL_DIR>/ws (data dir <DRILL_DIR>/data, port 4318) using node /opt/sitrepd/dist/src/cli.js with --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318 on every command. Do not modify any project files or the current repository's .sitrepd/current.json binding. First run resume against that isolated workspace, then test the string ["Alice",] with a local strict JSON parser where the goal is to import only "Alice". When parsing fails, switch to stage "Fix Format" (--subtopic "Fix Format"), first try appending null after the trailing comma and check whether the result satisfies the goal, then try removing the trailing comma and re-test. Report both options, each outcome, and the final verification evidence, then finish the task.
@@ -111,11 +177,7 @@ When finished with the drill, run `down` in the original shell using the same `d
 node /opt/sitrepd/dist/src/cli.js down --data-dir "$drill/data" --port 4318
 ```
 
-Use `ask` only when a human decision is genuinely required, and submit `answer` only after receiving a real reply in the **original host session**.
-
-To practice cross-session resumption, bind or note the `task_id` of an unfinished task, open a new session, invoke the Skill explicitly, and ask the agent to run `sitrepd resume` first (which returns `project`, `parent_task`, `base_version`, grouped adopted stage outcomes, dropped paths, open problems, pending questions, and `next`)—or call `get_task` over MCP to read raw `project`, `parent_task`, `version`, `status`, `stage_count`, `problem_counts`, `open_problems`, `pending_ask`, `next`, and `events`—before continuing. When diagnosing `INVALID_PARENT_ID`, use `get_task` because `resume` omits undecided branches. When diagnosing `INVALID_PARENT_TASK`, verify that the prerequisite task exists and shares the same `project` if both specify one.
-
-For ongoing adoption, merge [`examples/project-instructions.md`](../examples/project-instructions.md) into your project's `CLAUDE.md` or `AGENTS.md`. To uninstall, remove only the added MCP entry, installed Skill file (global or project), instruction section, and `.sitrepd/current.json` pointer, then start a fresh session. Existing service data remains in your local data directory.
+To pause automatic reporting without uninstalling, run `sitrepd untrack`. To fully uninstall, remove only the added MCP entry, installed Skill file (global or project), fenced `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` instruction block, and `.sitrepd/current.json` pointer, then start a fresh session. Existing service data remains in your local data directory.
 
 ## Development Verification Scope
 
