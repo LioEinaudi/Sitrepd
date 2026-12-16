@@ -45,8 +45,8 @@ async function setup(t: TestContext, staleSeconds = 1800) {
   const browser = await launch();
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
-  async function newPage(width = 1440, hasTouch = false, path = '/') {
-    const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch });
+  async function newPage(width = 1440, hasTouch = false, path = '/', locale = 'zh-CN') {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, locale });
     page.setDefaultTimeout(8500);
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => {
@@ -1226,4 +1226,74 @@ test('溢出快捷条支持滚轮、拖拽与箭头，滚动不会缩放或定�
   await page.mouse.up();
   assert.notDeepEqual(await camera(page), start);
   assert.equal(await rail.locator('button').first().getAttribute('aria-pressed'), 'true');
+});
+
+test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，刷新沿用偏好', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(1440, false, '/', 'en-US');
+  await mark(page).filter({ hasText: '+15 new' }).waitFor();
+  await settled(page);
+  const language = page.locator('#lang-toggle');
+  assert.equal(await language.innerText(), '中');
+  assert.equal(await page.title(), 'Task Canvas · sitrepd');
+  assert.equal(await page.locator('#demo').innerText(), 'Demo');
+  assert.equal(await page.locator('#connection').getAttribute('aria-label'), 'Service online');
+  assert.equal(await page.locator('#fit').innerText(), 'Fit');
+  assert.equal(await page.locator('#minimap').getAttribute('aria-label'), 'Canvas minimap');
+  assert.equal(await page.locator('#topic-prev').getAttribute('aria-label'), 'Scroll topics left');
+  assert.ok(await page.locator('#topic-prev').isHidden());
+  assert.ok(await page.locator('#topic-next').isHidden());
+  assert.match(await frame(page, topics[1]).innerText(), /Topic · 修复失效链接/);
+  const toggle = node(page, 'e08').locator('.branch-toggle');
+  assert.match(await toggle.innerText(), /3 lanes/);
+  assert.match(await node(page, 'e03').locator('.branch-toggle').innerText(), /2 options/);
+  for (const [id, label] of [['e01', 'Start'], ['e02', 'Progress'], ['e03', 'Resolved'], ['e07', 'Fix'], ['e15', 'Done']]) {
+    assert.equal(await node(page, id).locator('.type').textContent(), label);
+  }
+  await toggle.click();
+  await settled(page);
+  await node(page, 'e07').click();
+  const card = await inspector(page, 'e07');
+  const selected = await camera(page);
+  assert.deepEqual(await card.locator('h2').allInnerTexts(), ['Summary', 'Description']);
+  assert.equal(await card.locator('.original').innerText(), sample[6].text);
+  assert.equal(await card.locator('.detail').textContent(), sample[6].detail);
+  await language.click();
+  await unread(page, 15);
+  assert.equal(await language.innerText(), 'EN');
+  assert.equal(await page.title(), '任务画布 · sitrepd');
+  assert.deepEqual(await camera(page), selected);
+  await inspector(page, 'e07');
+  assert.deepEqual(await card.locator('h2').allInnerTexts(), ['总结', '详细描述']);
+  assert.equal(await card.locator('.detail').textContent(), sample[6].detail);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.ok(await node(page, 'e09').isHidden());
+  await moduleButton(page, 'problems').click();
+  await language.click();
+  assert.match(await page.locator('#hud-panel').innerText(), /Problems/);
+  await escape(page);
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#query').fill(taskId);
+  await language.click();
+  assert.equal(await page.locator('#query').inputValue(), taskId);
+  assert.match(await page.locator('#sidebar').innerText(), /任务主题/);
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#settings').click();
+  await page.getByRole('checkbox', { name: '问答', exact: true }).check();
+  await language.click();
+  assert.equal(await page.locator('#settings-title').innerText(), 'Module settings');
+  assert.ok(await page.getByRole('checkbox', { name: 'Q&A', exact: true }).isChecked());
+  await page.locator('#apply').click();
+  await checkViewport(page);
+  await language.click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'zh');
+  await page.reload();
+  await unread(page, 15);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+  await language.click();
+  for (const width of [1101, 931, 760, 541, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkViewport(page);
+  }
 });

@@ -1,5 +1,6 @@
 import { dismiss, renderBoard, setupBoard, showEmpty } from './board.js';
-import { seen } from './preferences.js';
+import { t } from './i18n.js';
+import { seen, setupLanguage } from './preferences.js';
 import { el, icon, button, time, statuses, type Detail, type Summary } from './ui.js';
 
 type Index = { tasks: Summary[]; stale_seconds: number; server_time: number; demo: boolean; instance: string };
@@ -8,9 +9,9 @@ const query = document.querySelector<HTMLInputElement>('#query')!;
 const offline = document.getElementById('offline')!;
 const connection = document.getElementById('connection')!;
 const groups = [
-  { title: '待处理', id: 'waiting', statuses: ['waiting'] },
-  { title: '进行中', id: 'running', statuses: ['running'] },
-  { title: '已结束', id: 'ended', statuses: ['done', 'failed', 'cancelled'] },
+  { title: () => t('待处理', 'Waiting'), id: 'waiting', statuses: ['waiting'] },
+  { title: () => statuses.running, id: 'running', statuses: ['running'] },
+  { title: () => t('已结束', 'Ended'), id: 'ended', statuses: ['done', 'failed', 'cancelled'] },
 ];
 
 let tasks: Summary[] = [];
@@ -31,32 +32,34 @@ function selectTask(taskId: string) {
 }
 
 function renderNav() {
+  const scroll = nav.scrollTop;
   const term = query.value.toLowerCase().trim();
-  const visible = tasks.filter(t => [t.task_id, t.actor, t.goal].some(s => s.toLowerCase().includes(term)));
-  nav.replaceChildren(...groups.filter(g => g.id !== 'waiting' || tasks.some(t => t.status === 'waiting')).map(group => {
-    const rows = visible.filter(t => group.statuses.includes(t.status));
-    const title = () => [el('i', 'dot ' + group.id), group.title, el('span', 'count', String(rows.length))];
+  const visible = tasks.filter(row => [row.task_id, row.actor, row.goal].some(s => s.toLowerCase().includes(term)));
+  nav.replaceChildren(...groups.filter(g => g.id !== 'waiting' || tasks.some(row => row.status === 'waiting')).map(group => {
+    const rows = visible.filter(row => group.statuses.includes(row.status));
+    const title = el('h2', 'line', el('i', 'dot ' + group.id), group.title(), el('span', 'count', String(rows.length)));
     const list = el('div', 'task-list');
-    for (const t of rows) {
-      const count = t.version - seen(current?.task_id === t.task_id ? current : t);
-      const task = button('task', t.task_id + ' ' + t.goal, () => {
+    for (const row of rows) {
+      const count = row.version - seen(current?.task_id === row.task_id ? current : row);
+      const task = button('task', row.task_id + ' ' + row.goal, () => {
         dismiss();
-        if (selected === t.task_id) return;
-        selectTask(t.task_id);
+        if (selected === row.task_id) return;
+        selectTask(row.task_id);
         showEmpty(true);
         renderNav();
         void poll();
-      }, el('span', 'goal', t.goal),
-      el('span', 'line task-info', el('span', 'mono', t.task_id),
-        group.id === 'ended' && statuses[t.status], time(t.updated_at),
+      }, el('span', 'goal', row.goal),
+      el('span', 'line task-info', el('span', 'mono', row.task_id),
+        group.id === 'ended' && statuses[row.status], time(row.updated_at),
         count > 0 && el('span', 'unread', String(count))));
-      task.setAttribute('aria-current', String(t.task_id === selected));
-      task.title = t.goal;
+      task.setAttribute('aria-current', String(row.task_id === selected));
+      task.title = row.goal;
       list.append(task);
     }
-    if (!rows.length) list.append(el('p', 'empty-group', term ? '没有匹配任务' : '暂无任务'));
-    return el('div', 'group', el('h2', 'line', ...title()), list);
+    if (!rows.length) list.append(el('p', 'empty-group', term ? t('没有匹配任务', 'No matching tasks') : t('暂无任务', 'No tasks')));
+    return el('div', 'group', title, list);
   }));
+  nav.scrollTop = scroll;
 }
 
 function checkSilence() {
@@ -75,14 +78,14 @@ function render() {
 
 async function read<T>(path: string): Promise<T> {
   const response = await fetch(path, { signal: AbortSignal.timeout(4500), cache: 'no-store' });
-  if (!response.ok) throw new Error('无法读取简报');
+  if (!response.ok) throw new Error(t('无法读取简报', 'Could not load reports'));
   return response.json();
 }
 
 function connected(ok: boolean) {
   offline.hidden = ok;
   connection.className = ok ? 'online' : 'disconnected';
-  connection.title = ok ? '服务在线' : '服务断开';
+  connection.title = ok ? t('服务在线', 'Service online') : t('服务断开', 'Service offline');
   connection.setAttribute('aria-label', connection.title);
 }
 
@@ -107,9 +110,9 @@ async function poll() {
       connected(true);
       return;
     }
-    let summary = tasks.find(t => t.task_id === selected);
+    let summary = tasks.find(row => row.task_id === selected);
     if (!summary) {
-      summary = tasks.find(t => t.status === 'waiting') ?? tasks.find(t => t.status === 'running') ?? tasks[0];
+      summary = tasks.find(row => row.status === 'waiting') ?? tasks.find(row => row.status === 'running') ?? tasks[0];
       selectTask(summary.task_id);
     }
     if (!current || instance !== index.instance || current.version !== summary.version || current.started_at !== summary.started_at ||
@@ -121,7 +124,7 @@ async function poll() {
       if (id !== requestId) return;
       if (data.task_id !== selected || data.version !== cursor + data.events.length ||
           data.events.some((event, i) => event.seq !== cursor + i + 1)) {
-        throw new Error('简报序号不连续');
+        throw new Error(t('简报序号不连续', 'Report sequence is not contiguous'));
       }
       instance = index.instance;
       current = { ...data, instance, events: [...(previous?.events ?? []), ...data.events] };
@@ -142,7 +145,14 @@ async function poll() {
   }
 }
 
-setupBoard(render);
+const relocalize = setupBoard(render);
+setupLanguage(() => {
+  query.placeholder = t('搜索任务、目标或 Agent', 'Search tasks, goals or agents');
+  if (connection.className) connected(offline.hidden);
+  else connection.setAttribute('aria-label', t('连接中', 'Connecting'));
+  renderNav();
+  relocalize(current);
+});
 query.before(icon('search'));
 query.oninput = renderNav;
 window.addEventListener('storage', event => {
