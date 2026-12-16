@@ -6,7 +6,7 @@ import { initDataDir } from './config.js';
 import { AppError, idSchema, MAX_BYTES } from './protocol.js';
 import { Store } from './store.js';
 
-type Options = { dataDir: string; port: number; staleSeconds?: number; demo?: boolean };
+type Options = { dataDir: string; port: number; staleSeconds?: number; demo?: boolean; onShutdown?: () => void };
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -72,9 +72,10 @@ async function asset(path: string, res: ServerResponse) {
   res.end(data);
 }
 
-export async function startService({ dataDir, port, staleSeconds = 1800, demo = false }: Options) {
+export async function startService({ dataDir, port, staleSeconds = 1800, demo = false, onShutdown }: Options) {
   // A new server can point at a restored backup. Do not splice its tail into a cached history.
   const instance = randomUUID();
+  const started_at = new Date().toISOString();
   const token = initDataDir(dataDir);
   const credential = Buffer.from('Bearer ' + token);
   const store = new Store(join(dataDir, 'sitrepd.sqlite'));
@@ -101,7 +102,20 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
         }
         return json(res, 200, store.report(body));
       }
+      // Only a managed daemon accepts shutdown. A new service could have
+      // reused the same port and token between the health check and this POST.
+      if (req.method === 'POST' && raw === '/api/shutdown' && onShutdown) {
+        if (req.headers['x-sitrepd-instance'] !== instance) {
+          throw new AppError(409, 'INSTANCE_CHANGED', '服务实例已变更，请重新核对状态');
+        }
+        res.setHeader('Connection', 'close');
+        res.once('finish', onShutdown);
+        return json(res, 200, { ok: true, instance });
+      }
       if (req.method !== 'GET') throw new AppError(405, 'METHOD_NOT_ALLOWED', '请求方法无效');
+      if (raw === '/api/health') {
+        return json(res, 200, { ok: true, pid: process.pid, port, data_dir: dataDir, instance, started_at });
+      }
       if (raw === '/api/tasks') {
         const tasks = store.list().map(({ task_id, goal, actor, version, status, updated_at, started_at }) =>
           ({ task_id, goal, actor, version, status, updated_at, started_at }));
@@ -141,6 +155,7 @@ export async function startService({ dataDir, port, staleSeconds = 1800, demo = 
   }).catch(error => { store.close(); throw error; });
   return {
     port,
+    started_at,
     close: () => new Promise<void>((resolve, reject) => {
       server.close(error => {
         store.close();

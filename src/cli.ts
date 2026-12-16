@@ -3,6 +3,8 @@ import { parseArgs } from 'node:util';
 
 const usage = `sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo]
 sitrepd serve --temp --demo --seed [--port 4317] [--stale-seconds 1800]
+sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
+sitrepd down | status [--port 4317] [--data-dir 目录]
 sitrepd mcp [--port 4317] [--data-dir 目录]
 sitrepd replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]`;
 
@@ -17,6 +19,10 @@ async function main(args: string[]) {
       return (await import('./main.js')).serve(args);
     case 'replay':
       return (await import('./replay.js')).replay(args);
+    case 'up':
+    case 'down':
+    case 'status':
+      return (await import('./commands.js')).manage(command, args);
     case 'mcp': {
       const { values } = parseArgs({ args, options: {
         port: { type: 'string' },
