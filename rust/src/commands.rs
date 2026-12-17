@@ -22,7 +22,7 @@ use crate::{
     workspace::{self, Pointer},
 };
 
-fn decode_options(args: &mut [String]) -> Result<()> {
+pub(crate) fn decode_options(args: &mut [String]) -> Result<()> {
     for arg in args.iter_mut().take_while(|arg| arg.as_str() != "--") {
         if let Some((name, token)) = arg.split_once("-b64=")
             && matches!(name, "--data-dir" | "--workspace" | "--project")
@@ -39,7 +39,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut args = args.to_owned();
     if matches!(
         command,
-        "resume" | "brief" | "untrack" | "start" | "progress" | "answer"
+        "resume" | "brief" | "use" | "untrack" | "init" | "start" | "progress" | "answer"
     ) {
         decode_options(&mut args)?;
     }
@@ -218,7 +218,7 @@ async fn submit(
     unreachable!()
 }
 
-fn prompt(command: &str) -> Result<(String, String, String)> {
+pub(crate) fn prompt(command: &str) -> Result<(String, String, String)> {
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
     let mut read = |label: &str| -> Result<String> {
