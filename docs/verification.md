@@ -2,9 +2,21 @@ English | [简体中文](zh/verification.md)
 
 # Sitrepd Canvas & Service Verification
 
-## [Rust migration verification](rust-migration.md#verification-commands)
+## [Sitrepd v0.3.0 verification](rust-migration.md#verification-commands)
 
-On Windows (2026-12-16), `npm test` passed 125 tests, `npm run test:browser` passed 27 tests, and `npm run test:rust` passed 28 unit, 3 integration, 63 black-box, and 27 browser tests. Both backends passed with no failures or skips.
+Local run on Windows x64, 2026-12-17. Tests used temporary data directories and non-default loopback ports. No test was skipped.
+
+| Command | Result |
+|---|---|
+| `npm run build` | Rust Release executable with embedded Web modules, demos and Skill |
+| `cargo fmt` and all-target Clippy | Passed with warnings denied |
+| `npm test` | 34 native unit tests, 3 lifecycle tests and 130 Node tests passed |
+| `npm run test:browser` | 27 Playwright tests passed against the embedded UI |
+| `node benchmarks/scripts/bench.mjs --smoke` | Passed, including readback checks on shared and independent tasks |
+
+The [compatibility tests](../rust/tests/compat.test.mjs) use synthetic v0.2.0 fixtures for cold handovers, historical snapshots, idempotency, payload bytes and error contracts. The [standalone check](../rust/tests/standalone.test.mjs) copies just the executable, limits PATH to its temporary directory and compares all Web assets and the installed Skill. The concurrent startup regression passed 30 consecutive repetitions. The [CI matrix](../.github/workflows/ci.yml) defines three operating systems. These results cover only the local Windows run.
+
+The archived dual-backend campaign on 2026-12-16 used separate suites. Its post-branding run passed 125 TypeScript tests and 27 browser tests, plus 28 Rust unit, 3 lifecycle, 63 black-box and 27 Rust-hosted browser tests.
 
 ## Historical Phase 3 results
 
