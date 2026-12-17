@@ -1,0 +1,112 @@
+English | [简体中文](zh/cli.md)
+
+# Sitrepd CLI Reference
+
+Both the CLI and the MCP stdio adapter send events to one local HTTP service per data directory on `127.0.0.1` and authenticate writes with `write.token`. The CLI can resolve the target task from a workspace pointer. MCP requires an explicit `task_id` in both tools and never reads the pointer.
+
+For host setup (Claude Code and Codex), see [Host Setup & Agent Workflow](hosts.md). For managed daemon operations, security, and backup procedures, see [Daemon, Security & Storage](operations.md). For wire schemas and HTTP/error codes, see [Event Protocol v1](protocol.md).
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `sitrepd up` / `restart` / `status` / `down` | Start a managed daemon or reuse a matching service, restart a verified managed daemon (or start when offline), inspect status with version and build fingerprint notices, or stop only the managed instance. |
+| `sitrepd install-skill [--all\|--claude\|--codex] [--project <dir>]` | Sync only the bundled `agent-report` `SKILL.md` for Claude Code and Codex globally (default `--all`) or into a project directory path (`--project <dir>`, distinct from `start --project <name>`) without modifying other Skills, host configs, or project instructions. |
+| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). Supports `--agents`/`--claude` and `--dry-run`, never creates a pointer or starts tracking, and updates existing fences when re-run. |
+| `sitrepd start <text> --next <step> [--task <id>] [--project <name>] [--parent-task <task_id>] [--actor <name>] [--subtopic <stage>] [--no-bind] [--open]` | Start the service on demand, ignore `SITREPD_TASK` and generate a new task ID unless `--task` is given, optionally attach `--project` / `--parent-task`, and bind `.sitrepd/current.json`. Pass `--no-bind` with a new `--task` for parallel tasks. |
+| `sitrepd use <task_id> [--actor <name>] [--subtopic <stage>]` | Bind the workspace pointer `.sitrepd/current.json` to an existing task and remember its `project`. |
+| `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` | Verify the binding against `--port` and `--data-dir` (when given) and remove only the validated `.sitrepd/current.json` pointer; keeps project rules, service data, history, and task state intact. |
+| `sitrepd resume [task_id] [--compact\|--full] [--recent <1-20>] [--json]` (alias `brief`) | Read-only handover briefing that never creates a task. Use `--compact` (recommended for multi-turn handoff, also implied by `--recent`) for a shorter digest and one copy-ready command block, default `resume` for the original stage briefing, or `--full` for all adopted stages and failed paths without truncating older details. |
+| `sitrepd progress\|problem\|decision\|ask <text> --next <step>` | Submit milestone, failure, decision, or human-question events (`--subagent` is allowed only on `progress`, `problem`, `decision`, and `resolve`). |
+| `sitrepd resolve <text> --ref <id> --evidence <proof> --next <step>` | Close an open `problem` with re-test evidence. |
+| `sitrepd answer <text> --ref <id> --next <step>` | Record a real reply received in the original host session for the pending `ask`. |
+| `sitrepd finish <text> [--result done\|failed\|cancelled] [--evidence <proof>]` | End the task only on explicit user closure, acceptance wrap-up, or starting the next independent major phase (omits `--next`; requires `--evidence` for the default result `done`). |
+| `sitrepd serve` / `mcp` | Start the foreground HTTP service (add `--temp --demo --seed [--lang zh\|en]` for a demo) or the stdio MCP adapter (`--auto-start` is opt-in). |
+| `sitrepd replay <file.ndjson> [--from N] [--to M]` | Replay through MCP to a running service. Line numbers start at 1 and include both endpoints. Replay disables adapter auto-start. |
+
+## Server Flags & Environment Variables
+
+| Flag | Env Var | Default & Behavior |
+|---|---|---|
+| `--port` | `SITREPD_PORT` | `4317` (valid range `1–65535`). |
+| `--data-dir` | `SITREPD_DATA_DIR` | `~/.local/share/sitrepd` (dedicated local persistent directory). |
+| `--temp` | — | Creates a fresh temp directory for `serve` (mutually exclusive with `--data-dir`). The directory persists after exit. Pass the printed path to replay or adapters. |
+| `--stale-seconds` | — | Defaults to `1800` (integer from 1 to 2⁵³ − 1). Sets the silence threshold when `serve`, `up`, or `restart` launches a service. Reusing a service keeps its threshold. |
+| `--open` / `--no-open` | — | Mutually exclusive on `up`, `restart`, and `start`. The default is off. `--open` attempts to open the canvas unless [SSH or headless detection](operations.md#managed-daemon--ssh-tunneling) suppresses it. |
+| `--demo` | — | Marks the canvas with a simulated-data badge (`Demo` / `模拟数据`). Use a separate demo directory for manual replays. |
+| `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events automatically on startup. |
+| `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |
+| `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. MCP requires `task_id` in JSON. |
+| `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to start the service on demand for `report_event` after confirming a refused connection. Reads never start the service. |
+
+## Workspace Pointer, Project Trees & Resolution Rules
+
+### Project & Task Links
+
+- `start` accepts optional `--project <name>` and `--parent-task <task_id>` (distinct from `install-skill --project <dir>`, which takes a filesystem directory).
+- `--parent-task` must point to an existing task on the same service, and if both tasks specify a project they must match (`409 INVALID_PARENT_TASK` otherwise).
+- Tasks without a project belong to **Standalone**.
+- Use `--parent <event_id>` on follow-up commands for in-task branches (`parent_id`), never for task-to-task links.
+
+### Workspace Binding & Parallel Tasks
+
+- **Pointer file** — `start` (unless `--no-bind`) and `use` write `.sitrepd/current.json` with `task_id`, `port`, `data_dir`, `actor`, and optional `subtopic` and `project`. They search upward from `--workspace` or the current directory for the nearest Git root, falling back to the starting directory. In Git repositories they add `/.sitrepd/` to the local Git exclude file when needed and require `git` to verify the ignore rule. They leave `.gitignore` untouched.
+- **Concurrent updates** — Sitrepd takes an exclusive OS lock on `.sitrepd/current.json.guard` before changing the pointer. The guard file stays in place. Under that lock, Sitrepd can reclaim `current.json.lock` if its owner exited or the file is more than 15 seconds old.
+- **New vs. parallel tasks** — `start` always ignores `SITREPD_TASK` (even if invalid) and creates a new task ID unless `--task` is explicitly given. If `SITREPD_TASK` differs from the new task ID, `start` prints a reminder that it still affects subsequent reporting and `resume` unless updated or overridden with `--task` or a positional ID. It never picks a service or reuses a task ID from the pointer. Use `start --no-bind --task <new-id>` to run a parallel task without replacing the main binding. Normal `start` prints the previous task ID when rebinding away from another `running`/`waiting` task on the same service.
+- **Stage sync** — An explicit `--subtopic` on the main task updates the pointer only if the service port, data directory, and task ID match. Later reports prefer the server's last named main stage. A legacy `session` supplies the name when `subtopic` is absent. The CLI only copies names up to 64 UTF-16 code units into `subtopic`. Unnamed events and sub-agent reports leave the handoff stage unchanged.
+- **Stopping tracking** — `sitrepd init` never creates a pointer or starts tracking. `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` verifies the binding against `--port` and `--data-dir` (when given) and removes only the validated `.sitrepd/current.json`, leaving project instructions, service data, history, and task status untouched.
+
+### Service & Task ID Resolution
+
+- **Service selection** — `up`, `restart`, `down`, `start`, `mcp`, `replay`, pinned follow-up reports (`--task` or `SITREPD_TASK`), and pinned `resume`/`brief` (positional `task_id` or `SITREPD_TASK`) never pick `port` or `data_dir` from the pointer. For a custom service, pass `--port` / `--data-dir` or set `SITREPD_PORT` / `SITREPD_DATA_DIR`. CLI flags take precedence over environment variables, then system defaults. `status`, `use`, and unpinned reports and briefings resolve each endpoint setting from flags, environment, pointer, then defaults.
+- **Project inheritance** — After selecting its target service, `start` inherits `project` from a pointer matching that exact `port` and `data_dir` (explicit `--project` takes precedence). `--parent-task` is never inherited.
+- **Task precedence** — Follow-up CLI reporting commands resolve task IDs as explicit `--task` > `SITREPD_TASK` > matching-service pointer. Explicit `--task` takes precedence, and an invalid `SITREPD_TASK` errors only when that variable is actually used. `start` always ignores `SITREPD_TASK`.
+- **Pinning & CLI-only scope** — Pin follow-up or parallel CLI reports with `--task=<id>` or a per-session `SITREPD_TASK=<id>`. When a follow-up report is pinned with `--task` or `SITREPD_TASK`, it never inherits `port`, `data_dir`, `actor`, or stage from the pointer. `SITREPD_TASK` applies to CLI only (MCP always passes `task_id` in JSON). Starting a follow-up task does not require clearing `SITREPD_TASK` first, though subsequent reports and `resume` still need an updated `SITREPD_TASK` or an explicit `--task` or positional ID if an old value remains set.
+- **Sub-agent requirement** — CLI commands with `--subagent` require an explicit `--task` or `SITREPD_TASK` and never infer a task ID from the shared pointer.
+
+### Handover Briefing (`resume`) & Command Templates
+
+- **Read-only target & service isolation** — `sitrepd resume` (alias `brief`) never creates a task. It resolves explicit positional `task_id` > `SITREPD_TASK` > matching-service pointer, then falls back to the sole `running`/`waiting` task or lists candidates. Pinned lookups (positional `task_id` or `SITREPD_TASK`) select their service independently without reading `port` or `data_dir` from the pointer. Explicit positional `task_id` takes precedence (an invalid `SITREPD_TASK` errors only when used) and never prompts a follow-up.
+- **`sitrepd resume` (default)** — Keeps the original stage briefing with `project`, `parent_task`, main-trunk `actor`, grouped adopted outcomes (excluding unadopted sub-agent progress), and `dropped` paths with `actor`/`seq`. Keeps full `detail` for the 5 latest milestones, caps older details at 240 characters plus `…`, and shows a notice above 30 events.
+- **`sitrepd resume --compact` (recommended)** — Recommended read-only entry for cross-agent handoff, multi-turn work, project instructions, and the bundled skill. Outputs one-line stage summaries, the globally latest 5 adopted `progress`/`decision`/`resolve`/`finish` milestones, up to 8 latest failed paths (`detail` capped at 160 characters), open problems and pending ask (`detail` capped at 300 characters), active sub-agents, main-trunk `next`, and one copy-ready command block.
+- **`sitrepd resume --recent N`** — Sets how many recent adopted milestones compact mode returns (`1–20`, default `5`). Using `--recent` alone implies `--compact`, and both flags are mutually exclusive with `--full`.
+- **`sitrepd resume --full`** — Expands all adopted stage details and every failed path without truncating older details. Use `get_task` to inspect raw events or parent nodes.
+- **`--json` (default & `--full`)** — Adds `recent` (latest 5 non-`start` full summaries), `active_subagents` (open branches excluding `adopted`/`dropped` and sub-agent `resolve` omitting `outcome`, which defaults to `adopted`), `handoff_command`, `ended`, `follow_up_hint`, and `notice` (above 30 events in default mode).
+- **`--compact --json`** — Adds `mode` (`"compact"`), `stage_summary` (one row per distinct stage name, counting adopted milestones excluding answers and all resolutions, plus the latest adopted conclusion), `recent` (latest 5 or `N` adopted milestones with `actor`, full `detail`, `evidence`, and `files`), `omitted_adopted`, and `omitted_dropped`, plus bounded failed paths, open problems, pending ask, `active_subagents`, `full_command`, and `follow_up_hint`.
+- **`follow_up_hint` JSON object** — Shape `{ parent_task, project, command, untrack_command }` (`project` is `null` for Standalone), populated only when the task has ended, no positional ID was given, and the task matches the pointer on this service. This includes a matching `SITREPD_TASK`. Otherwise the value is `null`.
+- **Single command block** — For a single task, `--compact` outputs one copy-ready command block. It prints `progress` while `running`, `answer --ref` while `waiting` (after a real reply), `follow_up_hint.command` (`start --parent-task`, preserving project, service, and workspace) when a follow-up hint is available, or read-only `sitrepd resume --full` for other ended tasks.
+- **`--prompt` & script mode** — Compact `progress` and `answer` commands pin `--task`. A follow-up `start` pins `--parent-task` and generates a new task ID. All three use `--prompt` to read the actor, text, and next step on three nonblank lines. For scripts, replace `--prompt` with explicit `--actor`, text, and `--next`.
+- **Service pinning & `-b64` flags** — Commands generated by `--compact` pin `--port` and `--data-dir` and preserve explicit `--workspace`. When paths or project names contain shell special characters, they use `-b64` encoded parameters that should be kept verbatim. Non-compact templates include non-default `--port` / `--data-dir` and explicit cross-workspace `--workspace`, replacing unsafe paths or special-character project names with placeholders while keeping raw `project` in JSON (`follow_up_hint.project`).
+
+### Event Flags, Sub-Agent Rules & Automatic Versioning
+
+- **Supported flags** — Reporting commands accept `--parent`, `--subagent`, `--outcome adopted|dropped`, `--detail`, `--files a,b`, `--event-id`, `--base-version`, `--task`, `--actor`, and `--subtopic` within v1 event-type rules.
+- **Sub-agent scope** — Only `progress`, `problem`, `decision`, and `resolve` accept `subagent`. The CLI checks locally. HTTP rejects labeled `ask`, `answer`, and `finish` with `403 SUBAGENT_FORBIDDEN`. MCP reports the error through the tool result. This checks a declared field and does not authenticate identity.
+- **Main-trunk isolation** — Only the main agent manages `ask`/`answer` and `finish`. Sub-agent branches report findings for main-agent rollup. Sub-agent events do not change main-trunk `actor`, `next`, or `subtopic`, but still advance `version`, `last_event`/`updated_at`, and problem state (unresolved branch problems still block `done`), updating optional snapshot `subagent_states` keyed by branch name (`event_id`, `seq`, `actor`, `text`, `next`, optional `outcome`, `updated_at`). A sub-agent `resolve` omitting `outcome` defaults to `adopted` and does not reappear as an active branch.
+- **Automatic versioning & explicit `--event-id` retries** — By default, the CLI generates unique event IDs, tracks the current version, and retries up to twice on `VERSION_CONFLICT`. Passing an explicit `--base-version` pins a nonnegative safe integer (`0` for `start`) and disables automatic version swapping. For a non-`start` retry with an explicit `--event-id`, omitting `--actor`, `--subtopic`, or `--base-version` reuses the original event's values, while a different valid payload returns `409 EVENT_ID_CONFLICT`.
+
+## Isolated CLI Project Tree Example
+
+Choose a free port (here `4318`) and a temporary directory outside any Git repository. Run this POSIX `sh` snippet in a fresh temporary directory to build a two-task project tree, inspect `resume --compact`, and leave your main workspace and data directory untouched. The second `start` links to `csv-fix` via `--parent-task` and inherits `project` from the matching workspace pointer.
+
+```sh
+(
+set -eu
+unset SITREPD_TASK
+tmp=$(mktemp -d)
+mkdir "$tmp/ws"
+run_cli() {
+  sitrepd "$@" --workspace "$tmp/ws" --data-dir "$tmp/data" --port 4318
+}
+run_cli start "Fix CSV quoting" --task csv-fix --project "CSV Import" --next "Run parser tests" --subtopic "Triage"
+run_cli problem "Quoted commas split fields" --next "Try RFC 4180 parser" --event-id p1
+run_cli resolve "Switched to RFC 4180 parser" --ref p1 --evidence "12/12 tests pass" \
+  --next "Run final check" --detail "Handled escaped quotes" --files src/csv.ts,test/csv.test.ts
+run_cli resume --compact
+run_cli finish "CSV quoting fixed" --result done --evidence "12/12 tests pass"
+run_cli start "Verify CSV export" --task csv-verify --parent-task csv-fix --next "Run round-trip checks" --subtopic "Checks"
+run_cli finish "Round-trip checks pass" --result done --evidence "20/20 export checks pass"
+sitrepd down --data-dir "$tmp/data" --port 4318
+printf '%s\n' "$tmp"
+)
+```
