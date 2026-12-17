@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f6f8">
-  <title data-en="Task Canvas · Sitrepd">任务画布 · Sitrepd</title>
+  <title data-zh="任务画布 · Sitrepd">Task Canvas · Sitrepd</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -12,7 +12,7 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <main id="canvas-stage" data-lod="mid" aria-label="任务执行画布" data-label-en="Execution Canvas">
+  <main id="canvas-stage" data-lod="mid" aria-label="Execution Canvas" data-label-zh="任务执行画布">
     <div id="canvas-world">
       <div id="frames"></div>
       <svg id="canvas-edges" aria-hidden="true">
@@ -28,97 +28,97 @@
       </svg>
       <div id="tiles"></div>
     </div>
-    <p id="empty" role="status">正在读取 Agent 自报…</p>
+    <p id="empty" role="status">Loading agent reports…</p>
   </main>
 
   <div id="hud-top-left" class="dock">
-    <button id="sidebar-toggle" class="pill square" aria-controls="sidebar" aria-keyshortcuts="Control+B Meta+B" title="切换项目与任务栏 (Ctrl / ⌘ B)"></button>
+    <button id="sidebar-toggle" class="pill square" aria-controls="sidebar" aria-keyshortcuts="Control+B Meta+B" title="Toggle projects and tasks (Ctrl / ⌘ B)"></button>
     <div class="pill task-pill">
       <button id="project-back" hidden></button>
       <span class="crumb-slash" aria-hidden="true">/</span>
-      <button id="task-summary" aria-controls="task-popover" aria-expanded="false" title="任务详情" data-label-en="Task details">
-        <span id="task-name" class="line">暂无任务</span>
+      <button id="task-summary" aria-controls="task-popover" aria-expanded="false" title="Task details" data-label-zh="任务详情">
+        <span id="task-name" class="line">No tasks</span>
       </button>
-      <button id="unread" title="标为已读" data-label-en="Mark as read" hidden></button>
-      <span id="demo" data-en="Demo" hidden>模拟数据</span>
-      <span id="connection" role="status" aria-label="连接中"></span>
+      <button id="unread" title="Mark as read" data-label-zh="标为已读" hidden></button>
+      <span id="demo" data-zh="模拟数据" hidden>Demo</span>
+      <span id="connection" role="status" aria-label="Connecting"></span>
     </div>
   </div>
-  <aside id="sidebar" class="floating" aria-label="项目与任务" data-label-en="Projects &amp; tasks" inert>
-    <div class="line sidebar-title"><span data-en="Projects &amp; tasks">项目与任务</span> <kbd>Ctrl B</kbd></div>
-    <div class="search"><input id="query" type="search" placeholder="搜索任务、目标或 Agent" aria-label="搜索任务" data-label-en="Search tasks"></div>
-    <nav aria-label="任务列表" data-label-en="Task list"></nav>
+  <aside id="sidebar" class="floating" aria-label="Projects &amp; tasks" data-label-zh="项目与任务" inert>
+    <div class="line sidebar-title"><span data-zh="项目与任务">Projects &amp; tasks</span> <kbd>Ctrl B</kbd></div>
+    <div class="search"><input id="query" type="search" placeholder="Search projects, tasks, goals or agents" aria-label="Search tasks" data-label-zh="搜索任务"></div>
+    <nav aria-label="Task list" data-label-zh="任务列表"></nav>
   </aside>
   <section id="task-popover" class="floating" hidden></section>
 
   <div id="hud-top-right" class="dock">
     <div id="modules" class="line"></div>
-    <button id="lang-toggle" class="pill square" aria-label="切换到英文" title="切换到英文">EN</button>
-    <button id="theme-toggle" class="pill square" aria-label="切换暗夜模式" aria-pressed="false"></button>
-    <button id="settings" class="pill square" aria-label="模块设置" title="模块设置" data-label-en="Module settings"></button>
+    <button id="lang-toggle" class="pill square" aria-label="Switch to Chinese" title="Switch to Chinese">中</button>
+    <button id="theme-toggle" class="pill square" aria-label="Switch to dark mode" aria-pressed="false"></button>
+    <button id="settings" class="pill square" aria-label="Module settings" title="Module settings" data-label-zh="模块设置"></button>
   </div>
   <section id="hud-panel" class="floating" hidden></section>
-  <aside id="node-inspector" class="floating" aria-label="节点详情" data-label-en="Node Inspector" hidden></aside>
+  <aside id="node-inspector" class="floating" aria-label="Node Inspector" data-label-zh="节点详情" hidden></aside>
   <div class="notices">
-    <div id="offline" class="pill" role="alert" data-en="Connection lost. Reconnecting…" hidden>服务连接中断，正在重连</div>
+    <div id="offline" class="pill" role="alert" data-zh="服务连接中断，正在重连" hidden>Connection lost. Reconnecting…</div>
     <div id="silent" class="pill" role="status" hidden></div>
-    <div id="storage" class="pill" role="alert" data-en="Local storage unavailable. Settings apply only to this page." hidden>本地存储不可用，设置仅在本页有效</div>
+    <div id="storage" class="pill" role="alert" data-zh="本地存储不可用，设置仅在本页有效" hidden>Local storage unavailable. Settings apply only to this page.</div>
   </div>
 
   <div id="hud-bottom-left" class="dock">
-    <button id="help" aria-label="画布操作指南" aria-controls="guide" aria-expanded="false" title="画布操作指南" data-label-en="Canvas controls">
+    <button id="help" aria-label="Canvas controls" aria-controls="guide" aria-expanded="false" title="Canvas controls" data-label-zh="画布操作指南">
       <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 14h5L11 3l3 18 4-11 2 4h3"/></svg>
-      <b class="mono">Sitrepd</b><span class="source" data-en="Agent reports">Agent 自报</span>
+      <b class="mono">Sitrepd</b><span class="source" data-zh="Agent 自报">Agent reports</span>
     </button>
   </div>
   <section id="guide" class="floating" hidden>
-    <h2 data-en="Canvas controls">画布操作</h2>
+    <h2 data-zh="画布操作">Canvas controls</h2>
     <dl>
-      <dt data-en="Pan">平移</dt><dd data-en="Drag empty space">拖动画布空白处</dd>
-      <dt data-en="Zoom">缩放</dt><dd data-en="Scroll or pinch">滚动滚轮或双指捏合</dd>
-      <dt data-en="Details">详情</dt><dd data-en="Click a node or record">点击节点或模块记录</dd>
-      <dt data-en="Previous / next">前后漫游</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
-      <dt data-en="Switch lanes">切换并行路径</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
-      <dt data-en="Mark as read">标为已读</dt><dd data-en="Click the new count at top left">点击左上角新增数</dd>
-      <dt data-en="Navigate">定位</dt><dd data-en="Click or drag the minimap">点击或拖动小地图</dd>
-      <dt data-en="Fit">全图</dt><dd data-en="Double-click empty space">双击空白处</dd>
-      <dt data-en="Close panel / fit / task map">关闭浮窗 / 全图 / 任务树</dt><dd><kbd>Esc</kbd></dd>
-      <dt data-en="Projects &amp; tasks">项目与任务</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
+      <dt data-zh="平移">Pan</dt><dd data-zh="拖动画布空白处">Drag empty space</dd>
+      <dt data-zh="缩放">Zoom</dt><dd data-zh="滚动滚轮或双指捏合">Scroll or pinch</dd>
+      <dt data-zh="详情">Details</dt><dd data-zh="点击节点或模块记录">Click a node or record</dd>
+      <dt data-zh="前后漫游">Previous / next</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+      <dt data-zh="切换并行路径">Switch lanes</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
+      <dt data-zh="标为已读">Mark as read</dt><dd data-zh="点击左上角新增数">Click the new count at top left</dd>
+      <dt data-zh="定位">Navigate</dt><dd data-zh="点击或拖动小地图">Click or drag the minimap</dd>
+      <dt data-zh="全图">Fit</dt><dd data-zh="双击空白处">Double-click empty space</dd>
+      <dt data-zh="关闭浮窗 / 全图 / 任务树">Close panel / fit / task map</dt><dd><kbd>Esc</kbd></dd>
+      <dt data-zh="项目与任务">Projects &amp; tasks</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
     </dl>
-    <p data-en="Only agent reports are shown. Times indicate when the server received them.">仅展示 Agent 自报，时间为服务端接收时间。</p>
+    <p data-zh="仅展示 Agent 自报，时间为服务端接收时间。">Only agent reports are shown. Times indicate when the server received them.</p>
   </section>
   <div id="hud-bottom-right" class="dock">
-    <svg id="minimap" viewBox="0 0 172 96" aria-label="画布小地图" data-label-en="Canvas minimap" role="img">
+    <svg id="minimap" viewBox="0 0 172 96" aria-label="Canvas minimap" data-label-zh="画布小地图" role="img">
       <g id="map-scene"></g>
       <rect class="map-viewport" rx="3"></rect>
     </svg>
-    <button id="spotlight" class="pill" aria-label="聚焦排障与决策" aria-pressed="false" title="聚焦排障与决策">
-      <span data-en="Focus">排障与决策</span>
+    <button id="spotlight" class="pill" aria-label="Focus on problems and decisions" aria-pressed="false" title="Focus on problems and decisions">
+      <span data-zh="排障与决策">Focus</span>
     </button>
     <div id="topic-rail" class="pill">
       <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
-      <div id="subtopics" aria-label="阶段跳转" data-label-en="Jump to stage" hidden></div>
+      <div id="subtopics" aria-label="Jump to stage" data-label-zh="阶段跳转" hidden></div>
       <button id="topic-next" aria-controls="subtopics" hidden>›</button>
     </div>
     <div class="pill zoom-controls">
-      <button id="minimap-toggle" aria-label="切换小地图" aria-pressed="false" aria-controls="minimap" title="切换小地图" data-label-en="Toggle minimap"></button>
+      <button id="minimap-toggle" aria-label="Toggle minimap" aria-pressed="false" aria-controls="minimap" title="Toggle minimap" data-label-zh="切换小地图"></button>
       <span class="divider"></span>
-      <button id="zoom-out" aria-label="缩小" title="缩小" data-label-en="Zoom out"></button>
-      <button id="zoom-value" class="mono" aria-label="还原 100% 缩放" title="还原 100% 缩放" data-label-en="Reset zoom to 100%">100%</button>
-      <button id="zoom-in" aria-label="放大" title="放大" data-label-en="Zoom in"></button>
-      <span class="divider"></span><button id="fit" aria-label="全图" data-label-en="Fit"><span data-en="Fit">全图</span></button>
-      <button id="camera-toggle" aria-expanded="true" aria-label="收起镜头控件" title="收起镜头控件"></button>
+      <button id="zoom-out" aria-label="Zoom out" title="Zoom out" data-label-zh="缩小"></button>
+      <button id="zoom-value" class="mono" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" data-label-zh="还原 100% 缩放">100%</button>
+      <button id="zoom-in" aria-label="Zoom in" title="Zoom in" data-label-zh="放大"></button>
+      <span class="divider"></span><button id="fit" aria-label="Fit" data-label-zh="全图"><span data-zh="全图">Fit</span></button>
+      <button id="camera-toggle" aria-expanded="true" aria-label="Collapse camera controls" title="Collapse camera controls"></button>
     </div>
   </div>
 
   <dialog aria-labelledby="settings-title">
     <div class="line">
-      <h2 id="settings-title" data-en="Module settings">模块设置</h2>
-      <div class="line"><button id="close" aria-label="关闭" data-label-en="Close" autofocus></button></div>
+      <h2 id="settings-title" data-zh="模块设置">Module settings</h2>
+      <div class="line"><button id="close" aria-label="Close" data-label-zh="关闭" autofocus></button></div>
     </div>
-    <p class="muted" data-en="Choose which modules to show and in what order in this browser.">调整模块的显示和顺序，仅对当前浏览器生效。</p>
+    <p class="muted" data-zh="调整模块的显示和顺序，仅对当前浏览器生效。">Choose which modules to show and in what order in this browser.</p>
     <div id="preferences"></div>
-    <div class="line"><button id="reset" data-en="Restore defaults">恢复默认</button><button class="primary" id="apply" data-en="Done">完成</button></div>
+    <div class="line"><button id="reset" data-zh="恢复默认">Restore defaults</button><button class="primary" id="apply" data-zh="完成">Done</button></div>
   </dialog>
 </body>
 </html>
