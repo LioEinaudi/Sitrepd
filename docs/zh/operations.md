@@ -8,6 +8,10 @@
 
 复用端口前，先按 `Ctrl+C` 停止前台演示进程。 使用自定义服务时，每条命令都传入 `--port` 和 `--data-dir`。`status` 可以回退到工作区指针，`up`、`restart` 和 `down` 不会。
 
+`.sitrepd/config.json` 可配置项目默认的 `project`、`port` 和绝对路径 `data_dir`，`begin`、`status` 与 `doctor` 按 CLI 参数、配置、环境变量、绑定文件和默认值的顺序逐项解析端点。排查漏报时，可运行 `sitrepd status` 或 `sitrepd doctor` 检查配置、指针、任务状态、守护进程版本与构建信息、指令文件、已安装的 Hook 配置和建议命令，这两个命令都不会启动服务，也无法证明宿主已授予信任。
+
+仅含旧版 `.sitrepd/current.json` 的工作区仍然可用，不会自动写入配置文件，`sitrepd resume --compact` 保持只读，原有事件协议、MCP 显式 `task_id` 约定与 SQLite `user_version` 1 均保持不变。
+
 ```sh
 sitrepd up --open
 sitrepd status

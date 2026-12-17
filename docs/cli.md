@@ -24,6 +24,39 @@ For host setup (Claude Code and Codex), see [Host Setup & Agent Workflow](hosts.
 | `sitrepd serve` / `mcp` | Start the foreground HTTP service (add `--temp --demo --seed [--lang zh\|en]` for a demo) or the stdio MCP adapter (`--auto-start` is opt-in). |
 | `sitrepd replay <file.ndjson> [--from N] [--to M]` | Replay through MCP to a running service. Line numbers start at 1 and include both endpoints. Replay disables adapter auto-start. |
 
+## Project Tracking
+
+Project tracking stores opt-in settings in `.sitrepd/config.json` (version 1 with `enabled`, optional `project`, `port`, and absolute `data_dir`) at the nearest Git root, or in the selected directory outside Git. Each worktree maintains its own config and `.sitrepd/current.json` binding, and `/.sitrepd/` is added to the Git common directory `info/exclude`.
+
+```text
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--hooks] [--dry-run]
+sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
+sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--open|--no-open] --json
+sitrepd hook session-start [--workspace <dir>] [--managed-v1]
+sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+```
+
+`sitrepd enable` writes `.sitrepd/config.json` and updates fenced rules in `AGENTS.md` and `CLAUDE.md` (both by default, or filtered with `--agents` and `--claude`) without creating a task or starting the service. Use `--dry-run` to preview managed edits without writing. `sitrepd init` only updates instructions.
+
+`sitrepd disable` checks any supplied endpoint, sets `enabled` to `false`, removes `.sitrepd/current.json`, and silences hooks while leaving instructions, the service, and SQLite history intact. Only `sitrepd enable` turns tracking back on. Manual `start` and `use` can still bind a task without enabling tracking, and `untrack` only removes the binding.
+
+`sitrepd begin` also accepts `--prompt` with three lines for actor, goal, and next step. It defaults to `--intent auto`, starts the service on demand only to create a task or check an existing binding, and holds a workspace OS lock from check through write. For `begin`, `status`, and `doctor`, each endpoint option resolves in order from CLI flags, `.sitrepd/config.json`, environment variables, `.sitrepd/current.json`, and defaults.
+
+`begin` returns JSON with `v` set to `1`, containing `action`, `task_id`, `status`, `bound`, `handoff`, `commands`, and `diagnostic`. Always inspect `action` before reporting.
+
+- `disabled` or `not_enabled` produces no side effects, even when a pointer exists alongside `enabled` set to `false`.
+- `created` creates and binds a task using project defaults when enabled and unbound with `auto` or `new`.
+- Tasks in `running` with `auto` or `continue` return `resumed` with a compact handoff and a pinned `--task` command.
+- `waiting` blocks even `new` until a real user answer is recorded in the original session via `answer --ref`.
+- Terminal tasks (`done`, `failed`, `cancelled`) with `auto` or `continue` return `needs_intent` and two suggestions. Use `follow-up` on a terminal task to link via `parent_task`, or `new` for an independent task (`previous_task_id` is returned when switching).
+- `parallel` leaves the workspace binding unchanged even when `waiting` and returns a pinned command.
+
+When retrying explicit `new` or `parallel` calls, pass the same workspace, service, `--request-id`, and payload so Sitrepd deduplicates via the start event.
+
+`sitrepd doctor` and `sitrepd status` inspect settings, pointer, task, daemon version and build, instructions, installed hook configuration, and suggested commands without starting the service. If `continue` or `follow-up` has no binding, or if a pointer is invalid, a task is missing, or endpoints mismatch, run `sitrepd doctor`, then bind a verified task ID with `sitrepd use` or clear the stale pointer with `sitrepd untrack`. Never infer ownership from the service list.
+
+A legacy pointer works with `begin` without creating a config. A `follow-up` against a running task returns `requires_terminal`. For a `duplicate` retry, check `bound`. A late retry leaves newer bindings intact. If `reported` signals a successful write followed by a binding or read failure, verify the task with `diagnostic` and `commands`. An `error` indicates an operation failed.
+
 ## Server Flags & Environment Variables
 
 | Flag | Env Var | Default & Behavior |
@@ -54,11 +87,11 @@ For host setup (Claude Code and Codex), see [Host Setup & Agent Workflow](hosts.
 - **Concurrent updates** — Sitrepd takes an exclusive OS lock on `.sitrepd/current.json.guard` before changing the pointer. The guard file stays in place. Under that lock, Sitrepd can reclaim `current.json.lock` if its owner exited or the file is more than 15 seconds old.
 - **New vs. parallel tasks** — `start` always ignores `SITREPD_TASK` (even if invalid) and creates a new task ID unless `--task` is explicitly given. If `SITREPD_TASK` differs from the new task ID, `start` prints a reminder that it still affects subsequent reporting and `resume` unless updated or overridden with `--task` or a positional ID. It never picks a service or reuses a task ID from the pointer. Use `start --no-bind --task <new-id>` to run a parallel task without replacing the main binding. Normal `start` prints the previous task ID when rebinding away from another `running`/`waiting` task on the same service.
 - **Stage sync** — An explicit `--subtopic` on the main task updates the pointer only if the service port, data directory, and task ID match. Later reports prefer the server's last named main stage. A legacy `session` supplies the name when `subtopic` is absent. The CLI only copies names up to 64 UTF-16 code units into `subtopic`. Unnamed events and sub-agent reports leave the handoff stage unchanged.
-- **Stopping tracking** — `sitrepd init` never creates a pointer or starts tracking. `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` verifies the binding against `--port` and `--data-dir` (when given) and removes only the validated `.sitrepd/current.json`, leaving project instructions, service data, history, and task status untouched.
+- **Removing a binding** — `sitrepd init` never creates a pointer or starts tracking. `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` verifies the binding against `--port` and `--data-dir` (when given) and removes only the validated `.sitrepd/current.json`, leaving project instructions, service data, history, and task status untouched.
 
 ### Service & Task ID Resolution
 
-- **Service selection** — `up`, `restart`, `down`, `start`, `mcp`, `replay`, pinned follow-up reports (`--task` or `SITREPD_TASK`), and pinned `resume`/`brief` (positional `task_id` or `SITREPD_TASK`) never pick `port` or `data_dir` from the pointer. For a custom service, pass `--port` / `--data-dir` or set `SITREPD_PORT` / `SITREPD_DATA_DIR`. CLI flags take precedence over environment variables, then system defaults. `status`, `use`, and unpinned reports and briefings resolve each endpoint setting from flags, environment, pointer, then defaults.
+- **Service selection** — `up`, `restart`, `down`, `start`, `mcp`, `replay`, pinned follow-up reports (`--task` or `SITREPD_TASK`), and pinned `resume`/`brief` (positional `task_id` or `SITREPD_TASK`) never pick `port` or `data_dir` from the pointer. For a custom service, pass `--port` / `--data-dir` or set `SITREPD_PORT` / `SITREPD_DATA_DIR`. CLI flags take precedence over environment variables, then system defaults. `use`, and unpinned reports and briefings resolve each endpoint setting from flags, environment, pointer, then defaults.
 - **Project inheritance** — After selecting its target service, `start` inherits `project` from a pointer matching that exact `port` and `data_dir` (explicit `--project` takes precedence). `--parent-task` is never inherited.
 - **Task precedence** — Follow-up CLI reporting commands resolve task IDs as explicit `--task` > `SITREPD_TASK` > matching-service pointer. Explicit `--task` takes precedence, and an invalid `SITREPD_TASK` errors only when that variable is actually used. `start` always ignores `SITREPD_TASK`.
 - **Pinning & CLI-only scope** — Pin follow-up or parallel CLI reports with `--task=<id>` or a per-session `SITREPD_TASK=<id>`. When a follow-up report is pinned with `--task` or `SITREPD_TASK`, it never inherits `port`, `data_dir`, `actor`, or stage from the pointer. `SITREPD_TASK` applies to CLI only (MCP always passes `task_id` in JSON). Starting a follow-up task does not require clearing `SITREPD_TASK` first, though subsequent reports and `resume` still need an updated `SITREPD_TASK` or an explicit `--task` or positional ID if an old value remains set.

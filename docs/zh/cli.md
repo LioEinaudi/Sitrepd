@@ -24,6 +24,39 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `sitrepd serve` / `mcp` | 启动前台 HTTP 服务（演示时加 `--temp --demo --seed [--lang zh\|en]`），或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
 | `sitrepd replay <文件.ndjson> [--from N] [--to M]` | 通过 MCP 向已启动的服务逐行回放。行号从 1 开始，包含首尾两行。回放时禁用适配器自动启动服务的功能 |
 
+## 项目追踪
+
+项目追踪在最近的 Git 根目录（若不在仓库内则为指定目录）写入 `.sitrepd/config.json`（版本 1，包含 `enabled` 以及可选的 `project`、`port` 和绝对路径 `data_dir`）。每个 worktree 拥有独立的配置与 `.sitrepd/current.json` 绑定，Git 公共目录的 `info/exclude` 会忽略 `/.sitrepd/`。
+
+```text
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--hooks] [--dry-run]
+sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
+sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--open|--no-open] --json
+sitrepd hook session-start [--workspace <dir>] [--managed-v1]
+sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+```
+
+`sitrepd enable` 写入 `.sitrepd/config.json` 并更新 `AGENTS.md` 与 `CLAUDE.md` 中的围栏规则（默认同时更新，可用 `--agents` 或 `--claude` 筛选），不创建任务也不启动服务。使用 `--dry-run` 可在不写入文件的情况下预览托管变更。`sitrepd init` 仅更新指令文件。
+
+`sitrepd disable` 会检查显式传入的端点，将 `enabled` 设为 `false`，移除 `.sitrepd/current.json` 并使 Hook 保持静默，同时保留规则、服务与 SQLite 历史。只有再次执行 `sitrepd enable` 才会重新开启追踪。手动 `start` 和 `use` 仍可绑定任务，但不会开启项目追踪，`untrack` 仅移除绑定。
+
+`sitrepd begin` 也支持通过 `--prompt` 传入三行内容（依次为 actor、目标与下一步）。默认 `--intent` 为 `auto`，仅在需要创建任务或校验绑定时按需启动服务，从检查绑定到写入指针，全程持有工作区独占锁。`begin`、`status` 与 `doctor` 按选项逐项解析端点，优先级为 CLI 参数 > `.sitrepd/config.json` > 环境变量 > `.sitrepd/current.json` 绑定 > 默认值。
+
+`begin` 返回 JSON，`v` 固定为 `1`，包含 `action`、`task_id`、`status`、`bound`、`handoff`、`commands` 与 `diagnostic`。上报前必须先检查 `action`。
+
+- `disabled` 或 `not_enabled` 不产生任何副作用，即使在显式 `enabled` 为 `false` 时仍存在旧指针文件也是如此。
+- 已启用且未绑定时，`auto` 或 `new` 会按项目默认值创建任务（`action` 为 `created`）。
+- 存在 `running` 任务时，`auto` 或 `continue` 返回 `resumed`、精简交接信息与固定 `--task` 的上报命令。
+- 处于 `waiting` 状态时，连 `new` 也会被拦截，直到主 Agent 收到用户在原会话中的答复并通过 `answer --ref` 如实上报。
+- 处于终态（`done`、`failed`、`cancelled`）时，`auto` 或 `continue` 返回 `needs_intent` 及两条建议。`follow-up` 仅适用于终态任务并通过 `parent_task` 关联，`new` 创建独立任务，切换时会返回 `previous_task_id`。
+- `parallel` 在 `waiting` 状态下也不会改动当前绑定，并返回固定任务命令。
+
+重试显式 `new` 或 `parallel` 时，只要工作区、服务、`--request-id` 与载荷一致，就会通过 start 事件去重。
+
+`sitrepd doctor` 与 `sitrepd status` 检查配置、指针、任务、守护进程版本与构建信息、指令文件、已安装的 Hook 配置和建议命令，不启动服务。若遇到 `continue` 或 `follow-up` 缺少绑定、指针损坏、任务不存在或端点不匹配，先执行 `sitrepd doctor`，再通过 `sitrepd use` 绑定已确认的任务 ID，或用 `sitrepd untrack` 清理失效绑定，不要根据服务列表猜测任务归属。
+
+仅有旧指针时，`begin` 可继续交接，不会自动创建配置。`follow-up` 遇到运行中的任务返回 `requires_terminal`。重试返回 `duplicate` 时核对 `bound`，旧请求不会覆盖较新的绑定。`reported` 表示已收到建单回执，但绑定或读取失败，请按 `diagnostic` 和 `commands` 核实任务。`error` 表示操作失败。
+
 ## 服务参数与环境变量
 
 | 服务参数 | 环境变量 | 默认与说明 |
@@ -54,11 +87,11 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 - **并发更新** — Sitrepd 在修改指针前，先对 `.sitrepd/current.json.guard` 加系统级独占锁。释放锁后仍保留该文件。持锁期间，若 `current.json.lock` 的持有进程已退出或锁文件已超过 15 秒，Sitrepd 会自动回收该锁文件。
 - **新任务与并行任务** — `start` 永远忽略 `SITREPD_TASK`（即使旧值无效也不阻止），仅显式传 `--task` 时指定 ID，否则总是新建。若 `SITREPD_TASK` 与本次任务不同，`start` 会输出提醒，说明它仅影响后续上报与 `resume`，后续仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID。`start` 绝不按指针选服务或复用旧 ID。开并行任务时用 `start --no-bind --task <new-id>`，保留原有主绑定。普通 `start` 若从同一服务上的另一个 `running`/`waiting` 任务改绑，会打印原任务 ID。
 - **阶段同步** — 主干显式传 `--subtopic` 切换阶段时，仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针。续报优先沿用服务端最近一次命名的主干阶段。若主干事件没有 `subtopic`，则用旧版 `session` 作为阶段名。CLI 只会将不超过 64 个 UTF-16 码元的名称写入 `subtopic`。未命名事件和子代理汇报均不改变交接阶段。
-- **停止追踪** — `sitrepd init` 不创建指针、不开启追踪。`sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` 按端口与数据目录核对绑定，仅删除校验通过的 `.sitrepd/current.json`，不改动项目规则、服务数据、历史或任务状态。
+- **解除绑定** — `sitrepd init` 不创建指针、不开启追踪。`sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` 按端口与数据目录核对绑定，仅删除校验通过的 `.sitrepd/current.json`，不改动项目规则、服务数据、历史或任务状态。
 
 ### 服务与任务 ID 解析
 
-- **服务选择** — `up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报（`--task` 或 `SITREPD_TASK`）以及固定目标的 `resume`/`brief`（位置 ID 或 `SITREPD_TASK`）均独立选择服务，绝不从指针继承 `port` 或 `data_dir`。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。`status`、`use` 以及未固定任务的续报和交接简报按命令行、环境变量、指针、系统默认值的顺序逐项选择端口和数据目录。
+- **服务选择** — `up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报（`--task` 或 `SITREPD_TASK`）以及固定目标的 `resume`/`brief`（位置 ID 或 `SITREPD_TASK`）均独立选择服务，绝不从指针继承 `port` 或 `data_dir`。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。`use` 以及未固定任务的续报和交接简报按命令行、环境变量、指针、系统默认值的顺序逐项选择端口和数据目录。
 - **项目沿用** — `start` 确定目标服务后，若指针的端口与数据目录完全匹配，会沿用其中的 `project`（显式 `--project` 优先）。`--parent-task` 从不自动沿用。
 - **任务 ID 优先级** — CLI 后续上报按 `显式 --task` > `SITREPD_TASK` > `同服务工作区指针` 解析。显式 `--task` 优先，仅在实际采用 `SITREPD_TASK` 且值无效时才报错。`start` 永远忽略 `SITREPD_TASK`。
 - **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`SITREPD_TASK` 仅对 CLI 生效，MCP 始终在 JSON 参数中传 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。

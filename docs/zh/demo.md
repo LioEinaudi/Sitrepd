@@ -4,7 +4,9 @@
 
 使用[独立可执行文件](README.md)运行 `sitrepd serve --temp --demo --seed`。在源码目录也可以运行 `npm ci` 和 `npm run demo`。等终端显示 `已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。`，打开[本机项目树](http://127.0.0.1:4317/)，或通过深链接直达 `docs-move` 的 L2 任务执行画布 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move)。
 
-默认演示新建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson)（15 条）与 [project-zh.ndjson](../../demo/project-zh.ndjson)（9 条）共 24 条中文自报事件，打开根地址默认进入「帮助中心迁移」L1 项目任务树，无需模型或人工答复。如需体验英文项目 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `sitrepd serve --temp --demo --seed --lang en`。两套演示分别新建临时库，避免混合。样例语言与界面语言分开，右上角 `EN / 中` 切换界面语言（首次打开跟随浏览器语言并保存在 `sitrepd:lang`），Agent 汇报正文不翻译。
+默认演示新建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson)（15 条）与 [project-zh.ndjson](../../demo/project-zh.ndjson)（9 条）共 24 条中文自报事件，打开根地址默认进入「帮助中心迁移」L1 项目任务树，无需模型或人工答复。如需体验英文项目 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `sitrepd serve --temp --demo --seed --lang en`。两套演示分别新建临时库，避免混合。
+
+Web UI 默认显示英文，界面语言由右上角 `中` / `EN` 切换并保存在 `localStorage` 的 `sitrepd:lang` 中，`--lang zh|en` 仅控制示例数据语言且默认为 `zh`。切换界面语言不会翻译 Agent 汇报正文。
 
 参考截图：[项目任务树（亮色）](project-map.png) · [项目任务树（暗夜）](project-map-dark.png) · [执行画布（亮色）](dashboard.png) · [执行画布（暗夜）](dashboard-dark.png)。
 

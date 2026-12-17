@@ -8,6 +8,10 @@ This guide covers managed daemon operations, remote SSH access, upgrades, local 
 
 Stop any foreground demo (`Ctrl+C`) before reusing its port. For a custom service, supply its `--port` and `--data-dir` on every command. `status` can fall back to a workspace pointer, while `up`, `restart`, and `down` cannot.
 
+Project defaults in `.sitrepd/config.json` can set `project`, `port`, and an absolute `data_dir`. `begin`, `status`, and `doctor` resolve each endpoint option in order from CLI flags, config, environment, binding, and defaults. When reports are missing, run `sitrepd status` or `sitrepd doctor` to inspect settings, pointer state, task status, daemon version and build, instructions, installed hooks, and suggested recovery commands without starting the service. Neither command confirms host trust.
+
+Workspaces with only a legacy `.sitrepd/current.json` upgrade safely without writing `.sitrepd/config.json`. `sitrepd resume --compact` stays read-only, and the existing event protocol, explicit MCP `task_id` handling, and SQLite `user_version` 1 schema remain unchanged.
+
 ```sh
 sitrepd up --open
 sitrepd status
