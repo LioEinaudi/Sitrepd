@@ -56,10 +56,12 @@ export class TreeCanvas {
         : this.events[current.event.seq - 1 + (e.key === 'ArrowRight' ? 1 : -1)];
       if (next) this.inspect(next.event_id);
     });
-    window.addEventListener('resize', () => {
+    const redraw = () => {
       this.draw();
       this.center(false);
-    });
+    };
+    window.addEventListener('resize', redraw);
+    narrow.addEventListener('change', redraw);
   }
 
   showProject(tasks: Summary[], open: (id: string) => void, preview: (id: string) => void) {
@@ -108,11 +110,13 @@ export class TreeCanvas {
 
   private draw() {
     const stage = byId('canvas-stage');
+    const compact = innerWidth <= 560;
     stage.dataset.level = this.project ? 'project' : 'task';
+    stage.dataset.layout = compact ? 'compact' : 'desktop';
     byId('spotlight').hidden = !!this.project;
     if (this.project) {
       const { tasks, open, preview } = this.project;
-      const map = layoutProject(tasks, narrow.matches);
+      const map = layoutProject(tasks, compact);
       this.minimap.draw(map);
       this.drawEdges(map.bounds, map.edges.map(projectEdge));
       byId('frames').replaceChildren();
@@ -123,7 +127,7 @@ export class TreeCanvas {
       return;
     }
     const anchor = this.foldAnchor ? this.scene.tiles.get(this.foldAnchor) : undefined;
-    this.scene = layoutTree(this.tree, this.folded, narrow.matches, anchor);
+    this.scene = layoutTree(this.tree, this.folded, compact, anchor);
     const { frames, tiles, edges, bounds } = this.scene;
     this.minimap.draw(this.scene);
     byId('frames').replaceChildren(...frames.map(f => frame(f, this.year)));
@@ -188,7 +192,7 @@ export class TreeCanvas {
     }
     if (selected) {
       const rect = this.inspector.getBoundingClientRect();
-      if (matchMedia('(max-width: 740px)').matches) viewport.height = Math.max(48, rect.top - viewport.y - 16);
+      if (innerWidth <= 740) viewport.height = Math.max(48, rect.top - viewport.y - 16);
       else viewport.width = rect.left - viewport.x - 24;
       this.camera.fit(selected, viewport, 1.56, animate);
     } else if (this.target !== 'manual') {

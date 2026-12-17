@@ -1,26 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { executable, prefix } from './backend.js';
+import { executable } from './backend.js';
 
-const bin = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const source = await readFile(new URL('../../skills/agent-report/SKILL.md', import.meta.url));
 const destination = (dir: string, host: string) => join(dir, host, 'skills', 'agent-report', 'SKILL.md');
 
 async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'sitrepd skills-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sitrepd skills-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   const project = join(root, 'project dir');
   const env = { HOME: home, USERPROFILE: home, TMP: root, TEMP: root, TMPDIR: root,
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
-  const run = async (args: string[], entry = bin) => {
-    const { stdout } = await promisify(execFile)(executable, [...prefix(entry), 'install-skill', ...args],
+  const run = async (args: string[]) => {
+    const { stdout } = await promisify(execFile)(executable, ['install-skill', ...args],
       { cwd: root, windowsHide: true, env, timeout: 10_000 });
     return stdout.trim().split(/\r?\n/);
   };
@@ -53,12 +51,11 @@ test('install-skill filters hosts and resolves the bundled file outside the chec
   const { home, project, run } = await fixture(t);
   const claude = destination(project, '.claude');
   const codex = destination(project, '.agents');
-  const checkout = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
   await assert.rejects(run(['--project=']), /--project/);
   assert.deepEqual(await run(['--project', project, '--codex']), ['installed ' + codex]);
   assert.deepEqual(await readFile(codex), source);
   await assert.rejects(stat(claude), { code: 'ENOENT' });
-  assert.deepEqual(await run(['--claude', '--project', 'project dir'], checkout), ['installed ' + claude]);
+  assert.deepEqual(await run(['--claude', '--project', 'project dir']), ['installed ' + claude]);
   assert.deepEqual(await readFile(claude), source);
   await assert.rejects(stat(home), { code: 'ENOENT' });
 });

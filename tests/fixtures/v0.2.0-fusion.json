@@ -1,0 +1,118 @@
+{
+  "snapshots": {
+    "5": "{\"task_id\":\"docs-move\",\"project\":\"帮助中心迁移\",\"version\":5,\"goal\":\"迁移帮助中心，保留 240 篇文章和全部旧链接\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"status\":\"running\",\"next\":\"改用稳定的文章编号\",\"started_at\":\"2025-01-01T00:00:01.000Z\",\"updated_at\":\"2025-01-01T00:00:05.000Z\",\"open_problems\":[{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e03\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":2,\"text\":\"36 条旧链接失效，换栏目后返回 404\",\"detail\":\"回放旧站导出的 240 个网址，204 个可直接打开。其余 36 篇文章仍在索引里，但栏目路径已经变化。\\n例如文章 1042 从 /help/account/reset 移到了 /help/security/reset。\",\"files\":[\"migration/old-urls.csv\",\"reports/broken-links.csv\"],\"next\":\"对比标题匹配和按文章编号跳转两种方案\",\"type\":\"problem\",\"seq\":3,\"received_at\":\"2025-01-01T00:00:03.000Z\"}],\"pending_ask\":null,\"last_event\":{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e05\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":4,\"text\":\"6 条链接跳错页面，放弃标题匹配\",\"detail\":\"36 条跳转都返回了 200，但其中 6 条的目标编号与旧站不一致。按标题查找「重置密码」会把个人账号用户引到管理员指南。\",\"files\":[\"migration/match-title.ts\",\"reports/mismatches.csv\"],\"parent_id\":\"e04\",\"next\":\"改用稳定的文章编号\",\"outcome\":\"dropped\",\"type\":\"progress\",\"seq\":5,\"received_at\":\"2025-01-01T00:00:05.000Z\"},\"last_stage\":\"修复失效链接\",\"stage_count\":2,\"problem_counts\":{\"open\":1,\"closed\":0}}",
+    "15": "{\"task_id\":\"docs-move\",\"project\":\"帮助中心迁移\",\"version\":15,\"goal\":\"迁移帮助中心，保留 240 篇文章和全部旧链接\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"subagent_states\":{\"链接检查\":{\"event_id\":\"e10\",\"seq\":10,\"actor\":\"codex\",\"text\":\"862 处站内引用全部可达\",\"next\":\"提交链接检查报告\",\"outcome\":\"adopted\",\"updated_at\":\"2025-01-01T00:00:10.000Z\"},\"图片核验\":{\"event_id\":\"e12\",\"seq\":12,\"actor\":\"codex\",\"text\":\"518 张图片校验一致\",\"next\":\"提交资源清单\",\"outcome\":\"adopted\",\"updated_at\":\"2025-01-01T00:00:12.000Z\"},\"搜索测试\":{\"event_id\":\"e14\",\"seq\":14,\"actor\":\"codex\",\"text\":\"8 个关键词误匹配，撤回扩展词\",\"next\":\"保留已验收的精确搜索\",\"outcome\":\"dropped\",\"updated_at\":\"2025-01-01T00:00:14.000Z\"}},\"status\":\"done\",\"next\":null,\"started_at\":\"2025-01-01T00:00:01.000Z\",\"updated_at\":\"2025-01-01T00:00:15.000Z\",\"open_problems\":[],\"pending_ask\":null,\"last_event\":{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e15\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":14,\"text\":\"帮助中心迁移完成，240 篇文章已发布\",\"detail\":\"旧网址均能访问原文，站内引用和图片也已通过核验。上线版本保留精确搜索，50 个常见查询的首条结果全部正确。\",\"type\":\"finish\",\"result\":\"done\",\"evidence\":\"240/240 个旧网址跳转正确，862 处站内引用可访问，518 张图片校验一致，精确搜索 50/50 通过\",\"seq\":15,\"received_at\":\"2025-01-01T00:00:15.000Z\"},\"last_stage\":\"并行验收与发布\",\"stage_count\":3,\"problem_counts\":{\"open\":0,\"closed\":1}}"
+  },
+  "schema": [
+    "CREATE TABLE tasks (\n            task_id TEXT PRIMARY KEY,\n            updated_at TEXT NOT NULL,\n            snapshot TEXT NOT NULL\n          ) STRICT",
+    "CREATE TABLE events (\n            task_id TEXT NOT NULL REFERENCES tasks(task_id) DEFERRABLE INITIALLY DEFERRED,\n            seq INTEGER NOT NULL CHECK(seq > 0),\n            event_id TEXT NOT NULL,\n            received_at TEXT NOT NULL,\n            payload TEXT NOT NULL,\n            PRIMARY KEY (task_id, seq),\n            UNIQUE (task_id, event_id)\n          ) STRICT, WITHOUT ROWID"
+  ],
+  "events": [
+    {
+      "task_id": "docs-move",
+      "seq": 1,
+      "event_id": "e01",
+      "received_at": "2025-01-01T00:00:01.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e01\",\"actor\":\"codex\",\"subtopic\":\"迁移准备\",\"base_version\":0,\"text\":\"迁移帮助中心，保留 240 篇文章和全部旧链接\",\"detail\":\"读者常从收藏夹和客服邮件打开旧网址，换站后仍要能找到原文。发布前还要逐张核验图片，并用常见提问验证站内搜索。\",\"next\":\"盘点文章、附件和旧网址\",\"type\":\"start\",\"project\":\"帮助中心迁移\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 2,
+      "event_id": "e02",
+      "received_at": "2025-01-01T00:00:02.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e02\",\"actor\":\"codex\",\"subtopic\":\"迁移准备\",\"base_version\":1,\"text\":\"240 篇文章已导入预发布站\",\"detail\":\"从旧站导出文章编号、栏目和网址，再按新目录生成页面。导入前后编号一一对应，接下来用旧网址逐条检查入口。\",\"next\":\"逐条验证旧网址的跳转目标\",\"type\":\"progress\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 3,
+      "event_id": "e03",
+      "received_at": "2025-01-01T00:00:03.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e03\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":2,\"text\":\"36 条旧链接失效，换栏目后返回 404\",\"detail\":\"回放旧站导出的 240 个网址，204 个可直接打开。其余 36 篇文章仍在索引里，但栏目路径已经变化。\\n例如文章 1042 从 /help/account/reset 移到了 /help/security/reset。\",\"files\":[\"migration/old-urls.csv\",\"reports/broken-links.csv\"],\"next\":\"对比标题匹配和按文章编号跳转两种方案\",\"type\":\"problem\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 4,
+      "event_id": "e04",
+      "received_at": "2025-01-01T00:00:04.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e04\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":3,\"text\":\"按标题匹配文章，生成候选跳转表\",\"detail\":\"栏目调整后，文章标题大多保持不变。先在新索引中查找同名页面，再用旧站编号独立核对每个目标。\",\"parent_id\":\"e03\",\"next\":\"抽查同名文章的跳转目标\",\"type\":\"decision\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 5,
+      "event_id": "e05",
+      "received_at": "2025-01-01T00:00:05.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e05\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":4,\"text\":\"6 条链接跳错页面，放弃标题匹配\",\"detail\":\"36 条跳转都返回了 200，但其中 6 条的目标编号与旧站不一致。按标题查找「重置密码」会把个人账号用户引到管理员指南。\",\"files\":[\"migration/match-title.ts\",\"reports/mismatches.csv\"],\"parent_id\":\"e04\",\"next\":\"改用稳定的文章编号\",\"outcome\":\"dropped\",\"type\":\"progress\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 6,
+      "event_id": "e06",
+      "received_at": "2025-01-01T00:00:06.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e06\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":5,\"text\":\"按文章编号重建跳转表\",\"detail\":\"同名文章可能面向不同读者，标题无法唯一定位。文章编号在迁移前后保持不变，可以用它把旧网址直接映射到新页面。\",\"parent_id\":\"e03\",\"next\":\"回放旧站地址并核对目标编号\",\"type\":\"decision\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 7,
+      "event_id": "e07",
+      "received_at": "2025-01-01T00:00:07.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e07\",\"actor\":\"codex\",\"subtopic\":\"修复失效链接\",\"base_version\":6,\"text\":\"按编号修复 36 条旧链接\",\"detail\":\"按文章编号关联新旧索引，只给路径变化的文章生成 301 规则。核验脚本跟随跳转，读取落地页的文章编号。\\n文章 1042 只需一次跳转即可到达 /help/security/reset。\",\"files\":[\"migration/redirects.ts\",\"public/_redirects\",\"tests/redirects.test.ts\"],\"parent_id\":\"e06\",\"next\":\"并行核验链接、图片和搜索功能\",\"outcome\":\"adopted\",\"type\":\"resolve\",\"ref\":\"e03\",\"evidence\":\"36/36 条失效链接修复，240 个旧网址的文章编号与目标一致\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 8,
+      "event_id": "e08",
+      "received_at": "2025-01-01T00:00:08.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e08\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":7,\"text\":\"并行验收站内链接、图片和搜索\",\"detail\":\"旧网址已通过核验，但读者打开页面后还需要跳转、看图和查找文章。三组检查都基于同一版预发布内容，汇总结果后再决定发布范围。\",\"next\":\"汇总检查结果，决定发布范围\",\"type\":\"decision\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 9,
+      "event_id": "e09",
+      "received_at": "2025-01-01T00:00:09.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e09\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":8,\"text\":\"遍历文章内的链接和段落锚点\",\"detail\":\"页面返回成功也可能缺少目标段落。逐篇解析站内引用，打开目标页面并检查片段标识是否存在。\",\"parent_id\":\"e08\",\"subagent\":\"链接检查\",\"next\":\"检查目标页面与段落是否存在\",\"type\":\"decision\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 10,
+      "event_id": "e10",
+      "received_at": "2025-01-01T00:00:10.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e10\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":9,\"text\":\"862 处站内引用全部可达\",\"detail\":\"逐条核对页面与锚点，没有发现缺失目标。将检查加入发布流程，以便在文章改名或调整标题时及时发现失效引用。\",\"parent_id\":\"e09\",\"subagent\":\"链接检查\",\"next\":\"提交链接检查报告\",\"outcome\":\"adopted\",\"type\":\"progress\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 11,
+      "event_id": "e11",
+      "received_at": "2025-01-01T00:00:11.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e11\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":10,\"text\":\"逐张比对迁移前后的图片\",\"detail\":\"移动栏目会改变相对路径，文件存在也可能引用错图。按文章收集图片地址，再比对新旧站实际返回的文件校验值。\",\"parent_id\":\"e08\",\"subagent\":\"图片核验\",\"next\":\"核对文件校验值并检查页面引用\",\"type\":\"decision\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 12,
+      "event_id": "e12",
+      "received_at": "2025-01-01T00:00:12.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e12\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":11,\"text\":\"518 张图片校验一致\",\"detail\":\"预发布站的图片均可加载，内容校验值与旧站清单逐项相符。保留这份清单作为发布后复查的基准。\",\"parent_id\":\"e11\",\"subagent\":\"图片核验\",\"next\":\"提交资源清单\",\"outcome\":\"adopted\",\"type\":\"progress\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 13,
+      "event_id": "e13",
+      "received_at": "2025-01-01T00:00:13.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e13\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":12,\"text\":\"试用模糊搜索扩展词方案\",\"detail\":\"读者的用词有时与文章标题不同，扩展词可能改善召回。用同一组常见问题对照两种策略，记录首条结果是否仍是预期文章。\",\"parent_id\":\"e08\",\"subagent\":\"搜索测试\",\"next\":\"比较扩展前后的搜索首条结果\",\"type\":\"decision\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 14,
+      "event_id": "e14",
+      "received_at": "2025-01-01T00:00:14.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e14\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":13,\"text\":\"8 个关键词误匹配，撤回扩展词\",\"detail\":\"启用扩展词后，首条结果命中数从 50/50 降到 42/50。例如「取消订阅」优先匹配到了「取消订单」。移除扩展词后重新回放，全部恢复。\",\"files\":[\"search/synonyms.json\",\"tests/search-queries.csv\"],\"parent_id\":\"e13\",\"subagent\":\"搜索测试\",\"next\":\"保留已验收的精确搜索\",\"outcome\":\"dropped\",\"type\":\"progress\"}"
+    },
+    {
+      "task_id": "docs-move",
+      "seq": 15,
+      "event_id": "e15",
+      "received_at": "2025-01-01T00:00:15.000Z",
+      "payload": "{\"v\":1,\"task_id\":\"docs-move\",\"event_id\":\"e15\",\"actor\":\"codex\",\"subtopic\":\"并行验收与发布\",\"base_version\":14,\"text\":\"帮助中心迁移完成，240 篇文章已发布\",\"detail\":\"旧网址均能访问原文，站内引用和图片也已通过核验。上线版本保留精确搜索，50 个常见查询的首条结果全部正确。\",\"type\":\"finish\",\"result\":\"done\",\"evidence\":\"240/240 个旧网址跳转正确，862 处站内引用可访问，518 张图片校验一致，精确搜索 50/50 通过\"}"
+    }
+  ],
+  "user_version": 1
+}

@@ -1,4 +1,4 @@
-import type { StoredEvent } from '../src/protocol.js';
+import type { StoredEvent } from './types.js';
 
 // Consecutive spine topics form frames. Later branch reports stay with
 // their root without changing the active topic on the spine.
@@ -40,16 +40,7 @@ export function buildTree(events: StoredEvent[], seen = 0) {
       if (event.type === 'resolve') open.delete(event.ref);
     }
     if (event.type === 'problem') open.add(event.event_id);
-    // The old format has no edges. Associate only an immediately adjacent
-    // decision with one unambiguous, subsequently resolved problem.
     const isSubagent = 'subagent' in event && !!event.subagent;
-    let related = false;
-    if (!parent && !isSubagent && !event.subtopic && event.type === 'decision' && previous?.type === 'problem' &&
-        open.size === 1 && closed.has(previous.event_id)) {
-      parent = nodes.get(previous.event_id);
-      related = true;
-    }
-
     let segment = parent?.segment ?? segments.at(-1);
     const name = (isSubagent ? segment?.name : event.subtopic ?? event.session) ?? '默认阶段';
     if (!segment || (!parent && name !== segment.name)) {
@@ -58,6 +49,18 @@ export function buildTree(events: StoredEvent[], seen = 0) {
         start: event.received_at, end: event.received_at,
       };
       segments.push(segment);
+    }
+
+    // Infer legacy links only within the chosen segment. A later resolve
+    // must never collapse a stage or move a decision to an earlier branch.
+    let related = false;
+    if (!parent && !isSubagent && !event.subtopic && event.type === 'decision' && previous?.type === 'problem' &&
+        (!event.session || event.session === previous.session) && open.size === 1 && closed.has(previous.event_id)) {
+      const problem = nodes.get(previous.event_id);
+      if (problem?.segment === segment) {
+        parent = problem;
+        related = true;
+      }
     }
     segment.end = event.received_at;
     const node: TreeNode = {

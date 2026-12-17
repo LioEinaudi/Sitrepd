@@ -42,7 +42,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let options = Args::parse(args, &["project"], &["all", "codex", "claude"])?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd-rust install-skill [--claude] [--codex] [--all] [--project 目录]"
+        "用法 sitrepd install-skill [--claude] [--codex] [--all] [--project 目录]"
     );
     let dir = if let Some(project) = options.get("project") {
         ensure!(!project.trim().is_empty(), "--project 目录不能为空。");

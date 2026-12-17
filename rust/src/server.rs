@@ -368,11 +368,15 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let mut endpoint =
         Endpoint::resolve(opts.get("port"), opts.get("data-dir"), None).context(START_ERROR)?;
     if temp {
-        endpoint.data_dir = tempfile::Builder::new()
-            .prefix("sitrepd-")
-            .tempdir()
-            .context(START_ERROR)?
-            .keep();
+        let mut dir = tempfile::Builder::new();
+        dir.prefix("sitrepd-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // init_data_dir cannot set the mode on an existing directory.
+            dir.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        endpoint.data_dir = dir.tempdir().context(START_ERROR)?.keep();
     }
     let port = endpoint.port;
     // Do not initialize credentials or open the database until the port is ours.

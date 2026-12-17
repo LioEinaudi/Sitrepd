@@ -2,9 +2,9 @@
 
 # Sitrepd · 帮助中心迁移演示
 
-在仓库根目录执行 `npm ci` 和 `npm run demo`（构建后也可用 `node dist/src/cli.js serve --temp --demo --seed`）。等终端显示 `已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。`，打开[本机项目树](http://127.0.0.1:4317/)，或通过深链接直达 `docs-move` 的 L2 任务执行画布 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move)。
+使用[独立可执行文件](README.md)运行 `sitrepd serve --temp --demo --seed`。在源码目录也可以运行 `npm ci` 和 `npm run demo`。等终端显示 `已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。`，打开[本机项目树](http://127.0.0.1:4317/)，或通过深链接直达 `docs-move` 的 L2 任务执行画布 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move)。
 
-默认演示新建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson)（15 条）与 [project-zh.ndjson](../../demo/project-zh.ndjson)（9 条）共 24 条中文自报事件，打开根地址默认进入「帮助中心迁移」L1 项目任务树，无需模型或人工答复。如需体验英文项目 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `npm run demo:en`（等价 `serve --temp --demo --seed --lang en`）。两套演示分别新建临时库，避免混合。样例语言与界面语言分开，右上角 `EN / 中` 切换界面语言（首次打开跟随浏览器语言并保存在 `sitrepd:lang`），Agent 汇报正文不翻译。
+默认演示新建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson)（15 条）与 [project-zh.ndjson](../../demo/project-zh.ndjson)（9 条）共 24 条中文自报事件，打开根地址默认进入「帮助中心迁移」L1 项目任务树，无需模型或人工答复。如需体验英文项目 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `sitrepd serve --temp --demo --seed --lang en`。两套演示分别新建临时库，避免混合。样例语言与界面语言分开，右上角 `EN / 中` 切换界面语言（首次打开跟随浏览器语言并保存在 `sitrepd:lang`），Agent 汇报正文不翻译。
 
 参考截图：[项目任务树（亮色）](project-map.png) · [项目任务树（暗夜）](project-map-dark.png) · [执行画布（亮色）](dashboard.png) · [执行画布（暗夜）](dashboard-dark.png)。
 
@@ -33,33 +33,33 @@
 
 ## 从空库分批演练
 
-如需观察中间状态与项目树逐步成形，在仓库根目录另开两个终端。终端一指定一个全新的演示目录，启动后打开[分批演练画布](http://127.0.0.1:4318/?task=docs-move)。
+如需观察中间状态与项目树逐步成形，将 `sitrepd` 加入 PATH，在仓库根目录另开两个终端。分批回放会读取仓库内的 NDJSON 文件，上述一键演示使用内嵌样例。终端一指定一个全新的演示目录，启动后打开[分批演练画布](http://127.0.0.1:4318/?task=docs-move)。
 
 ```sh
-npm run dev -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
+sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
 终端二分步执行以下命令。每次回放都会启动 MCP stdio 客户端，逐条调用 `report_event`，再用 `get_task` 读回任务状态。
 
 ```sh
 # 1. 标题匹配方案已舍弃，原问题仍未解决。等待超过 15 秒可观察静默提示
-npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --to 5
+sitrepd replay demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --to 5
 
 # 2. 重放原始结果，预期 seq=5、version=5、duplicate=true
-npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 5 --to 5
+sitrepd replay demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 5 --to 5
 
 # 3. 修复失效链接，派发三项验收
-npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 6 --to 8
+sitrepd replay demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 6 --to 8
 
 # 4. 三条路径都有结果，整项任务仍为 running。点击左上角未读数
-npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 9 --to 14
+sitrepd replay demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 9 --to 14
 
 # 5. 发布结案，两个采纳结果合流至第 15 条。画布出现一个新节点
-npm run replay -- demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 15
+sitrepd replay demo/fusion.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 15
 
 # 6. 补齐其余 3 个项目任务（docs-index、docs-suggest、docs-localize），
 #    然后点左上角“帮助中心迁移”面包屑查看完整的 L1 项目任务树
-npm run replay -- demo/project-zh.ndjson --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd replay demo/project-zh.ndjson --port 4318 --data-dir .sitrepd/walkthrough
 ```
 
 行号从 1 开始，包含两端。省略 `--from` 和 `--to` 即可全量回放。也可换成自己的 UTF-8 文件，每行一个 JSON 事件（支持在 16 KiB 上限内附带可选的 `project`、`parent_task`、`detail` 和 `files`）。使用 `--from` / `--to` 时注意两点适用场景：
@@ -74,9 +74,9 @@ npm run replay -- demo/project-zh.ndjson --port 4318 --data-dir .sitrepd/walkthr
 演练过程中或回放完成后，可在终端二使用统一 CLI 查看服务状态或输出结构化交接简报。
 
 ```sh
-node dist/src/cli.js status --port 4318 --data-dir .sitrepd/walkthrough
-node dist/src/cli.js resume docs-move --port 4318 --data-dir .sitrepd/walkthrough
-node dist/src/cli.js resume docs-localize --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd status --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd resume docs-move --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd resume docs-localize --port 4318 --data-dir .sitrepd/walkthrough
 ```
 
 `resume`（别名 `brief`，可选 `--json`）会拉取全量历史，汇总 `project`、`parent_task`、`base_version`、按阶段分组的采纳成果、已证伪路径（`docs-move` 中的 `#5`、`#14`）、未解问题、待回答及下一步（MCP `get_task` 则返回原始 `version` 和 `events`）。也可以配合独立的 `--workspace`、`--data-dir` 和 `--port` 直接试用 `start "<目标>" --project "<项目名>" --next "<第一步>"`、后续 `start ... --parent-task <父任务ID>`、`progress --detail ... --files ...` 与 `finish`，避免改动主仓库绑定或正式数据目录。
@@ -86,5 +86,5 @@ node dist/src/cli.js resume docs-localize --port 4318 --data-dir .sitrepd/walkth
 可在回放 `demo/fusion.ndjson` 至第 14 条后，在终端一按 Ctrl+C 停服，观察画布保留最后画面并提示断线。此时尝试回放第 15 条，适配器最多尝试 3 次后提示“未送达”。在终端一用相同端口和目录重启，等画布恢复连接，在终端二原样重发第 15 条（之后可继续回放 `demo/project-zh.ndjson` 补齐项目任务树）。
 
 ```sh
-npm start -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
+sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```

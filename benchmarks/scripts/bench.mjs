@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, cpus, platform, release, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,15 +8,17 @@ import { clients, sizes, seed, event, legacy } from './fixtures.mjs';
 
 const { values } = parseArgs({ options: {
   rounds:{type:'string',default:'3'}, out:{type:'string'}, smoke:{type:'boolean'},
-  only:{type:'string'}, max:{type:'string',default:'100000'},
+  max:{type:'string',default:'100000'},
 }});
 const smoke = !!values.smoke;
 const rounds = smoke ? 1 : Number(values.rounds);
 const counts = smoke ? [100] : sizes.filter(n=>n<=Number(values.max));
-const kinds = values.only ? [values.only] : ['ts','rust'];
-assert.ok(kinds.every(k=>['ts','rust'].includes(k)) && counts.length && Number.isSafeInteger(rounds) && rounds>0);
+assert.ok(counts.length && Number.isSafeInteger(rounds) && rounds>0);
 const out = values.out || (smoke?'smoke':'local');
 assert.match(out,/^[a-z0-9-]+$/);
+assert.notEqual(out, 'build', 'build.json is reserved for build.mjs');
+const results = new URL('../results/current/', import.meta.url);
+mkdirSync(results, { recursive:true });
 const ms = x => Number(x.toFixed(4));
 const timed = async fn => {
   const t=now();
@@ -104,6 +106,11 @@ async function run(api) {
       assert.equal(state.stage_count,1);
       assert.equal(state.subtopic,'Review');
     });
+    // The offline fixture must remain exactly replayable by the live writer.
+    const retry = event(id, n-1, 'e'+(seed+n-1));
+    assert.deepEqual(await post(retry), { status:200, data:{
+      task_id:id, event_id:retry.event_id, seq:n, version:n, duplicate:true,
+    } });
     const read=async after=>{
       const s=await get(id,after);
       assert.equal(s.events.length,n-(after||0));
@@ -158,7 +165,7 @@ async function run(api) {
   const batch=[];
   for (const count of (smoke?[8,10]:[200,100,1000,10000])) {
     const id='batch-'+count;
-    const start=api.sampler.mark();
+    const start=api.sampler?.mark();
     const result=await series(count,async i=>{
       const {status,data}=await post(event(id,i,'e'+i));
       assert.equal(status,200);
@@ -190,15 +197,13 @@ const temp=mkdtempSync(join(tmpdir(),'sitrepd-fixtures-'));
 try {
   const path=join(temp,'history.sqlite');
   const fixture=legacy(path,counts);
-  const report={ seed,fixture,counts,rounds,smoke,environment:{node:process.version,sqlite:process.versions.sqlite,
+  const report={ seed,fixture,counts,rounds,smoke,environment:{node:process.version,fixtureSQLite:process.versions.sqlite,
     os:platform()+' '+release(),arch:process.arch,cpu:cpus()[0].model,logical:cpus().length,ram:totalmem()},runs:[] };
   for(let r=1;r<=rounds;r++){
-    for (const kind of r%2?kinds:[...kinds].reverse()) {
-      console.log(new Date().toISOString(),kind,r,'start');
-      const result = await trial(kind,path,run);
-      report.runs.push({round:r,...result});
-      writeFileSync(new URL('../results/'+out+'.json',import.meta.url),JSON.stringify(report)+'\n');
-      console.log(kind,r,'ready ms',result.startup,'write/s',result.batch.at(-1).rate,'query/s',result.queries.rate);
-    }
+    console.log(new Date().toISOString(),'Sitrepd',r,'start');
+    const result = await trial(path,run,!smoke);
+    report.runs.push({round:r,...result});
+    writeFileSync(new URL(out+'.json',results),JSON.stringify(report)+'\n');
+    console.log('Sitrepd',r,'ready ms',result.startup,'write/s',result.batch.at(-1).rate,'query/s',result.queries.rate);
   }
 } finally { rmSync(temp,{recursive:true,force:true}); }

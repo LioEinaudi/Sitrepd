@@ -1,6 +1,6 @@
 //! The service owns a single connection. Keep the version check, event and
 //! snapshot in one transaction, even when a caller retries a lost receipt.
-use crate::protocol::{AppError, Snapshot, advance, branch_state, parse_payload};
+use crate::protocol::{AppError, Snapshot, advance, branch_state, parse_payload, stage_name};
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
@@ -37,7 +37,14 @@ impl From<rusqlite::Error> for AppError {
 
 pub struct Store {
     db: Connection,
-    legacy: HashMap<String, Snapshot>,
+    cache: HashMap<String, Recovery>,
+}
+
+// Complete v1 snapshots can have a stale handoff phase. Cache only that
+// field for normal tasks, so a run of unnamed reports never rescans history.
+enum Recovery {
+    Phase(u64, Option<String>),
+    Rebuilt(Box<Snapshot>),
 }
 
 impl Store {
@@ -65,7 +72,7 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
         Ok(Self {
             db,
-            legacy: HashMap::new(),
+            cache: HashMap::new(),
         })
     }
 
@@ -76,7 +83,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = snapshot(&tx, &mut self.legacy, task)?;
+        let previous = snapshot(&tx, &mut self.cache, task)?;
         let version = previous.as_ref().map_or(0, |s| s.version);
         let conflict = |code, message| AppError {
             version: Some(version),
@@ -122,7 +129,10 @@ impl Store {
         )?
         .execute(params![state.task_id, now, serialized])?;
         tx.commit()?;
-        self.legacy.remove(&state.task_id);
+        self.cache.insert(
+            state.task_id,
+            Recovery::Phase(state.version, state.subtopic.flatten()),
+        );
         Ok(receipt)
     }
 
@@ -136,7 +146,7 @@ impl Store {
     pub fn detail_json(&mut self, task: &str, after: u64) -> Result<Vec<u8>, AppError> {
         use serde::ser::{SerializeSeq, Serializer};
         let tx = self.db.transaction()?;
-        let state = snapshot(&tx, &mut self.legacy, task)?
+        let state = snapshot(&tx, &mut self.cache, task)?
             .ok_or_else(|| AppError::new(404, "TASK_NOT_FOUND", "未找到此任务"))?;
         let mut result = serde_json::to_value(state).map_err(|_| AppError::internal())?;
         let fields = result.as_object_mut().ok_or_else(AppError::internal)?;
@@ -179,7 +189,9 @@ impl Store {
         let mut rows = stmt.query([])?;
         let mut tasks = Vec::new();
         while let Some(row) = rows.next()? {
-            tasks.push(decode(&self.db, &mut self.legacy, &row.get::<_, String>(0)?)?.summary());
+            tasks.push(
+                decode(&self.db, &mut self.cache, &row.get::<_, String>(0)?, false)?.summary(),
+            );
         }
         Ok(Value::Array(tasks))
     }
@@ -239,34 +251,74 @@ fn stored_event(row: &Row<'_>) -> Result<Value, AppError> {
 
 fn snapshot(
     db: &Connection,
-    cache: &mut HashMap<String, Snapshot>,
+    cache: &mut HashMap<String, Recovery>,
     task: &str,
 ) -> Result<Option<Snapshot>, AppError> {
     let text: Option<String> = db
         .prepare_cached("SELECT snapshot FROM tasks WHERE task_id = ?")?
         .query_row([task], |row| row.get(0))
         .optional()?;
-    text.as_deref().map(|s| decode(db, cache, s)).transpose()
+    text.as_deref()
+        .map(|s| decode(db, cache, s, true))
+        .transpose()
 }
 
 fn decode(
     db: &Connection,
-    cache: &mut HashMap<String, Snapshot>,
+    cache: &mut HashMap<String, Recovery>,
     text: &str,
+    need_phase: bool,
 ) -> Result<Snapshot, AppError> {
     let mut state: Snapshot = serde_json::from_str(text).map_err(|_| AppError::internal())?;
     let legacy = state.subtopic.is_none();
+    let version = i64::try_from(state.version).map_err(|_| AppError::internal())?;
     if !legacy
         && state.stage_count.is_some()
         && state.problem_counts.is_some()
         && state.last_stage.is_some()
     {
+        // Task summaries don't expose the handoff phase.
+        if !need_phase {
+            return Ok(state);
+        }
+        // Older writers updated last_stage but ignored session for subtopic.
+        // A branch or an unnamed report can hide the last named main event.
+        // Preserve authoritative counts and never write repairs on a GET.
+        if state.last_event["subagent"].is_null()
+            && let Some(phase) = stage_name(&state.last_event)
+        {
+            state.subtopic = Some(Some(phase.to_owned()));
+            return Ok(state);
+        }
+        if let Some(Recovery::Phase(version, phase)) = cache.get(&state.task_id)
+            && *version == state.version
+        {
+            state.subtopic = Some(phase.clone());
+            return Ok(state);
+        }
+        let mut stmt = db.prepare_cached(
+            "SELECT payload FROM events WHERE task_id = ? AND seq <= ?
+             AND json_type(payload, '$.subagent') IS NULL
+             AND (json_type(payload, '$.subtopic') = 'text' OR json_type(payload, '$.session') = 'text')
+             ORDER BY seq DESC LIMIT 1",
+        )?;
+        let payload: Option<String> = stmt
+            .query_row(params![state.task_id, version], |r| r.get(0))
+            .optional()?;
+        if let Some(payload) = payload {
+            let event: Value = serde_json::from_str(&payload).map_err(|_| AppError::internal())?;
+            state.subtopic = Some(stage_name(&event).map(str::to_owned));
+        }
+        cache.insert(
+            state.task_id.clone(),
+            Recovery::Phase(state.version, state.subtopic.clone().flatten()),
+        );
         return Ok(state);
     }
-    if let Some(saved) = cache.get(&state.task_id)
+    if let Some(Recovery::Rebuilt(saved)) = cache.get(&state.task_id)
         && saved.version == state.version
     {
-        return Ok(saved.clone());
+        return Ok((**saved).clone());
     }
     state.stage_count = None;
     state.problem_counts = None;
@@ -275,27 +327,20 @@ fn decode(
     let mut stmt = db.prepare_cached(
         "SELECT payload, seq, received_at FROM events WHERE task_id = ? AND seq <= ? ORDER BY seq",
     )?;
-    let version = i64::try_from(state.version).map_err(|_| AppError::internal())?;
     let mut rows = stmt.query(params![state.task_id, version])?;
     while let Some(row) = rows.next()? {
         let event = stored_event(row)?;
         state.tally(&event);
-        if !legacy {
-            continue;
-        }
         if let Some(agent) = event["subagent"].as_str() {
             // Old finish events could carry a branch label but never had a next action.
-            if event["next"].is_string() {
+            if legacy && event["next"].is_string() {
                 branches.insert(agent.into(), branch_state(&event));
             }
         } else {
-            if let Some(phase) = event["subtopic"]
-                .as_str()
-                .or_else(|| event["session"].as_str())
-            {
+            if let Some(phase) = stage_name(&event) {
                 state.subtopic = Some(Some(phase.into()));
             }
-            if state.status == "running" && event["type"] != "finish" {
+            if legacy && state.status == "running" && event["type"] != "finish" {
                 state.actor = event["actor"]
                     .as_str()
                     .ok_or_else(AppError::internal)?
@@ -311,7 +356,10 @@ fn decode(
         state.tally(&state.last_event.clone());
     }
     state.subtopic.get_or_insert(None);
-    cache.insert(state.task_id.clone(), state.clone());
+    cache.insert(
+        state.task_id.clone(),
+        Recovery::Rebuilt(Box::new(state.clone())),
+    );
     Ok(state)
 }
 
@@ -334,6 +382,49 @@ mod tests {
         let before = store.list().unwrap();
         assert_eq!(store.report(event).unwrap_err().code, code);
         assert_eq!(store.list().unwrap(), before);
+    }
+
+    #[test]
+    fn canvas_totals_follow_the_spine_at_every_prefix() {
+        let mut store = memory();
+        let id = "docs-legacy";
+        let events = fixture();
+        for (index, (name, count)) in [
+            (None, 1),
+            (Some("默认阶段"), 1),
+            (None, 1),
+            (Some("阶段二"), 2),
+            (None, 3),
+            (Some("默认阶段"), 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut event = events[usize::from(index != 0)].clone();
+            event["event_id"] = format!("stage-{index}").into();
+            event["base_version"] = index.into();
+            if let Some(name) = name {
+                event["subtopic"] = name.into();
+            }
+            store.report(&event).unwrap();
+            assert_eq!(store.get(id, 0).unwrap()["stage_count"], count, "{index}");
+        }
+
+        let mut store = memory();
+        let mut events = events;
+        events[0]["session"] = "s1".into();
+        events[1]["subagent"] = "qa".into();
+        events[1]["session"] = "branch".into();
+        events[2]["session"] = "s1".into();
+        events[3]["session"] = "s2".into();
+        events[4]["parent_id"] = "e01".into();
+        events[5]["subtopic"] = "review".into();
+        events[6]["session"] = "answer".into();
+        events[7]["parent_id"] = "e06".into();
+        for (event, count) in events.iter().zip([1, 1, 1, 2, 2, 3, 3, 3]) {
+            store.report(event).unwrap();
+            assert_eq!(store.list().unwrap()[0]["stage_count"], count, "{event}");
+        }
     }
 
     #[test]
@@ -505,7 +596,7 @@ mod tests {
             store.report(event).unwrap();
         }
         let id = "docs-legacy";
-        assert!(store.get(id, 3).unwrap().get("subtopic").is_none());
+        assert_eq!(store.get(id, 3).unwrap()["subtopic"], "phase");
         store.db.execute_batch("UPDATE tasks SET snapshot = json_set(
             json_remove(snapshot, '$.subtopic', '$.subagent_states', '$.last_stage', '$.problem_counts'),
             '$.actor', 'worker', '$.next', 'wrong')").unwrap();
@@ -529,6 +620,56 @@ mod tests {
         store.report(&events[3]).unwrap();
         assert_eq!(store.get(id, 4).unwrap()["subtopic"], "phase");
         assert_ne!(raw(&store), old);
+    }
+
+    #[test]
+    fn repair_session_phase_on_cold_read_without_recounting_or_rewriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "docs-legacy";
+        let raw = |s: &Store| {
+            s.db.query_row("SELECT snapshot FROM tasks", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        for (name, stale) in [("null", None), ("stale", Some("Phase 1"))] {
+            let path = dir.path().join(name);
+            let mut store = Store::open(&path, false).unwrap();
+            let mut events = fixture();
+            // In the stale case an unnamed main problem starts a default
+            // frame but keeps s2 active. In the null case only branches follow.
+            if let Some(old) = stale {
+                events[0]["subtopic"] = old.into();
+            } else {
+                events[2]["subagent"] = "qa".into();
+            }
+            events[1]["session"] = "s2".into();
+            events[3]["subagent"] = "qa".into();
+            events[3]["session"] = "branch".into();
+            for event in &events[..4] {
+                store.report(event).unwrap();
+            }
+            store.db.execute(
+                "UPDATE tasks SET snapshot=json_set(snapshot, '$.subtopic', ?1, '$.stage_count', 9)",
+                [stale],
+            ).unwrap();
+            let old = raw(&store);
+            drop(store);
+
+            let mut store = Store::open(&path, false).unwrap();
+            for cursor in [crate::protocol::MAX_SAFE, 0] {
+                let task = store.get(id, cursor).unwrap();
+                assert_eq!(task["subtopic"], "s2");
+                assert_eq!(task["stage_count"], 9);
+            }
+            assert_eq!(store.report(&events[3]).unwrap()["duplicate"], true);
+            assert_eq!(raw(&store), old);
+            store.report(&events[4]).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&raw(&store)).unwrap()["subtopic"],
+                "s2"
+            );
+        }
     }
 
     #[test]

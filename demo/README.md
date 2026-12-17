@@ -2,9 +2,9 @@ English | [简体中文](../docs/zh/demo.md)
 
 # Sitrepd · Help Center Migration Demo
 
-Run `npm ci` and `npm run demo:en` (or `node dist/src/cli.js serve --temp --demo --seed --lang en` after `npm run build`) from the repository root. Wait until the terminal prints `Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.`, then open the [local Project Task Map](http://127.0.0.1:4317/) or jump directly to `docs-move`'s L2 Execution Canvas at [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move).
+Run `sitrepd serve --temp --demo --seed --lang en` with the [standalone executable](../README.md). From a source checkout you can also run `npm ci` and `npm run demo:en`. Wait until the terminal prints `Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.`, then open the [local Project Task Map](http://127.0.0.1:4317/) or jump directly to `docs-move`'s L2 Execution Canvas at [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move).
 
-`npm run demo:en` creates a fresh temporary store and replays all 24 English self-reported events from [`project-en.ndjson`](project-en.ndjson) over MCP with no LLM or human input required. Opening the root URL lands on the **Help Center Migration** L1 Project Task Map by default. To run the Chinese project (**帮助中心迁移**, 15 events from [`fusion.ndjson`](fusion.ndjson) plus 9 from [`project-zh.ndjson`](project-zh.ndjson)), run `npm run demo`, which uses its own fresh temporary store so datasets never mix. Sample data language and UI language are independent: the UI follows your browser language on first open (saved in `sitrepd:lang`) and switches via the top-right `EN / 中` button without translating agent reports.
+The demo creates a fresh temporary store and replays all 24 English self-reported events from [`project-en.ndjson`](project-en.ndjson) over MCP with no LLM or human input required. Opening the root URL lands on the **Help Center Migration** L1 Project Task Map by default. To run the Chinese project (**帮助中心迁移**, 15 events from [`fusion.ndjson`](fusion.ndjson) plus 9 from [`project-zh.ndjson`](project-zh.ndjson)), run `sitrepd serve --temp --demo --seed`, which uses its own fresh temporary store so datasets never mix. Sample data language and UI language are independent: the UI follows your browser language on first open (saved in `sitrepd:lang`) and switches via the top-right `EN / 中` button without translating agent reports.
 
 Reference screenshots: [Project Map (Light)](../docs/project-map.png) · [Project Map (Dark)](../docs/project-map-dark.png) · [Execution Canvas (Light)](../docs/dashboard.png) · [Execution Canvas (Dark)](../docs/dashboard-dark.png).
 
@@ -33,12 +33,12 @@ Try navigating with the keyboard by clicking result `#10` inside `#8`'s comparis
 
 ## Step-by-Step Replay from an Empty Store
 
-To watch live updates, unread counters, silence warnings, idempotent retries, and project tree assembly unfold in real time, open two terminals at the repository root.
+To watch live updates, unread counters, silence warnings, idempotent retries, and project tree assembly unfold in real time, open two terminals at the repository root with `sitrepd` on PATH. The interactive replay commands read the checked-in NDJSON files. The seeded demo above embeds them.
 
 In **Terminal 1**, start Sitrepd with a fresh demo directory and a 15-second silence threshold, then open [`http://127.0.0.1:4318/?task=docs-move`](http://127.0.0.1:4318/?task=docs-move).
 
 ```sh
-npm run dev -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
+sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
 In **Terminal 2**, replay `demo/project-en.ndjson` in batches. Each invocation launches a real MCP stdio client, calls `report_event` line by line, and verifies state with `get_task`.
@@ -46,25 +46,25 @@ In **Terminal 2**, replay `demo/project-en.ndjson` in batches. Each invocation l
 ```sh
 # 1. Title-matching option is dropped while original problem #3 remains open.
 #    Wait >15 seconds to observe the agent-silence banner.
-npm run replay -- demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --to 5
+sitrepd replay demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --to 5
 
 # 2. Idempotent retry of line 5 returns seq=5, version=5, duplicate=true.
-npm run replay -- demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 5 --to 5
+sitrepd replay demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 5 --to 5
 
 # 3. Fix broken links (#6-#7) and dispatch three parallel QA tracks (#8).
-npm run replay -- demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 6 --to 8
+sitrepd replay demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 6 --to 8
 
 # 4. All three sub-agents report outcomes while docs-move is still running.
 #    Click the unread badge in the top-left corner to mark nodes 1-14 read.
-npm run replay -- demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 9 --to 14
+sitrepd replay demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 9 --to 14
 
 # 5. Final release (#15) merges both adopted QA branches and shows +1 new on docs-move.
 #    Pass --to 15 so lines 16-24 wait for the next step.
-npm run replay -- demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 15 --to 15
+sitrepd replay demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 15 --to 15
 
 # 6. Replay the remaining 3 project tasks (docs-index, docs-suggest, docs-localize),
 #    then click the top-left Help Center Migration breadcrumb to inspect the full L1 Project Task Map.
-npm run replay -- demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 16
+sitrepd replay demo/project-en.ndjson --port 4318 --data-dir .sitrepd/walkthrough --from 16
 ```
 
 Line numbers are 1-based and inclusive. Omit `--from` and `--to` to replay an entire file, or supply your own UTF-8 NDJSON file with one JSON event per line (including optional `project`, `parent_task`, `detail`, and `files` fields within the 16 KiB limit). Keep two `--from` / `--to` rules in mind for multi-task files:
@@ -79,9 +79,9 @@ Replaying identical bytes returns the original `seq` with `duplicate: true`, whi
 At any point during or after the walkthrough, inspect the service status or print a structured handover brief from **Terminal 2** using the unified CLI.
 
 ```sh
-node dist/src/cli.js status --port 4318 --data-dir .sitrepd/walkthrough
-node dist/src/cli.js resume docs-move --port 4318 --data-dir .sitrepd/walkthrough
-node dist/src/cli.js resume docs-localize --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd status --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd resume docs-move --port 4318 --data-dir .sitrepd/walkthrough
+sitrepd resume docs-localize --port 4318 --data-dir .sitrepd/walkthrough
 ```
 
 `resume` (alias `brief`, optional `--json`) fetches full history and prints `project`, `parent_task`, `base_version`, grouped adopted achievements by stage, falsified paths (`#5`, `#14` in `docs-move`), unresolved problems, pending questions, and `next` (whereas MCP `get_task` returns raw `version` and `events`). You can also try direct CLI reporting (`start "<goal>" --project "<name>" --next "<first step>"`, follow-up `start ... --parent-task <id>`, `progress --detail ... --files ...`, `finish`) with an isolated `--workspace`, `--data-dir`, and `--port` without modifying your main repository binding or data store.
@@ -95,7 +95,7 @@ After replaying through line 14, press `Ctrl+C` in **Terminal 1** to stop the se
 3. Restart the service in **Terminal 1** using the exact same port and data directory.
 
 ```sh
-npm start -- --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
+sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
 4. Wait for the canvas indicator to reconnect, then re-run `--from 15 --to 15` verbatim in **Terminal 2** to complete `docs-move` (and run `--from 16` if you want to load the remaining 3 tasks).

@@ -91,7 +91,7 @@ fn connect(options: &Args, pointer: Option<&Pointer>) -> Result<Client> {
 async fn online(client: &Client) -> Result<()> {
     ensure!(
         daemon::get_health(&client.endpoint).await?.is_some(),
-        "服务离线，请先执行 sitrepd-rust up。"
+        "服务离线，请先执行 sitrepd up。"
     );
     Ok(())
 }
@@ -159,8 +159,12 @@ fn task_name(dir: &Path) -> String {
     format!("{prefix}-{:06x}", rand::random::<u32>() & 0xffffff)
 }
 
-fn phase(task: &Value) -> Option<&str> {
-    resume::current_subtopic(task).filter(|s| valid_text(s, 64))
+fn phase<'a>(task: &'a Value, fallback: Option<&'a str>) -> Option<&'a str> {
+    // A long legacy session supersedes the binding but cannot be sent as
+    // subtopic. Filter after selecting the authoritative phase.
+    resume::current_subtopic(task)
+        .or(fallback)
+        .filter(|s| valid_text(s, 64))
 }
 
 async fn submit(
@@ -199,8 +203,12 @@ async fn submit(
                     )
                     .await?;
                 event["base_version"] = state["version"].clone();
-                if inherit && let Some(stage) = phase(&state) {
-                    event["subtopic"] = stage.into();
+                if inherit {
+                    if let Some(stage) = phase(&state, event["subtopic"].as_str()) {
+                        event["subtopic"] = stage.into();
+                    } else if let Some(fields) = event.as_object_mut() {
+                        fields.shift_remove("subtopic");
+                    }
                 }
                 event = parse_event(&event)?;
             }
@@ -319,9 +327,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         Some(id) => id.to_owned(),
         None if start => task_name(&absolute(Path::new(ws.unwrap_or(".")))?),
         None => binding
-            .context(
-                "请提供 --task、设置 SITREPD_TASK，或先用 sitrepd-rust use <task_id> 绑定工作区。",
-            )?
+            .context("请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。")?
             .task_id
             .clone(),
     };
@@ -372,7 +378,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         .unwrap_or("agent");
     let subtopic = stage.or_else(|| match original {
         Some(event) => event["subtopic"].as_str(),
-        None => phase(&state).or_else(|| binding?.subtopic.as_deref()),
+        None => phase(&state, binding.and_then(|p| p.subtopic.as_deref())),
     });
     let text = prompted
         .as_ref()
@@ -491,7 +497,7 @@ async fn after_start(
                 event["project"].as_str(),
             )
         }) {
-            bail!("任务已创建，工作区绑定失败。{err} 请用 sitrepd-rust use {id} 重新绑定。");
+            bail!("任务已创建，工作区绑定失败。{err} 请用 sitrepd use {id} 重新绑定。");
         }
     }
     if let Ok(pin) = env::var("SITREPD_TASK")
@@ -530,7 +536,7 @@ async fn select_active(client: &Client, as_json: bool) -> Result<Option<String>>
     if as_json {
         println!("{}", json!({"tasks":choices}));
     } else {
-        println!("请用 sitrepd-rust resume <task_id> 指定任务。");
+        println!("请用 sitrepd resume <task_id> 指定任务。");
         task_list(choices);
     }
     Ok(None)
@@ -560,7 +566,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
             } else {
                 !opts.has("actor") && !opts.has("subtopic")
             },
-        "用法 sitrepd-rust use <task_id> 或 sitrepd-rust resume [task_id] [--compact [--recent N] | --full] [--json]"
+        "用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--compact [--recent N] | --full] [--json]"
     );
     let ws = opts.get("workspace");
     let target = pinned(opts.pos.first().map(String::as_str), false)?;
@@ -600,7 +606,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
             opts.get("actor")
                 .or_else(|| task["actor"].as_str())
                 .unwrap_or_default(),
-            opts.get("subtopic").or_else(|| phase(&task)),
+            opts.get("subtopic").or_else(|| phase(&task, None)),
             task["project"].as_str(),
         )?;
         println!(
@@ -654,6 +660,9 @@ mod tests {
         let session = "x".repeat(128);
         let state = json!({"last_event":{"session":session}});
         assert_eq!(resume::current_subtopic(&state), Some(session.as_str()));
-        assert!(phase(&state).is_none());
+        assert!(phase(&state, Some("stale")).is_none());
+        let boundary = "x".repeat(64);
+        let state = json!({"subtopic":boundary, "last_event":{"subagent":"qa","session":"other"}});
+        assert_eq!(phase(&state, Some("old")), Some(boundary.as_str()));
     }
 }

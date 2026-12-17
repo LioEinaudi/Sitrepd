@@ -4,6 +4,8 @@
 
 服务只接受 Agent 主动提交的结构化事实。Sitrepd CLI 与 MCP stdio 适配器统一通过本机 HTTP 接口和 `write.token` 通信，共享同一套 v1 校验规则。两个 MCP 工具的参数都是扁平 JSON 对象，成功时读取 `structuredContent`，失败时 `isError=true` 并读取 `structuredContent.error`。`content` 同时携带文本 JSON，便于只支持文本的宿主使用。
 
+HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由有效的 Unicode 标量值组成。非法 UTF-8 或未配对的 UTF-16 代理项转义（例如 `\uD800`）返回 `400 INVALID_JSON`。合法代理对可正常提交，字段长度按两个 UTF-16 码元计算。
+
 ## report_event
 
 ```json
@@ -37,7 +39,7 @@
 | `project` | 仅 `start` | 所属项目的短名称（最长 64 UTF-16，CLI 用 `--project <项目名>`），用于在 L1 项目任务树中分组。区别于指定目录路径的 `sitrepd install-skill --project <目录>` |
 | `parent_task` | 仅 `start` | 同服务中已存在的前置任务 ID（CLI 用 `--parent-task <task_id>`），用于 L1 项目任务树的跨任务连线。双方都写 `project` 时须属于同一项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`。区别于任务内的 `parent_id`（`--parent`） |
 | `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中英文（CLI 用 `--subtopic`）。L2 任务执行画布按主干连续阶段用紧致 SVG 虚线包边，阶段标题只显示名称和时间。分支节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，`subagent` 事件不改变主干阶段。CLI 显式切换主干阶段仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段 |
-| `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。缺少 `subtopic` 时回退使用该值，两者都缺少时归入默认阶段 |
+| `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。主干优先采用 `subtopic`，缺省时使用 `session`。两者都缺省时，未挂接的事件进入默认阶段，与相邻显式命名为“默认阶段”的事件共用阶段框。交接仍沿用最近一次命名的主干阶段。CLI 只会将不超过 64 个 UTF-16 码元的阶段名写入 `subtopic`。 |
 | `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。关键里程碑、问题、方案决策、修复与结案强烈推荐写 2–4 句，在 L3 节点详情中以纯文本展示 |
 | `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
 | `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案。区别于跨任务 `parent_task` |
@@ -48,7 +50,7 @@
 
 **分支结局与任务状态分开记录。** 仅标记 `adopted` 或 `dropped` 不会关闭任何问题。每条 `problem` 都需要独立的 `resolve` 和复测依据。舍弃一种方案后可以继续试其他方案，整项任务确定失败时才提交 `finish` 和 `result: "failed"`。
 
-默认中文演示 `npm run demo` 加载中文项目**帮助中心迁移**，包含 [demo/fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [demo/project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条，共 24 条模拟事件和 4 个任务（`docs-move` → `docs-index` → `docs-localize`，另由 `docs-move` 分出取消实验 `docs-suggest`）。其中 `docs-move` 包含 15 个节点和 3 个阶段，展示了任务内分叉与并行。
+默认中文演示 `sitrepd serve --temp --demo --seed` 加载中文项目**帮助中心迁移**，包含 [demo/fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [demo/project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条，共 24 条模拟事件和 4 个任务（`docs-move` → `docs-index` → `docs-localize`，另由 `docs-move` 分出取消实验 `docs-suggest`）。其中 `docs-move` 包含 15 个节点和 3 个阶段，展示了任务内分叉与并行。
 
 - 在**修复失效链接**阶段，`e04` 和 `e06` 的 `parent_id` 都是 `e03`。按标题跳转出错的结果 `e05` 指向 `e04`，结局为 `dropped`。按编号跳转的修复 `e07` 以 `parent_id="e06"` 连接方案，以 `ref="e03"` 关闭原问题。
 - 在**并行验收与发布**阶段，`e08` 派发三项检查，`e09`、`e11`、`e13` 均指向 `e08`。各自的结果 `e10`、`e12`、`e14` 分别指向对应的检查节点。链接检查和图片核验被采纳，共同连入 `e15`。模糊搜索扩展词被舍弃，分支在 `e14` 结束。
@@ -141,7 +143,7 @@
 
 ## 本机 HTTP 接口
 
-- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。`up` 和 `status` 同时展示版本和指纹，发现任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
+- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（编译时根据 Rust 源码、构建输入与 Web 资源生成的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。`up` 和 `status` 同时展示版本和指纹，发现任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
 - `GET /api/tasks` 返回任务列表摘要、服务时间、静默阈值、模拟标记和服务实例 ID。每条摘要含 `task_id`、`goal`、`actor`、`version`、`status`、`started_at`、`updated_at`、可选 `project`、可选 `parent_task`、`next`、`stage_count`、数字 `open_problems`、数字 `closed_problems`，以及仅 `done` 时返回且最多 120 字符的可选 `evidence`。旧版 v1 快照只读兼容，SQLite `user_version` 维持 `1`、无迁移。重启后页面重新读取当前任务历史，避免拼接恢复前的旧记录。
 - `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version`、`stage_count`、`problem_counts`、数组形态的 `open_problems`、可选 `subagent_states` 与增量 `events`）、画布轮询以及 `sitrepd resume`（`resume` 不带 `after_seq`，获取全部历史）。路径参数按 URL 编码，旧快照只读兼容（SQLite `user_version` 维持 `1`、无迁移）。
 - `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。CLI 后续上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK` > 匹配服务的工作区指针，仅在实际采用无效环境值时报错。显式 `--task` 或 `SITREPD_TASK` 固定任务的后续上报独立选择服务且不继承指针字段，完整 CLI 解析与重试规则见 [README](./README.md) 与[宿主接入说明](./hosts.md)。`start` 永远忽略 `SITREPD_TASK`（即使无效也不阻止），仅显式 `--task` 指定 ID，否则总是新建。若 `SITREPD_TASK` 不同会输出提醒（仅影响后续上报与 `resume`），且绝不根据指针选服务或复用任务 ID。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`。

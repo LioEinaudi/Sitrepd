@@ -1,4 +1,4 @@
-//! Serve the same static files and compiled ES modules as the Node backend.
+//! Serve only embedded static files and compiled Web modules.
 //! Never interpret a request path as a path on the host filesystem.
 
 type Asset = (&'static str, &'static [u8]);
@@ -59,6 +59,7 @@ pub fn find(path: &str) -> Option<Asset> {
                 "timing",
                 "topic-rail",
                 "tree",
+                "types",
                 "ui",
             );
         }

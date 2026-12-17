@@ -2,9 +2,21 @@
 
 # Sitrepd 画布与服务验证记录
 
-## [Rust 迁移验证](../rust-migration.md#verification-commands)
+## [Sitrepd v0.3.0 验证](../rust-migration.md#verification-commands)
 
-2026-12-16 在 Windows 上，`npm test` 通过 125 项测试，`npm run test:browser` 通过 27 项测试，`npm run test:rust` 通过 28 项单元测试、3 项集成测试、63 项黑盒测试与 27 项浏览器测试。两端均无失败或跳过。
+2026-12-17 在 Windows x64 本机执行，使用临时数据目录和非默认回环端口，无跳过。
+
+| 命令 | 结果 |
+|---|---|
+| `npm run build` | 成功生成内嵌 Web 模块、演示和 Skill 的 Rust Release 程序 |
+| `cargo fmt` 与全目标 Clippy | 通过，警告视为错误 |
+| `npm test` | 34 项原生单测、3 项生命周期测试、130 项 Node 测试全部通过 |
+| `npm run test:browser` | 27 项 Playwright 测试通过，使用程序内嵌的画布 |
+| `node benchmarks/scripts/bench.mjs --smoke` | 通过，包含共享任务与独立任务的写入回读 |
+
+[兼容性测试](../../rust/tests/compat.test.mjs)使用 v0.2.0 合成样本，验证停机副本接管、旧快照恢复、幂等、事件载荷字节和错误契约。[独立运行测试](../../rust/tests/standalone.test.mjs)只复制可执行文件，将 PATH 限制为临时目录，逐字节比对 Web 资源和已安装的 Skill。并发启动回归测试连续 30 轮通过。[CI 矩阵](../../.github/workflows/ci.yml)配置了三个系统，此处结果仅覆盖本机 Windows。
+
+2026-12-16 双后端阶段使用独立的验证套件。品牌更新后实测通过 125 项 TypeScript 测试、27 项浏览器测试，以及 Rust 侧 28 项单测、3 项生命周期测试、63 项黑盒和 27 项浏览器测试。
 
 ## Phase 3 历史记录
 

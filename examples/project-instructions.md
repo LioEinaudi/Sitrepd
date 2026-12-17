@@ -10,7 +10,7 @@
 - **关闭追踪与围栏** — 持续追踪直到 `sitrepd untrack` 移除 `.sitrepd/current.json`，全部历史保留。`sitrepd init` 可在 `AGENTS.md` 与 `CLAUDE.md` 写入或更新精简围栏，支持 `--dry-run` 预览。
 
 ### 通道、命令与指针边界
-- **统一通道与建单** — 主 Agent 与子 Agent 均可用 Sitrepd CLI（跨仓库用 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP（`report_event`、`get_task`）走本机 HTTP 与 `write.token` 上报。建单用 `sitrepd start <目标> --next <第一步>`，切任务用 `sitrepd use <task_id>`，并行任务用 `start --no-bind` 配新 `--task` 保留主绑定。
+- **统一通道与建单** — 主 Agent 与子 Agent 均可用 Sitrepd CLI（不在 PATH 时用 `/path/to/sitrepd`）或 MCP（`report_event`、`get_task`）走本机 HTTP 与 `write.token` 上报。建单用 `sitrepd start <目标> --next <第一步>`，切任务用 `sitrepd use <task_id>`，并行任务用 `start --no-bind` 配新 `--task` 保留主绑定。
 - **身份与服务隔离** — 显式传 `--task` 或设进程 `SITREPD_TASK`（仅用于 CLI，MCP 直接传 `task_id`）时，绝不从指针继承端口、数据目录、`actor` 或阶段。`start` 始终忽略旧 `SITREPD_TASK`，未显式传 `--task` 时总是新建任务 ID，也不从指针选服务。
 - **子代理隔离** — CLI 带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止从共享指针推断。子代理只允许 `progress`、`problem`、`decision` 与 `resolve`，给 `ask`、`answer`、`finish` 加 `subagent` 会返回 `403 SUBAGENT_FORBIDDEN`。子代理不改主干 `actor`、`next` 与 `subtopic`，未解分支问题仍阻止 `done`，待答、汇总与结案归主 Agent。
 

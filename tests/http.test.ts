@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
-import { readToken } from '../src/config.js';
-import { startService } from './backend.js';
+import { startService, readToken } from './backend.js';
 
 const first = {
   v: 1, task_id: 'http:demo', event_id: 'e1', base_version: 0, actor: 'test',
@@ -76,14 +76,23 @@ async function serviceFor(t: TestContext) {
       await denied(400, 'INVALID_EVENT', { body: JSON.stringify({ ...first, ...fields }) });
     }
   };
-  return { port, send, json, denied, rejectAccidentalSecret };
+  return { port, pid: service.pid, send, json, denied, rejectAccidentalSecret };
 }
 
 test('仅监听指定回环地址，限制 Host、Origin 与浏览器读写范围', async t => {
-  const { port, json, denied, rejectAccidentalSecret } = await serviceFor(t);
-  // A wildcard listener would also answer at 127.0.0.2. No credentials in this probe.
-  await assert.rejects(fetch(`http://127.0.0.2:${port}/`, { signal: AbortSignal.timeout(5000) }),
-    (error: NodeJS.ErrnoException) => (error.cause as NodeJS.ErrnoException)?.code === 'ECONNREFUSED');
+  const { port, pid, json, denied, rejectAccidentalSecret } = await serviceFor(t);
+  if (process.platform === 'darwin') {
+    // macOS lo0 need not have a second IPv4 alias. Inspect only this fixture's
+    // listener: refusal on ::1 alone cannot rule out an IPv4 wildcard bind.
+    const sockets = execFileSync('/usr/sbin/lsof', [
+      '-nP', '-a', '-p', String(pid), '-iTCP:' + port, '-sTCP:LISTEN', '-Fn',
+    ], { encoding: 'utf8', timeout: 5000 });
+    assert.deepEqual(sockets.split(/\r?\n/).filter(line => line.startsWith('n')), ['n127.0.0.1:' + port]);
+  } else {
+    // A wildcard listener would answer at 127.0.0.2. No credentials in this probe.
+    await assert.rejects(fetch(`http://127.0.0.2:${port}/`, { signal: AbortSignal.timeout(5000) }),
+      (error: NodeJS.ErrnoException) => (error.cause as NodeJS.ErrnoException)?.code === 'ECONNREFUSED');
+  }
   const origin = `http://127.0.0.1:${port}`;
   const host = `localhost:${port}`;
   await json('/api/tasks', 200, { headers: { host, origin: 'http://' + host, 'sec-fetch-site': 'same-origin' } });
@@ -137,6 +146,9 @@ test('类型、白名单、UTF-8、定长或分块超限均被拒绝，历史和
   const body = JSON.stringify(next);
   await denied(415, 'CONTENT_TYPE', { body, headers: { 'content-type': 'text/plain' } });
   await denied(400, 'INVALID_JSON', { body: '{' });
+  for (const text of ['\uD800', '\uDC00']) {
+    await denied(400, 'INVALID_JSON', { body: JSON.stringify({ text }) });
+  }
   const invalid = Buffer.from(JSON.stringify({ ...next, text: '~' }));
   invalid[invalid.indexOf('~')] = 0xff;
   await denied(400, 'INVALID_JSON', { body: invalid });

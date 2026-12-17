@@ -276,12 +276,14 @@ async fn ensure_with_stale(endpoint: &Endpoint, stale: u64) -> Result<Value> {
     let mut child = launch(endpoint, stale)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
+        // Observe exit first. A refusal seen before a rival binds can be stale
+        // by the time our child loses the bind race and exits.
+        let exited = child.try_wait()?.is_some();
         let info = probe(
             endpoint,
             (deadline - Instant::now()).max(Duration::from_millis(1)),
         )
         .await?;
-        let exited = child.try_wait()?.is_some();
         // A competing launcher may have won. Wait for our losing child to
         // exit before declaring success so it can't bind after a later down.
         if let Some(info) = info
@@ -443,7 +445,7 @@ fn print_health(info: &Value) {
     );
     if info["version"] != VERSION || info["build"] != BUILD {
         println!(
-            "⚠ 守护进程版本或构建指纹与 CLI {VERSION} ({BUILD}) 不一致，请使用相同的端口和数据目录执行 sitrepd-rust restart。"
+            "⚠ 守护进程版本或构建指纹与 CLI {VERSION} ({BUILD}) 不一致，请使用相同的端口和数据目录执行 sitrepd restart。"
         );
     }
 }

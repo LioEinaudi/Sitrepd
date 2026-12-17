@@ -253,7 +253,8 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #lang-toggle { font-size: 13px; font-weight: 650 }
 #hud-top-left { max-width: min(800px, calc(100vw - 650px)) }
 .task-pill { min-width: 0; gap: 11px; padding-inline: 8px 14px }
-#project-back { flex: none; min-width: 40px; max-width: 32%; color: var(--sky); font-weight: 600; border-radius: 22px }
+/* Reserve the back target first. The project label gets spare space after the task ID. */
+#project-back { flex: 1 0 40px; min-width: 40px; max-width: 32%; color: var(--sky); font-weight: 600; border-radius: 22px }
 #project-back span, .project-title b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 #project-back[hidden] + .crumb-slash { display: none }
 .crumb-slash, .map-label { color: var(--sub) }
@@ -263,8 +264,12 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #task-summary[aria-expanded=true] { background: var(--hover) }
 #task-name { min-width: 0 }
 #task-name b { font-size: 14px; max-width: 155px; flex-shrink: 0 }
+@media (width > 1100px) {
+  /* Leave room for the 8px status dot and both 8px gaps even when the goal collapses. */
+  #project-back:not([hidden]) ~ #task-summary #task-name b { max-width: min(155px, 100% - 24px) }
+}
 #task-name .goal { color: var(--sub); max-width: 235px }
-#demo { background: var(--bg); color: var(--sub); padding: 1px 6px; border-radius: 5px; font-size: 12px }
+#demo { flex: none; background: var(--bg); color: var(--sub); padding: 1px 6px; border-radius: 5px; font-size: 12px }
 #unread { flex: none; padding: 3px 7px; font-weight: 600; font-size: 12px; border-radius: 15px }
 #unread:hover { background: color-mix(in srgb, var(--teal) 11%, transparent) }
 #connection { width: 7px; height: 7px; border: 1px solid currentColor; background: transparent; color: var(--sub) }
@@ -449,7 +454,7 @@ button.primary { padding-inline: 18px }
   .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 11px; gap: 7px }
   #hud-top-left { max-width: calc(100vw - 538px) }
   .task-pill:has(#project-back:not([hidden])) { gap: 2px; padding-inline: 4px }
-  #project-back { max-width: 26%; min-width: 26px; padding-inline: 2px; gap: 3px }
+  #project-back { max-width: 26%; padding-inline: 2px; gap: 3px }
   #project-back:not([hidden]) ~ #task-summary { padding-inline: 2px }
   #project-back:not([hidden]) ~ #unread { padding-inline: 3px }
   #task-name { gap: 5px }
@@ -479,6 +484,9 @@ button.primary { padding-inline: 18px }
   }
   #minimap { bottom: calc(200% + 13px) }
   #subtopics .subtopic-go { max-width: 122px; padding-inline: 6px; font-size: 12px }
+}
+@media (540px < width <= 759px) {
+  #project-back:not([hidden]) ~ #task-summary #task-name b { flex-shrink: 0 }
 }
 @media (max-width: 740px) {
   #node-inspector {
@@ -524,6 +532,7 @@ button.primary { padding-inline: 18px }
   .single-date .range-end { display: none }
 }
 @media (max-width: 460px) {
+  .task-pill:has(#project-back:not([hidden])) #demo { display: none }
   #hud-top-right { max-width: calc(100vw - 20px) }
   .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 8px; gap: 5px }
   .module-name { display: none }
@@ -540,7 +549,6 @@ button.primary { padding-inline: 18px }
   .notices { width: 100% }
 }
 @media (max-width: 380px) {
-  .task-pill:has(#project-back:not([hidden])) #demo { display: none }
   .zoom-controls .divider { display: none }
   .zoom-controls button, .zoom-controls #camera-toggle { min-width: 22px; padding: 0 3px }
   #zoom-value { min-width: 36px; font-size: 12px }

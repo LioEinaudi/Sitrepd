@@ -1,9 +1,9 @@
-import type { StoredEvent, TaskState } from '../src/protocol.js';
+import type { StoredEvent, TaskState } from './types.js';
 import { t } from './i18n.js';
 import { stamp } from './timing.js';
 
 export type Detail = TaskState & { events: StoredEvent[]; instance: string };
-export type { TaskSummary as Summary } from '../src/protocol.js';
+export type { TaskSummary as Summary } from './types.js';
 type Child = string | Node | undefined | null | false;
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, css = '', ...children: Child[]) {

@@ -1,4 +1,4 @@
-import type { StoredEvent } from '../src/protocol.js';
+import type { StoredEvent } from './types.js';
 import { t } from './i18n.js';
 import { curve, type Box, type Edge, type Frame, type Tile } from './layout.js';
 import { isBranch, type TreeNode } from './tree.js';

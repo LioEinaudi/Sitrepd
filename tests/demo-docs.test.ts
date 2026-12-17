@@ -6,7 +6,9 @@ import { test } from 'node:test';
 test('Sitrepd 保留小写 npm 包名与 CLI 入口', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.equal(pkg.name, 'sitrepd');
-  assert.equal(pkg.bin.sitrepd, './dist/src/cli.js');
+  assert.equal(pkg.bin.sitrepd, './scripts/sitrepd.mjs');
+  assert.equal(pkg.version, '0.3.0');
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), []);
 });
 
 for (const [lang, root, images, sample] of [

@@ -1,4 +1,4 @@
-import { parseEvent, type ReportEvent } from '../src/protocol.js';
+import type { ReportEvent } from '../web/types.js';
 
 // An anonymized replay of the 25-report timeline. Preserve arrival order,
 // parent/ref links and changes of topic, including the late fourth result.
@@ -34,7 +34,7 @@ const rows = [
   { type: 'finish', subtopic: checks, text: '新版发布完成', result: 'done', evidence: '发布后验证通过' },
 ];
 
-export const interleaved: ReportEvent[] = rows.map((row, i) => parseEvent({
+export const interleaved: ReportEvent[] = rows.map((row, i) => ({
   v: 1, task_id: 'parallel-release', event_id: 'e' + String(i + 1).padStart(2, '0'),
   actor: 'lead', base_version: i, ...(row.type === 'finish' ? {} : { next: '继续核验' }), ...row,
-}));
+} as ReportEvent));

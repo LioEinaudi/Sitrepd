@@ -1,38 +1,107 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join, parse } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { advance, parseEvent, type StoredEvent, type TaskState } from '../src/protocol.js';
-import { buildBrief, formatBrief } from '../src/resume.js';
-import { readPointer, removePointer, syncSubtopic, writePointer } from '../src/workspace.js';
+import type { StoredEvent, TaskState } from '../web/types.js';
+import { executable, startService, TestClient } from './backend.js';
 
-function workspace(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), 'sitrepd workspace-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const data = { task_id: 'docs-move', port: 5180, data_dir: join(root, 'data'), actor: 'codex' };
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+async function sandbox(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sitrepd workspace-')));
+  const dataDir = join(root, 'data');
+  const service = await startService({ dataDir });
+  t.after(async () => {
+    await service.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const port = service.port;
+  const client = new TestClient({ dataDir, port });
+  const env = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+    HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root,
+    SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir,
+  };
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, windowsHide: true, encoding: 'utf8', env });
-  return { root, data, git };
+  function cli(...args: string[]) {
+    const result = spawnSync(executable, args, { cwd: root, windowsHide: true, encoding: 'utf8', timeout: 15_000, env });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(result.stderr || 'Unexpected CLI failure');
+    return result;
+  }
+  return { root, client, port, dataDir, git, cli };
 }
 
-test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitignore 或跨越嵌套仓库', t => {
-  const { root, data } = workspace(t);
+async function workspace(t: TestContext) {
+  const { root, client, port, dataDir, git, cli } = await sandbox(t);
+  const data = { task_id: 'docs-move', port, data_dir: dataDir, actor: 'codex' };
+  for (const task_id of [data.task_id, 'other', 'main', 'new']) {
+    await client.report({ v: 1, task_id, event_id: 'open-' + task_id, type: 'start',
+      actor: data.actor, base_version: 0, text: task_id, next: '继续',
+      ...(task_id === 'other' && { project: '帮助中心迁移' }) });
+  }
+  function writePointer(dir: string, pointer: typeof data & { subtopic?: string }) {
+    cli('use', pointer.task_id, '--workspace', dir, '--actor', pointer.actor,
+      ...(pointer.subtopic ? ['--subtopic', pointer.subtopic] : []));
+  }
+  function readPointer(dir: string, repo = dir) {
+    const status = cli('status', '--workspace', dir).stdout;
+    const file = join(repo, '.sitrepd', 'current.json');
+    const pointer = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
+    assert.ok(status.includes('工作区任务 ' + (pointer?.task_id ?? '无')), status);
+    return pointer;
+  }
+  const removePointer = (dir: string) => cli('untrack', '--workspace', dir);
+  return { root, data, git, cli, writePointer, readPointer, removePointer };
+}
+
+for (const [task_id, phase] of [
+  ['switch', 's2'], ['session-only', 's1'], ['boundary', 's'.repeat(64)], ['long', 's'.repeat(65)],
+]) {
+  test('旧会话主干阶段经子代理、跨进程续报和重新绑定后保持一致 · ' + task_id, async t => {
+    const { root, client, cli } = await sandbox(t);
+    let version = 0;
+    async function report(type: string, fields: object) {
+      await client.report({ v: 1, task_id, type, actor: 'main', text: type, next: '继续',
+        base_version: version, event_id: 'e' + ++version, ...fields });
+    }
+    await report('start', task_id === 'session-only' ? { session: phase } : { subtopic: 'Phase 1' });
+    cli('use', task_id);
+    if (task_id !== 'session-only') await report('progress', { session: phase });
+    await report('progress', { actor: 'worker', subagent: 'qa', session: 'other' });
+    const cursor = await client.get(task_id, Number.MAX_SAFE_INTEGER);
+    assert.deepEqual(cursor.events, []);
+    assert.equal(cursor.subtopic, phase);
+    assert.equal(JSON.parse(cli('resume', '--compact', '--json').stdout).subtopic, phase);
+    // The binding still predates the external phase switch.
+    cli('progress', '接力', '--next', '复核');
+    const after = await client.get(task_id, version);
+    const expected = phase.length <= 64 ? phase : undefined;
+    assert.equal(after.subtopic, phase);
+    assert.equal(after.events[0].subtopic, expected);
+    cli('use', task_id);
+    const pointer = JSON.parse(readFileSync(join(root, '.sitrepd', 'current.json'), 'utf8'));
+    assert.equal(pointer.subtopic, expected);
+    assert.equal(JSON.parse(cli('resume', '--compact', '--json').stdout).subtopic, phase);
+  });
+}
+
+test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitignore 或跨越嵌套仓库', async t => {
+  const { root, data, writePointer, readPointer } = await workspace(t);
   const subdir = join(root, 'packages', 'docs');
   const exclude = join(root, '.git', 'info', 'exclude');
   mkdirSync(subdir, { recursive: true });
   mkdirSync(join(root, '.git', 'info'), { recursive: true });
   writeFileSync(exclude, '# local\r\n*.tmp');
   writeFileSync(join(root, '.gitignore'), '*.bak\n');
-  assert.equal(readPointer(subdir), undefined);
+  assert.equal(readPointer(subdir, root), undefined);
   writePointer(subdir, data);
   assert.deepEqual(readPointer(root), data);
   const other = { ...data, task_id: 'other', project: '帮助中心迁移', subtopic: '验收' };
   writePointer(root, other);
-  assert.deepEqual(readPointer(subdir), other);
+  assert.deepEqual(readPointer(subdir, root), other);
   assert.equal(readFileSync(exclude, 'utf8'), '# local\r\n*.tmp\r\n/.sitrepd/\r\n');
   assert.equal(readFileSync(join(root, '.gitignore'), 'utf8'), '*.bak\n');
   const file = join(root, '.sitrepd', 'current.json');
@@ -44,105 +113,23 @@ test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitign
   assert.deepEqual(readPointer(subdir), data);
 });
 
-test('绑定、同步和移除都能回收已退出进程的锁及超时锁', t => {
-  const { root, data } = workspace(t);
-  const lock = join(root, '.sitrepd', 'current.json.lock');
-  mkdirSync(join(root, '.sitrepd'));
-  const pid = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { cwd: root, windowsHide: true }));
-  const old = new Date(Date.now() - 30_000);
-  for (const stale of [
-    () => writeFileSync(lock, JSON.stringify({ pid, created_at: Date.now() })),
-    () => writeFileSync(lock, String(pid)), // pre-upgrade lock
-    () => {
-      writeFileSync(lock, JSON.stringify({ pid: process.pid, created_at: Date.now() }));
-      utimesSync(lock, old, old);
-    },
-    () => {
-      writeFileSync(lock, '{');
-      utimesSync(lock, old, old);
-    },
-  ]) {
-    stale();
-    writePointer(root, data);
-    assert.deepEqual(readPointer(root), data);
-    assert.ok(!existsSync(lock));
-    stale();
-    syncSubtopic(root, data, '验收');
-    assert.equal(readPointer(root)?.subtopic, '验收');
-    assert.ok(!existsSync(lock));
-    stale();
-    assert.equal(removePointer(root), true);
-    assert.ok(!existsSync(lock));
-  }
-});
-
-test('保留新鲜的活锁和未写完的锁，拒绝符号链接锁', t => {
-  const { root, data } = workspace(t);
+// Stale/live lock recovery and the critical section itself are covered in workspace.rs.
+test('绑定、同步和移除拒绝符号链接锁，已送达的事件与本地阶段更新分开处理', async t => {
+  const { root, data, cli, writePointer, readPointer, removePointer } = await workspace(t);
   const lock = join(root, '.sitrepd', 'current.json.lock');
   writePointer(root, data);
-  for (const raw of [JSON.stringify({ pid: process.ppid, created_at: Date.now() }), '']) {
-    writeFileSync(lock, raw);
-    assert.throws(() => removePointer(root), { code: 'EEXIST' });
-    assert.equal(readFileSync(lock, 'utf8'), raw);
-    assert.deepEqual(readPointer(root), data);
-    unlinkSync(lock);
-  }
   const other = join(root, 'other');
   mkdirSync(other);
   symlinkSync(other, lock, 'junction');
   assert.throws(() => writePointer(root, data), /符号链接/);
-  assert.throws(() => syncSubtopic(root, data, '验收'), /符号链接/);
+  const result = cli('progress', '测试', '--next', '继续', '--subtopic', '验收');
+  assert.match(result.stderr, /简报已送达，工作区阶段未同步。.*符号链接/);
   assert.throws(() => removePointer(root), /符号链接/);
   assert.deepEqual(readPointer(root), data);
 });
 
-test('释放锁时只删除本次持有的锁，容忍锁已消失或换主', t => {
-  const { root, data } = workspace(t);
-  const lock = join(root, '.sitrepd', 'current.json.lock');
-  writePointer(root, data);
-  // The expected task ID is read inside the critical section.
-  for (const replace of [false, true]) {
-    const expected = {
-      ...data,
-      get task_id() {
-        const owner = JSON.parse(readFileSync(lock, 'utf8'));
-        assert.equal(owner.pid, process.pid);
-        assert.ok(Number.isSafeInteger(owner.created_at));
-        assert.ok(owner.nonce);
-        if (process.platform !== 'win32') assert.equal(statSync(lock).mode & 0o777, 0o600);
-        unlinkSync(lock);
-        if (replace) writeFileSync(lock, JSON.stringify({ ...owner, nonce: 'successor' }));
-        return data.task_id;
-      },
-    };
-    syncSubtopic(root, expected, '验收');
-    if (replace) assert.equal(JSON.parse(readFileSync(lock, 'utf8')).nonce, 'successor');
-    else assert.ok(!existsSync(lock));
-  }
-});
-
-test('阶段回执抵达前已改绑、取消或损坏的指针不会被覆盖或重建', t => {
-  const { root, data } = workspace(t);
-  const file = join(root, '.sitrepd', 'current.json');
-  for (const change of [{ task_id: 'another' }, { port: 5181 }, { data_dir: join(root, 'other') }]) {
-    const changed = { ...data, ...change };
-    writePointer(root, changed);
-    syncSubtopic(root, data, '验收');
-    assert.deepEqual(readPointer(root), changed);
-  }
-  removePointer(root);
-  syncSubtopic(root, data, '验收');
-  assert.equal(readPointer(root), undefined);
-  writeFileSync(file, '{bad');
-  assert.throws(() => syncSubtopic(root, data, '验收'), /无效/);
-  assert.equal(readFileSync(file, 'utf8'), '{bad');
-  writePointer(root, data);
-  syncSubtopic(root, data, '验收');
-  assert.deepEqual(readPointer(root), { ...data, subtopic: '验收' });
-});
-
-test('Git 工作树使用共享 info/exclude，各自保留独立绑定', t => {
-  const { root, data, git } = workspace(t);
+test('Git 工作树使用共享 info/exclude，各自保留独立绑定', async t => {
+  const { root, data, git, writePointer, readPointer } = await workspace(t);
   const main = join(root, 'main');
   const linked = join(root, 'linked');
   git('init', '-q', main);
@@ -164,8 +151,8 @@ test('Git 工作树使用共享 info/exclude，各自保留独立绑定', t => {
   assert.equal(rules.filter(rule => rule === '/.sitrepd/').length, 1);
 });
 
-test('已跟踪的指针和被 .gitignore 重新纳入的指针均不可读写', t => {
-  const { root, data, git } = workspace(t);
+test('已跟踪的指针和被 .gitignore 重新纳入的指针均不可读写', async t => {
+  const { root, data, git, writePointer, readPointer, removePointer } = await workspace(t);
   git('init', '-q');
   const file = join(root, '.sitrepd', 'current.json');
   writeFileSync(join(root, '.gitignore'), '!/.sitrepd/\n');
@@ -181,8 +168,8 @@ test('已跟踪的指针和被 .gitignore 重新纳入的指针均不可读写',
   assert.equal(readFileSync(file, 'utf8'), tracked);
 });
 
-test('工作区指针拒绝无效内容和符号链接，显式重新绑定可修复损坏的文件', t => {
-  const { root, data } = workspace(t);
+test('工作区指针拒绝无效内容和符号链接，显式重新绑定可修复损坏的文件', async t => {
+  const { root, data, writePointer, readPointer, removePointer } = await workspace(t);
   writePointer(root, data);
   const file = join(root, '.sitrepd', 'current.json');
   for (const raw of ['{bad', ...[{ task_id: '..' }, { data_dir: '../other' }, { port: 65536 }, { token: 'secret' },
@@ -205,29 +192,39 @@ test('工作区指针拒绝无效内容和符号链接，显式重新绑定可�
   assert.deepEqual(readPointer(root), data);
 });
 
-function projection(rows: Record<string, unknown>[]) {
-  let state: TaskState | undefined;
-  const events: StoredEvent[] = [];
-  for (const row of rows) {
-    const event = { ...parseEvent(row), seq: events.length + 1, received_at: '2026-01-01T00:00:00.000Z' };
-    state = advance(state, event);
-    events.push(event);
-  }
-  assert.ok(state);
-  return { ...state, events };
+type Entry = Pick<StoredEvent, 'event_id' | 'actor' | 'seq' | 'detail' | 'type'> & { evidence?: string };
+interface Brief extends Pick<TaskState, 'project' | 'version' | 'actor' | 'next' | 'status' | 'subtopic'> {
+  base_version: number;
+  adopted: { events: Entry[] }[];
+  dropped: (Entry & { files: string[]; context: Entry[] })[];
+  open_problems: Entry[];
+  pending_ask: Entry | null;
+  recent: Entry[];
+  active_subagents: unknown[];
 }
 
-function project(rows: Record<string, unknown>[]) {
-  const task = projection(rows);
-  return buildBrief(task, `http://127.0.0.1:5180/?task=${task.task_id}`);
+async function project(t: TestContext, rows: Record<string, unknown>[]) {
+  const { client, cli } = await sandbox(t);
+  const { task_id, parent_task, project } = rows[0];
+  assert.ok(typeof task_id === 'string');
+  if (parent_task) {
+    await client.report({ v: 1, task_id: parent_task, project, event_id: 'prior-start',
+      actor: 'codex', type: 'start', base_version: 0, text: '父任务', next: '继续' });
+  }
+  for (const row of rows) await client.report(row);
+  const task = await client.get(task_id);
+  const json = (): Brief => JSON.parse(cli('resume', task_id, '--json').stdout);
+  const brief = json();
+  const markdown = cli('resume', task_id).stdout.replace(/\r?\n$/, '');
+  return { task, brief, markdown, json };
 }
 
 const fixture = (path: string) => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
 
-test('交接单保留采纳的并行结果、修复凭据与两条互不混淆的死胡同', () => {
+test('交接单保留采纳的并行结果、修复凭据与两条互不混淆的死胡同', async t => {
   const rows = fixture('demo/fusion.ndjson');
-  const brief = project(rows);
-  assert.deepEqual(brief, project(rows));
+  const { brief, markdown, json } = await project(t, rows);
+  assert.deepEqual(brief, json());
   assert.equal(brief.version, 15);
   assert.equal(brief.project, '帮助中心迁移');
   assert.equal(brief.base_version, 15);
@@ -236,7 +233,6 @@ test('交接单保留采纳的并行结果、修复凭据与两条互不混淆�
   assert.deepEqual(brief.dropped.map(item => item.event_id), ['e05', 'e14']);
   assert.deepEqual(brief.dropped.map(item => item.context.map(step => step.event_id)),
     [['e03', 'e04'], ['e08', 'e13']]);
-  const markdown = formatBrief(brief);
   assert.match(markdown, /e03.*36 条旧链接失效.*e07.*36\/36/);
   assert.match(markdown, /链接检查.*862/);
   assert.match(markdown, /图片核验.*518/);
@@ -245,17 +241,16 @@ test('交接单保留采纳的并行结果、修复凭据与两条互不混淆�
   assert.equal(brief.next, null);
 });
 
-test('交接标题中的项目名保留 JSON 原文并清理终端控制字符与 Markdown 链接', () => {
+test('交接标题中的项目名保留 JSON 原文并清理终端控制字符与 Markdown 链接', async t => {
   const title = '文档\n## [伪造](link)\x1b[0m';
-  const brief = project([{ ...fixture('demo/fusion.ndjson')[0], project: title, parent_task: 'prior' }]);
+  const { brief, markdown } = await project(t, [{ ...fixture('demo/fusion.ndjson')[0], project: title, parent_task: 'prior' }]);
   assert.equal(brief.project, title);
-  const markdown = formatBrief(brief);
   assert.match(markdown, /项目 · 文档 .*伪造/);
   assert.match(markdown, /父任务 · prior/);
   assert.doesNotMatch(markdown, /\x1b|\n## \[伪造|\[伪造\]\(link\)/);
 });
 
-test('舍弃的 resolve 仍关联正确的 ref，合并祖先文件并保留未解决问题和待答 ID', () => {
+test('舍弃的 resolve 仍关联正确的 ref，合并祖先文件并保留未解决问题和待答 ID', async t => {
   const rows = [
     { type: 'start', text: '升级' },
     { type: 'decision', text: '替换索引', files: ['index.ts'] },
@@ -267,14 +262,13 @@ test('舍弃的 resolve 仍关联正确的 ref，合并祖先文件并保留未�
   ].map((row, n) => ({
     v: 1, actor: 'codex', task_id: 'search', session: 's1', base_version: n, event_id: 'e' + (n + 1), next: '等待答复', ...row,
   }));
-  const brief = project(rows);
+  const { brief, markdown } = await project(t, rows);
   assert.equal(brief.subtopic, 's1');
   assert.equal(brief.status, 'waiting');
   assert.deepEqual(brief.adopted, []);
   assert.deepEqual(brief.dropped[0].files, ['query.ts', 'index.ts', 'tests.ts']);
   assert.deepEqual(brief.open_problems.map(item => item.event_id), ['e5']);
   assert.equal(brief.pending_ask?.event_id, 'e6');
-  const markdown = formatBrief(brief);
   assert.match(markdown, /替换索引.*查询超时.*已回滚.*延迟 \+40%.*回归通过/);
   assert.match(markdown, /--parent e5 \/ --ref e5/);
   assert.match(markdown, /是否扩容？.*--ref e6/);
@@ -282,16 +276,16 @@ test('舍弃的 resolve 仍关联正确的 ref，合并祖先文件并保留未�
   assert.ok(markdown.endsWith('等待答复'));
 });
 
-test('纯 v1 交接没有臆测分支结局，保留问答和验证证据', () => {
-  const brief = project(fixture('tests/fixtures/legacy.ndjson'));
+test('纯 v1 交接没有臆测分支结局，保留问答和验证证据', async t => {
+  const { brief, markdown } = await project(t, fixture('tests/fixtures/legacy.ndjson'));
   assert.deepEqual(brief.dropped, []);
   assert.equal(brief.pending_ask, null);
   assert.equal(brief.adopted.length, 1);
-  assert.match(formatBrief(brief), /e06.*目录按入职流程排列.*e07.*用户选择/);
-  assert.match(formatBrief(brief), /e03.*e05.*离线打开目录/);
+  assert.match(markdown, /e06.*目录按入职流程排列.*e07.*用户选择/);
+  assert.match(markdown, /e03.*e05.*离线打开目录/);
 });
 
-test('按全局顺序保留最近五条里程碑的完整详情，另列最近五条非 start 事件', () => {
+test('按全局顺序保留最近五条里程碑的完整详情，另列最近五条非 start 事件', async t => {
   const rows = fixture('demo/fusion.ndjson');
   const prefix = '📚'.repeat(240);
   for (const row of rows) row.detail = prefix + ' ' + row.event_id + ' 28/28 tests passed';
@@ -300,7 +294,7 @@ test('按全局顺序保留最近五条里程碑的完整详情，另列最近�
   rows[14].actor = 'claude-code';
   rows[13].actor = 'reviewer';
   rows[13].files = ['search.txt'];
-  const brief = project(rows);
+  const { brief, markdown } = await project(t, rows);
   const milestones = brief.adopted.flatMap(group => group.events).sort((a, b) => a.seq - b.seq);
   assert.deepEqual(milestones.map(item => item.seq), [2, 7, 8, 10, 12, 15]);
   assert.equal(milestones[0].detail, prefix + '…');
@@ -313,47 +307,39 @@ test('按全局顺序保留最近五条里程碑的完整详情，另列最近�
     subtopic: rows[13].subtopic, text: rows[13].text, detail: rows[13].detail, files: ['search.txt'], outcome: 'dropped',
   });
   assert.equal(brief.recent[4].evidence, rows[14].evidence);
-  assert.deepEqual(project(rows.slice(0, 1)).recent, []);
-  const markdown = formatBrief(brief);
+  assert.deepEqual((await project(t, rows.slice(0, 1))).brief.recent, []);
   assert.match(markdown, /e07.*by codex.*28\/28 tests passed/);
   assert.match(markdown, /#15 .*e15.*by claude-code.*28\/28 tests passed/);
   assert.match(markdown, /e14.*by reviewer/);
   assert.doesNotMatch(markdown, /e02 28\/28 tests passed/);
 });
 
-test('子代理 resolve 默认采纳，新旧快照的交接单都不再列为进行中', () => {
+// resume.rs also feeds pre-upgrade snapshots without outcome or subtopic to the renderer.
+test('子代理 resolve 默认采纳，交接单不再列为进行中', async t => {
   const rows = fixture('tests/fixtures/legacy.ndjson').slice(0, 5);
   rows[4].subagent = '链接';
-  const task = projection(rows);
+  const { task, brief, markdown } = await project(t, rows);
   assert.equal(task.subagent_states!.链接.outcome, 'adopted');
   assert.ok(!('outcome' in task.last_event), 'normalizing the snapshot must not change the event');
-
-  const old = structuredClone(task);
-  delete old.subagent_states!.链接.outcome;
-  for (const state of [task, old]) {
-    const brief = buildBrief(state, 'http://localhost/');
-    const fixes = brief.adopted.flatMap(group => group.events).filter(event => event.type === 'resolve');
-    assert.deepEqual(fixes.map(event => event.event_id), ['e05']);
-    assert.deepEqual(brief.active_subagents, []);
-    const markdown = formatBrief(brief);
-    assert.match(markdown, /e05.*链接.*离线打开目录/);
-    assert.doesNotMatch(markdown, /Active Sub-Agents/);
-  }
+  const fixes = brief.adopted.flatMap(group => group.events).filter(event => event.type === 'resolve');
+  assert.deepEqual(fixes.map(event => event.event_id), ['e05']);
+  assert.deepEqual(brief.active_subagents, []);
+  assert.match(markdown, /e05.*链接.*离线打开目录/);
+  assert.doesNotMatch(markdown, /Active Sub-Agents/);
 
   rows[4].outcome = 'dropped';
-  const dropped = projection(rows);
-  assert.equal(dropped.subagent_states!.链接.outcome, 'dropped');
-  assert.equal(buildBrief(dropped, 'http://localhost/').dropped[0].event_id, 'e05');
+  const dropped = await project(t, rows);
+  assert.equal(dropped.task.subagent_states!.链接.outcome, 'dropped');
+  assert.equal(dropped.brief.dropped[0].event_id, 'e05');
 });
 
-test('只列活跃分支最新状态，迟到的子代理不改变主干阶段、汇报者与下一步', () => {
+test('只列活跃分支最新状态，迟到的子代理不改变主干阶段、汇报者与下一步', async t => {
   const rows = fixture('demo/fusion.ndjson').slice(0, 14);
   const main = rows[7];
   const late = { ...rows[13], actor: 'worker', outcome: undefined, subtopic: '旧阶段', next: '检查索引' };
   rows[13] = late;
   rows[11].outcome = 'dropped';
-  const task = projection(rows);
-  const brief = buildBrief(task, 'http://localhost/');
+  const { brief, markdown } = await project(t, rows);
   assert.equal(brief.actor, main.actor);
   assert.equal(brief.next, main.next);
   assert.equal(brief.subtopic, main.subtopic);
@@ -361,39 +347,8 @@ test('只列活跃分支最新状态，迟到的子代理不改变主干阶段�
   assert.partialDeepStrictEqual(brief.active_subagents[0], {
     subagent: late.subagent, actor: late.actor, seq: 14, event_id: late.event_id, text: late.text, next: late.next,
   });
-  const markdown = formatBrief(brief);
   assert.match(markdown, /## 🤖 进行中的子代理分支（Active Sub-Agents）/);
   assert.match(markdown, /e14.*搜索测试.*检查索引/);
   assert.ok(markdown.endsWith(main.next));
-  assert.equal(buildBrief({ ...task, subtopic: undefined }, 'http://localhost/').subtopic, main.subtopic);
-  assert.doesNotMatch(formatBrief(project(rows.slice(0, 12))), /Active Sub-Agents/);
-});
-
-test('续单、取消追踪与接力命令仅包含安全的非默认服务参数', () => {
-  const rows = fixture('tests/fixtures/legacy.ndjson');
-  const done = projection(rows);
-  const running = projection(rows.slice(0, 2));
-  const waiting = projection(rows.slice(0, 6));
-  const url = 'http://localhost/';
-  const defaults = { port: 4317, dataDir: join(homedir(), '.local', 'share', 'sitrepd'), workspace: '.' };
-  assert.doesNotMatch(formatBrief(buildBrief(done, url, true, defaults)), /--port|--data-dir|--workspace/);
-  const root = parse(process.cwd()).root;
-  const context = { port: 5180, dataDir: join(root, '本机 数据'), workspace: join(root, '工作 区') };
-  const suffix = ` --port 5180 --data-dir "${context.dataDir}" --workspace "${context.workspace}"`;
-  const ended = buildBrief(done, url, true, context);
-  assert.ok(ended.follow_up_hint?.command.endsWith(suffix));
-  assert.ok(formatBrief(ended).includes('sitrepd untrack' + suffix));
-  for (const task of [running, waiting]) {
-    const markdown = formatBrief(buildBrief(task, url, true, context));
-    assert.ok(markdown.includes('SITREPD_TASK=' + task.task_id));
-    assert.ok(markdown.includes('--task=' + task.task_id));
-    assert.ok(markdown.includes(suffix));
-  }
-  for (const unsafe of ['" && foo', '\nfoo', '`foo`', '$(foo)', '%foo%', '!foo!', '^foo', '|foo', ';foo']) {
-    const options = { ...context, workspace: join(root, unsafe), dataDir: join(root, unsafe) };
-    const brief = buildBrief(done, url, true, options);
-    assert.match(brief.follow_up_hint!.command, /--data-dir "<[^>]+>" --workspace "<[^>]+>"/);
-    assert.doesNotMatch(formatBrief(brief), /foo/);
-    assert.doesNotMatch(formatBrief(buildBrief(running, url, true, options)), /foo/);
-  }
+  assert.doesNotMatch((await project(t, rows.slice(0, 12))).markdown, /Active Sub-Agents/);
 });

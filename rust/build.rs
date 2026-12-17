@@ -14,7 +14,7 @@ fn hash_source(hash: &mut Sha256, path: &Path) {
         }
     } else {
         let data = fs::read(path)
-            .unwrap_or_else(|e| panic!("{}: {e}. Run npm run build first.", path.display()));
+            .unwrap_or_else(|e| panic!("{}: {e}. Run npm run build:web first.", path.display()));
         hash.update(path.to_string_lossy().replace('\\', "/"));
         hash.update((data.len() as u64).to_le_bytes());
         hash.update(data);
@@ -24,10 +24,10 @@ fn hash_source(hash: &mut Sha256, path: &Path) {
 fn main() {
     assert!(
         Path::new("../dist/web/app.js").exists(),
-        "Build shared web assets with npm run build first"
+        "Build shared web assets with npm run build:web first"
     );
     let mut hash = Sha256::new();
-    hash.update("sitrepd-rust");
+    hash.update("sitrepd");
     for file in [
         "Cargo.toml",
         "Cargo.lock",

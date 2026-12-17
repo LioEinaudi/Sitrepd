@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ARCHIVE_LABEL: ${{ github.ref_type == 'tag' && github.ref_name || format('manual-{0}', github.sha) }}
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - run: npm ci
+      - run: npm run build:web
+      - name: Build native release
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --target "$TARGET"
+
+      - name: Package and verify extracted files
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ($env:ARCHIVE_LABEL -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$') {
+            throw 'Unsupported archive label'
+          }
+          $name = "sitrepd-$env:ARCHIVE_LABEL-$env:TARGET"
+          $binary = if ($IsWindows) { 'sitrepd.exe' } else { 'sitrepd' }
+          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/$name"
+          $check = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/extracted"
+          $out = New-Item -ItemType Directory -Path 'out'
+          Copy-Item -LiteralPath "rust/target/$env:TARGET/release/$binary" -Destination $stage
+          Copy-Item -LiteralPath README.md -Destination $stage
+          if (Test-Path -LiteralPath LICENSE -PathType Leaf) {
+            Copy-Item -LiteralPath LICENSE -Destination $stage
+          }
+          if ($IsWindows) {
+            $archive = Join-Path $out "$name.zip"
+            Compress-Archive -LiteralPath $stage -DestinationPath $archive
+            Expand-Archive -LiteralPath $archive -DestinationPath $check
+          } else {
+            $archive = Join-Path $out "$name.tar.gz"
+            tar -czf $archive -C $env:RUNNER_TEMP $name
+            if ($LASTEXITCODE) { throw 'tar creation failed' }
+            tar -xzf $archive -C $check
+            if ($LASTEXITCODE) { throw 'tar extraction failed' }
+          }
+          foreach ($file in Get-ChildItem -LiteralPath $stage -File) {
+            $original = Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256
+            $copy = Get-FileHash -LiteralPath "$check/$name/$($file.Name)" -Algorithm SHA256
+            if ($original.Hash -ne $copy.Hash) { throw "Corrupt archive member $file" }
+          }
+          & "$check/$name/$binary" --help | Out-Null
+          if ($LASTEXITCODE) { throw 'Extracted binary failed' }
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash *$(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.target }}
+          path: out/
+          compression-level: 0
+          if-no-files-found: error
+
+  checksums:
+    name: Verify all three archives
+    needs: package
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: out
+      - name: Check each package against its originating runner's SHA-256
+        shell: bash
+        working-directory: out
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-unknown-linux-gnu.tar.gz; do
+            file="sitrepd-$ARCHIVE_LABEL-$target"
+            line=$(sha256sum --binary -- "$file")
+            if [[ "$line" != "$(tr -d '\r' < "$file.sha256")" ]]; then
+              echo "Checksum mismatch for $file" >&2
+              exit 1
+            fi
+            printf '%s\n' "$line"
+          done > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            out/*.tar.gz
+            out/*.zip
+            out/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish tag
+    needs: checksums
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Attach verified archives and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS.txt
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes --title "Sitrepd $GITHUB_REF_NAME" "${flags[@]}" \
+            sitrepd-*.tar.gz sitrepd-*.zip SHA256SUMS.txt

@@ -4,6 +4,13 @@ use serde_json::{Map, Value, json};
 
 pub const MAX_BYTES: usize = 16_384;
 pub const MAX_SAFE: u64 = (1 << 53) - 1;
+pub(crate) const DEFAULT_STAGE: &str = "默认阶段";
+
+pub(crate) fn stage_name(event: &Value) -> Option<&str> {
+    event["subtopic"]
+        .as_str()
+        .or_else(|| event["session"].as_str())
+}
 
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{status} {code} · {message}")]
@@ -244,16 +251,15 @@ impl Snapshot {
         let attached = event.get("parent_id").is_some()
             || event.get("ref").is_some()
             || event.get("subagent").is_some();
-        let stage = if attached {
-            self.last_stage.as_ref().and_then(|s| s.as_deref())
-        } else {
-            event["subtopic"]
-                .as_str()
-                .or_else(|| event["session"].as_str())
-        };
-        if self.last_stage.as_ref().map(|s| s.as_deref()) != Some(stage) {
-            *self.stage_count.get_or_insert(0) += 1;
-            self.last_stage = Some(stage.map(str::to_owned));
+        if !attached || self.last_stage.is_none() {
+            let stage = stage_name(event);
+            // Missing means no frame yet. JSON null is an existing unnamed frame.
+            if self.last_stage.as_ref().is_none_or(|last| {
+                last.as_deref().unwrap_or(DEFAULT_STAGE) != stage.unwrap_or(DEFAULT_STAGE)
+            }) {
+                *self.stage_count.get_or_insert(0) += 1;
+                self.last_stage = Some(stage.map(str::to_owned));
+            }
         }
         let counts = self.problem_counts.get_or_insert_with(Default::default);
         counts.open = self.open_problems.len();
@@ -372,8 +378,10 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
     } else {
         state.actor = field("actor").unwrap_or_default();
         state.next = field("next");
-        if let Some(phase) = field("subtopic") {
-            state.subtopic = Some(Some(phase));
+        // Handoffs remember the last named main phase even if an unnamed
+        // report opens a default frame on the canvas.
+        if let Some(phase) = stage_name(&event) {
+            state.subtopic = Some(Some(phase.to_owned()));
         } else {
             state.subtopic.get_or_insert(None);
         }
@@ -459,7 +467,25 @@ mod tests {
 
     #[test]
     fn branch_control_is_forbidden_even_before_validation() {
+        let mut first = start();
+        first["seq"] = json!(1);
+        first["received_at"] = json!("2026-01-01T00:00:00.000Z");
+        let state = advance(None, first).unwrap();
         for kind in ["ask", "answer", "finish"] {
+            let stored = json!({
+                "type":kind, "subagent":"worker", "v":1, "task_id":"t", "base_version":1,
+                "event_id":"e2", "seq":2, "actor":"worker", "text":"branch",
+                "received_at":"2026-01-01T00:00:01.000Z"
+            });
+            let Err(error) = advance(Some(state.clone()), stored) else {
+                panic!("accepted {kind} from a subagent")
+            };
+            assert_eq!(error.status, 403);
+            assert_eq!(error.code, "SUBAGENT_FORBIDDEN");
+            assert_eq!(
+                error.message,
+                "子 Agent 不能直接结束主任务或变更主任务待答状态，请提交分支进展并由主 Agent 汇总"
+            );
             for name in [json!("agent"), json!(""), Value::Null] {
                 let event = json!({"v":2, "type":kind, "subagent":name});
                 assert_eq!(parse_event(&event).unwrap_err().code, "SUBAGENT_FORBIDDEN");
