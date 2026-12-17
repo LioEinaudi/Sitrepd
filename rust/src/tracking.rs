@@ -121,7 +121,7 @@ pub fn instruction_status(file: &Path) -> &'static str {
     }
 }
 
-pub fn instructions(root: &Path, options: &Args, preview: bool, full: bool) -> Result<()> {
+fn instruction_plans(root: &Path, options: &Args) -> Result<Vec<Plan>> {
     let mut plans = Vec::new();
     if options.has("agents") || !options.has("claude") {
         plans.push(plan(root.join("AGENTS.md"))?);
@@ -129,7 +129,16 @@ pub fn instructions(root: &Path, options: &Args, preview: bool, full: bool) -> R
     if options.has("claude") || !options.has("agents") {
         plans.push(plan(root.join("CLAUDE.md"))?);
     }
+    Ok(plans)
+}
+
+pub fn validate_instructions(root: &Path, options: &Args) -> Result<()> {
+    instruction_plans(root, options).map(drop)
+}
+
+pub fn instructions(root: &Path, options: &Args, preview: bool, full: bool) -> Result<()> {
     // Check every selected host file before modifying either of them.
+    let plans = instruction_plans(root, options)?;
     for Plan {
         file,
         content,
@@ -179,13 +188,16 @@ pub fn untrack(args: &[String]) -> Result<()> {
         .transpose()?;
     let root = workspace::tracking_root(options.get("workspace"))?;
     let removed = workspace::remove(&root, port, data_dir.as_deref())?;
+    let binding = if removed {
+        "当前指针已解除"
+    } else {
+        "当前无工作区指针"
+    };
     let config = crate::project::read(&root);
     if config.is_err() {
-        println!("指针已解除。无法确认项目配置，请运行 sitrepd doctor。");
+        println!("{binding}。无法确认项目配置，请运行 sitrepd doctor。");
     } else if config.ok().flatten().is_some_and(|c| c.enabled) {
-        println!(
-            "当前指针已解除，历史记录保留。项目持续追踪仍开启，彻底关闭请执行 sitrepd disable。"
-        );
+        println!("{binding}，历史记录保留。项目持续追踪仍开启，彻底关闭请执行 sitrepd disable。");
     } else if removed {
         println!(
             "工作区持续追踪已关闭。历史记录仍完整保留在本地画布中，后续普通对话不再自动上报。"

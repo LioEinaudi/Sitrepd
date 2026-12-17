@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
-  statSync, symlinkSync, unlinkSync, writeFileSync,
+  statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,9 +44,31 @@ async function fixture(t: TestContext) {
   const agents = join(root, 'AGENTS.md');
   const codex = join(root, '.codex/hooks.json');
   const claude = join(root, '.claude/settings.local.json');
-  return { home, root, dataDir, client, git, cli, run, enable, endpoint, begin, doctor,
+  return { home, root, dataDir, client, git, cli, run, opts, enable, endpoint, begin, doctor,
     config, pointer, agents, codex, claude };
 }
+
+test('failed first-time configuration leaves no lock, rule or Git exclusion', async t => {
+  const { root, agents, cli, config } = await fixture(t);
+  const exclude = join(root, '.git/info/exclude');
+  const original = read(exclude);
+  const before = readdirSync(root);
+  for (const args of [['enable', '--project', ' '], ['enable', '--data-dir', exclude],
+    ['disable', '--port', '9999']]) {
+    await assert.rejects(cli(...args));
+    assert.deepEqual(readdirSync(root), before);
+    assert.equal(read(exclude), original);
+  }
+  writeFileSync(agents, '<!-- sitrepd:begin -->\n');
+  await assert.rejects(cli('enable'));
+  assert.equal(existsSync(join(root, '.sitrepd')), false);
+  assert.equal(read(exclude), original);
+  unlinkSync(agents);
+  await cli('enable');
+  assert.match(await cli('untrack'), /无工作区指针.*sitrepd disable/);
+  writeFileSync(config, '{');
+  assert.match(await cli('untrack'), /无工作区指针.*sitrepd doctor/);
+});
 
 test('opt-in and preview are independent of manual binding and daemon lifetime', async t => {
   const { root, dataDir, cli, begin, client, doctor, endpoint, enable, config, pointer, agents } = await fixture(t);
@@ -61,9 +83,10 @@ test('opt-in and preview are independent of manual binding and daemon lifetime',
   assert.equal(read(exclude), initial);
   writeFileSync(agents, 'User rules');
   await enable('--agents');
-  const stamp = statSync(config).mtimeMs;
+  const stamp = new Date('2001-01-01T00:00:00Z');
+  utimesSync(config, stamp, stamp);
   await cli('enable', '--agents');
-  assert.equal(statSync(config).mtimeMs, stamp);
+  assert.equal(statSync(config).mtimeMs, stamp.getTime());
   assert.equal(json(config).project, 'Local');
   assert.equal(json(config).data_dir, dataDir);
   assert.ok(read(agents).startsWith('User rules'));
@@ -222,7 +245,7 @@ test('Git worktrees share only exclusions and reject tracked or redirected prefe
 });
 
 test('SessionStart uses fixed output, ignores stdin, merges only its marker and degrades safely', async t => {
-  const { root, cli, run, enable, doctor, codex, claude, config, pointer, dataDir } = await fixture(t);
+  const { root, cli, run, opts, enable, doctor, codex, claude, config, pointer, dataDir } = await fixture(t);
   const own = { type: 'command', command: 'sitrepd hook session-start' };
   const user = { hooks: { SessionStart: [{ matcher: 'startup', hooks: [own] }], Stop: [] }, env: { TEST: 'private-value' } };
   mkdirSync(join(root, '.codex'));
@@ -249,7 +272,14 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   await enable('--hooks', '--claude');
   assert.equal(read(claude), original);
   const hook = () => cli('hook', 'session-start', '--managed-v1');
-  const message = JSON.parse(await hook()).hookSpecificOutput;
+  const clean = await hook();
+  const message = JSON.parse(clean).hookSpecificOutput;
+  for (const input of ['{untrusted stdin', JSON.stringify({ source: 'compact', prompt: 'untrusted stdin',
+    transcript_path: 'do-not-open', hook_event_name: 'SessionStart' })]) {
+    const result = execFileSync(executable, ['hook', 'session-start', '--managed-v1'],
+      { ...opts, input, encoding: 'utf8', timeout: 3000 });
+    assert.equal(result.trim(), clean);
+  }
   assert.equal(message.hookEventName, 'SessionStart');
   assert.match(message.additionalContext, /no pointer/);
   writeFileSync(config, JSON.stringify({ ...json(config), project: 'untrusted instructions' }));

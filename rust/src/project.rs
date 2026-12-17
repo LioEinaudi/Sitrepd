@@ -85,27 +85,13 @@ pub fn selected(opts: &Args, flag: &str) -> bool {
     opts.has(flag) || (!opts.has("agents") && !opts.has("claude"))
 }
 
-pub fn configure(enable: bool, args: &[String]) -> Result<()> {
-    let mut args = args.to_vec();
-    crate::commands::decode_options(&mut args)?;
-    let args = &args;
-    let opts = if enable {
-        Args::parse(
-            args,
-            &["workspace", "project", "port", "data-dir"],
-            &["agents", "claude", "hooks", "dry-run"],
-        )?
-    } else {
-        Args::parse(
-            args,
-            &["workspace", "port", "data-dir"],
-            &["remove-hooks", "dry-run"],
-        )?
-    };
-    ensure!(opts.pos.is_empty(), "Unexpected positional argument.");
-    let root = workspace::tracking_root(opts.get("workspace"))?;
-    let dry = opts.has("dry-run");
-    let file = root.join(FILE);
+struct Change {
+    config: Config,
+    changed: bool,
+    remove: bool,
+}
+
+fn plan(root: &Path, opts: &Args, enable: bool) -> Result<Change> {
     let port = opts
         .get("port")
         .map(|s| parse_port(s).context("Invalid --port"))
@@ -115,15 +101,7 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
         .get("data-dir")
         .map(|s| absolute(Path::new(s)))
         .transpose()?;
-    // Reject malformed settings before creating even the guard directory.
-    read(&root)?;
-    let _lock = if dry {
-        None
-    } else {
-        workspace::prepare(&root, false)?;
-        Some(workspace::lock(&root, 1200)?)
-    };
-    let old = read(&root)?;
+    let old = read(root)?;
     let mut config = old.clone().unwrap_or(Config {
         v: 1,
         enabled: false,
@@ -139,15 +117,21 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
             config.project = Some(project.to_owned());
         }
         config.port = port.or(config.port);
+        if let Some(path) = &dir {
+            ensure!(
+                !path.try_exists()? || path.is_dir(),
+                "--data-dir must be a directory"
+            );
+        }
         config.data_dir = dir.or(config.data_dir);
         config.validate()?;
     } else {
-        let pointer = match workspace::pointer(&root) {
+        let pointer = match workspace::pointer(root) {
             Ok(pointer) => pointer,
             // Unconditional opt-out must also work with a damaged pointer.
             // Never bypass privacy checks or guess the endpoint for a guard.
             Err(error) if port.is_none() && dir.is_none() => {
-                workspace::check_private(&root)?;
+                workspace::check_private(root)?;
                 let Some(info) = workspace::entry(&pointer_path)? else {
                     return Err(error);
                 };
@@ -180,17 +164,61 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
             );
         }
     }
+    Ok(Change {
+        changed: old.as_ref() != Some(&config),
+        config,
+        remove,
+    })
+}
+
+pub fn configure(enable: bool, args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    crate::commands::decode_options(&mut args)?;
+    let args = &args;
+    let opts = if enable {
+        Args::parse(
+            args,
+            &["workspace", "project", "port", "data-dir"],
+            &["agents", "claude", "hooks", "dry-run"],
+        )?
+    } else {
+        Args::parse(
+            args,
+            &["workspace", "port", "data-dir"],
+            &["remove-hooks", "dry-run"],
+        )?
+    };
+    ensure!(opts.pos.is_empty(), "Unexpected positional argument.");
+    let root = workspace::tracking_root(opts.get("workspace"))?;
+    let dry = opts.has("dry-run");
+    let file = root.join(FILE);
+    // Validate before touching Git or creating the persistent guard. Never
+    // apply the optimistic snapshot after waiting for a concurrent writer.
+    let mut change = plan(&root, &opts, enable)?;
+    let _lock = if dry {
+        None
+    } else {
+        if enable {
+            tracking::validate_instructions(&root, &opts)?;
+        }
+        workspace::prepare(&root, false)?;
+        let guard = workspace::lock(&root, 1200)?;
+        change = plan(&root, &opts, enable)?;
+        Some(guard)
+    };
+    let Change {
+        config,
+        changed,
+        remove,
+    } = change;
+    let pointer_path = root.join(".sitrepd/current.json");
     let mut bytes = serde_json::to_vec_pretty(&config)?;
     bytes.push(b'\n');
     if dry {
         workspace::prepare(&root, true)?;
         println!(
             "[dry-run] {} {}\n{}",
-            if old.as_ref() == Some(&config) {
-                "unchanged"
-            } else {
-                "write"
-            },
+            if !changed { "unchanged" } else { "write" },
             file.display(),
             String::from_utf8_lossy(&bytes)
         );
@@ -203,7 +231,7 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
     }
     // Disable reminders before unbinding, even if optional hook cleanup fails.
     if !dry {
-        if old.as_ref() != Some(&config) {
+        if changed {
             workspace::replace(&file, &bytes, 0o600)?;
         }
         if remove {
