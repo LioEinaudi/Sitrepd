@@ -1,6 +1,7 @@
 {
   "name": "sitrepd",
   "version": "0.3.0",
+  "license": "MIT",
   "private": true,
   "description": "Local-only, agent self-reported project task map and execution canvas",
   "type": "module",
