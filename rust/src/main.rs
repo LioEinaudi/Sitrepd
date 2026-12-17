@@ -1,10 +1,14 @@
 mod args;
 mod assets;
+mod begin;
 mod client;
 mod commands;
 mod config;
 mod daemon;
+mod doctor;
+mod hooks;
 mod mcp;
+mod project;
 mod protocol;
 mod replay;
 mod resume;
@@ -27,8 +31,15 @@ async fn run() -> anyhow::Result<()> {
         _ => ("serve", argv.as_slice()),
     };
     match command {
+        "hook" => {
+            hooks::session_start(args);
+            Ok(())
+        }
+        "enable" | "disable" => project::configure(command == "enable", args),
         "serve" => server::serve(args).await,
-        "up" | "down" | "status" | "restart" => daemon::run(command, args).await,
+        "begin" => begin::run(args).await,
+        "status" | "doctor" => doctor::run(command, args).await,
+        "up" | "down" | "restart" => daemon::run(command, args).await,
         "mcp" => mcp::run(args).await,
         "replay" => replay::run(args).await,
         "start" | "progress" | "decision" | "problem" | "resolve" | "ask" | "answer" | "finish"

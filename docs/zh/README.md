@@ -46,7 +46,7 @@
 - **换会话、换 Agent 交接成本高。** 把做到一半的任务从 Claude Code 交给 Codex，或在上下文满了之后重开新窗口，往往要人工整理背景或贴一大段日志。
 - **并行子代理难以看清各自产出。** 同时派出多个分支跑检查或实验时，很难一眼分清哪路跑通、哪路被舍弃、最终合入了什么结果。
 
-Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 主动上报的内容整理为本地执行图。Agent 通过 CLI 或 MCP stdio 汇报里程碑、问题、决策与结果。Sitrepd 不会抓取对话记录或监控终端和 Git 活动来推断进度，也不会执行钩子、调用大语言模型或发送遥测数据。
+Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 主动上报的内容整理为本地执行图。Agent 通过 CLI 或 MCP stdio 汇报里程碑、问题、决策与结果。Sitrepd 不会抓取对话记录或监控终端和 Git 活动来推断进度，也不会调用大语言模型或发送遥测数据。
 
 ## 核心特性
 
@@ -94,7 +94,7 @@ brew install LioEinaudi/tap/sitrepd
 sitrepd serve --temp --demo --seed
 ```
 
-等终端打印 `已回放全部 24 条模拟简报。` 后，打开服务输出的地址（默认为 [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/)）。端口占用时可追加 `--port 4318`。用 `--lang en` 加载英文样例，界面语言可通过 `EN / 中` 独立切换。
+等终端打印 `已回放全部 24 条模拟简报。` 后，打开服务输出的地址（默认为 [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/)）。端口占用时可追加 `--port 4318`。用 `--lang en` 加载英文样例。界面首次打开默认显示英文，右上角的 `中 / EN` 可切换并记住偏好，Agent 汇报正文不翻译。
 
 打开后可以试试这三步：
 
@@ -108,22 +108,16 @@ sitrepd serve --temp --demo --seed
 
 **Claude Code** 和 **Codex CLI** 均可通过 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。CLI 可读取工作区指针，MCP 调用必须显式传入 `task_id`。详见[宿主验证范围](./hosts.md#开发自测范围)。
 
-请在项目仓库中执行以下命令，确保 Git 可用且未设置 `SITREPD_TASK`。
+在目标仓库中启用一次，后续会话就能按项目指令创建或续接任务，无需安装个人工作流。请确保 Git 可用，先预览配置改动。
 
 ```sh
-# 1. 同步内置 agent-report Skill，并在 AGENTS.md / CLAUDE.md 写入围栏追踪指令
-sitrepd install-skill --all
-sitrepd init --dry-run
-sitrepd init
-
-# 2. 在目标仓库开启长任务追踪（生成 .sitrepd/current.json）
-sitrepd start "重构支付回调重试机制" --project "支付系统" --next "排查幂等键覆盖范围" --open
-
-# 3. 换会话或在 Claude Code / Codex 之间交接任务
-sitrepd resume --compact
+sitrepd enable --dry-run
+sitrepd enable --project my-app
+# 以下是主 Agent 在开始实质工作时执行的示例
+sitrepd begin "排查间歇性测试失败" --next "在本地复现" --actor codex --intent auto --json
 ```
 
-`sitrepd init` 会在 `AGENTS.md` 和 `CLAUDE.md` 中添加或更新 `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` 围栏指令。进度上报依赖 Agent 遵循这些指令。`sitrepd untrack` 只移除工作区指针，保留历史记录。服务会继续运行，显式指定任务仍可上报。
+`sitrepd enable` 会写入 `.sitrepd/config.json`，向 Git `info/exclude` 写入 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 中的围栏规则，不会启动服务或创建任务。可通过 `--agents` 或 `--claude` 单独指定宿主，附加 `--hooks` 可安装可选的只读 `SessionStart` 提醒。Sitrepd 不抓取对话、不发送隐藏遥测、不调用模型，也不从静默推断进度。是否属于实质工作由Agent自行判断，普通问答和闲聊会被跳过，因此无法保证不漏报。如需退出项目追踪，执行 `sitrepd disable`，原有规则、服务与 SQLite 历史记录都会保留。
 
 完整的 `.mcp.json` / `.codex/config.toml` 配置、自定义端口、子代理上报与独立排障演练见[宿主接入说明](./hosts.md)。
 

@@ -46,7 +46,7 @@ Long-running coding agent sessions break down in predictable ways:
 - **Session resets and agent switches are noisy.** Moving an ongoing task from Claude Code to Codex, or continuing in a fresh context window, usually requires manual recap or pasting logs.
 - **Parallel sub-agents are hard to audit.** When multiple branches run checks or experiments concurrently, it is hard to see which branch succeeded, which was discarded, and what merged into the final outcome.
 
-Sitrepd ships as a single Rust executable with an embedded web UI that turns explicit agent reports into a local execution graph. Agents report milestones, problems, decisions, and outcomes through the CLI or MCP stdio. Sitrepd never scrapes conversations, watches shell or Git activity for progress, runs hooks, calls an LLM, or sends telemetry.
+Sitrepd ships as a single Rust executable with an embedded web UI that turns explicit agent reports into a local execution graph. Agents report milestones, problems, decisions, and outcomes through the CLI or MCP stdio. Sitrepd never scrapes conversations, watches shell or Git activity for progress, calls an LLM, or sends telemetry.
 
 ## Key Features
 
@@ -94,7 +94,7 @@ You can also download archives manually from [Releases](https://github.com/LioEi
 sitrepd serve --temp --demo --seed --lang en
 ```
 
-When you see `Replayed all 24 demo reports.`, open the URL printed by the server (default [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/)). If the port is busy, append `--port 4318`. Use `--lang zh` for Chinese sample data. The `EN / 中` control changes the interface language independently.
+When you see `Replayed all 24 demo reports.`, open the URL printed by the server (default [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/)). If the port is busy, append `--port 4318`. Use `--lang zh` for Chinese sample data. The UI opens in English unless you saved a language with the top-right `中 / EN` switch. Agent reports stay in their original language.
 
 Three things to try in the demo:
 
@@ -108,22 +108,18 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 **Claude Code** and **Codex CLI** can report to the same local service via the CLI or `sitrepd mcp` (stdio). The CLI can use a workspace pointer. MCP calls must supply `task_id` explicitly. See the [scope of host checks](docs/hosts.md#development-verification-scope).
 
-Run these commands from your repository with Git available and `SITREPD_TASK` unset.
+Enable tracking once in your repository. The main agent can then start or resume tasks across sessions without a personal workflow. With Git available, preview the edits first.
 
 ```sh
-# 1. Sync the bundled agent-report Skill and add fenced tracking rules to AGENTS.md / CLAUDE.md
-sitrepd install-skill --all
-sitrepd init --dry-run
-sitrepd init
-
-# 2. Start tracking a long task in your repository (writes .sitrepd/current.json)
-sitrepd start "Refactor billing webhook retries" --project "Billing" --next "Audit idempotency" --open
-
-# 3. Resume in a new session or hand off between Claude Code and Codex
-sitrepd resume --compact
+sitrepd enable --dry-run
+sitrepd enable --project my-app
+# Example for the main agent when substantive work starts
+sitrepd begin "Investigate a flaky test" --next "Reproduce locally" --actor codex --intent auto --json
 ```
 
-`sitrepd init` adds or updates a fenced `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in `AGENTS.md` and `CLAUDE.md`. The agent must follow those instructions to report progress. `sitrepd untrack` removes the workspace pointer and preserves history. It leaves the service running and explicitly targeted reports still work.
+`sitrepd enable` writes `.sitrepd/config.json`, adds `/.sitrepd/` to Git `info/exclude`, and updates fenced instructions in `AGENTS.md` and `CLAUDE.md` without starting the service or creating a task. Pass `--agents` or `--claude` to select one host, and add `--hooks` for an optional read-only `SessionStart` reminder.
+
+Agents decide when to report. They should skip questions and chat, and may miss updates. Run `sitrepd disable` to opt out while keeping instructions, the service, and SQLite history intact.
 
 See [Host Setup & Agent Workflow](docs/hosts.md) for `.mcp.json` / `.codex/config.toml` setup, custom ports, sub-agent reporting, and an isolated live drill.
 

@@ -39,7 +39,9 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
     'sitrepd resume --compact', 'CLI-generated command', 'linked follow-up', '`finish` only when the user explicitly']) {
     assert.ok(block.includes(term), term);
   }
-  assert.doesNotMatch(block, /SITREPD_TASK|--(?:port|data-dir|actor|parent-task|outcome)/);
+  assert.match(block, /sitrepd begin .*--actor .*--intent auto --json/);
+  assert.ok(block.includes('.sitrepd/config.json'));
+  assert.doesNotMatch(block, /SITREPD_TASK|--(?:port|data-dir|parent-task|outcome)/);
   const stamp = new Date('2001-01-01T00:00:00Z');
   for (const file of [agents, claude]) utimesSync(file, stamp, stamp);
   const repeat = run('--agents', '--claude');

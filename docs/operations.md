@@ -8,6 +8,10 @@ This guide covers managed daemon operations, remote SSH access, upgrades, local 
 
 Stop any foreground demo (`Ctrl+C`) before reusing its port. For a custom service, supply its `--port` and `--data-dir` on every command. `status` can fall back to a workspace pointer, while `up`, `restart`, and `down` cannot.
 
+Project defaults in `.sitrepd/config.json` can set `project`, `port`, and an absolute `data_dir`. `begin`, `status`, and `doctor` resolve each endpoint option in order from CLI flags, config, environment, binding, and defaults. When reports are missing, run `sitrepd status` or `sitrepd doctor` to inspect settings, pointer state, task status, daemon version and build, instructions, installed hooks, and suggested recovery commands without starting the service. Neither command confirms host trust.
+
+Workspaces with only a legacy `.sitrepd/current.json` upgrade safely without writing `.sitrepd/config.json`. `sitrepd resume --compact` stays read-only, and the existing event protocol, explicit MCP `task_id` handling, and SQLite `user_version` 1 schema remain unchanged.
+
 ```sh
 sitrepd up --open
 sitrepd status
@@ -20,7 +24,7 @@ sitrepd down
 - **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health` before stopping only the managed Sitrepd process.
 - **Foreground mode** — Run `sitrepd serve` for an attached foreground service, or `sitrepd replay <file.ndjson> [--from N] [--to M]` to send NDJSON events to an existing service.
 
-The server listens on `127.0.0.1` only. `up`, `restart`, and `start` open the canvas only with `--open`. If `SSH_TTY`, `SSH_CLIENT`, or `SSH_CONNECTION` is set, Sitrepd prints a tunnel hint and skips opening the browser. Outside Windows and macOS it does the same when neither `DISPLAY` nor `WAYLAND_DISPLAY` has a value. Run the tunnel on your local machine.
+The server listens on `127.0.0.1` only. `up`, `restart`, and `start` open the canvas only with `--open`. If `SSH_TTY`, `SSH_CLIENT`, or `SSH_CONNECTION` is set, Sitrepd prints a tunnel hint and skips opening the browser. Outside Windows and macOS it does the same when neither `DISPLAY` nor `WAYLAND_DISPLAY` has a value. Run the tunnel on your local machine. `begin --open` also skips opening the browser in these environments. Its output stays JSON-only, without a tunnel hint.
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host

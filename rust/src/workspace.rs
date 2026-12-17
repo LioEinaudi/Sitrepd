@@ -162,7 +162,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         .to_owned())
 }
 
-fn check_private(root: &Path) -> Result<()> {
+pub fn check_private(root: &Path) -> Result<()> {
     let marker = root.join(".git");
     let Some(info) = entry(&marker)? else {
         return Ok(());
@@ -172,20 +172,24 @@ fn check_private(root: &Path) -> Result<()> {
     }
     const UNCONFIRMED: &str =
         "Git 未确认工作区指针和锁文件已忽略，请检查 Git 命令、已跟踪文件和忽略规则。";
-    const FILES: [&str; 3] = [
+    const FILES: [&str; 4] = [
+        ".sitrepd/config.json",
         ".sitrepd/current.json",
         ".sitrepd/current.json.lock",
         ".sitrepd/current.json.guard",
     ];
     // check-ignore exits successfully if *any* path is ignored. A tracked
     // lock or an exception in .gitignore must also stop stale-file eviction.
-    let ignored =
-        git(root, &["check-ignore", "--", FILES[0], FILES[1], FILES[2]]).context(UNCONFIRMED)?;
+    let ignored = git(
+        root,
+        &["check-ignore", "--", FILES[0], FILES[1], FILES[2], FILES[3]],
+    )
+    .context(UNCONFIRMED)?;
     ensure!(ignored.lines().eq(FILES), UNCONFIRMED);
     Ok(())
 }
 
-fn exclude_pointer(root: &Path) -> Result<()> {
+fn exclude(root: &Path, rule: &str, preview: bool) -> Result<()> {
     let marker = root.join(".git");
     let Some(meta) = entry(&marker)? else {
         return Ok(());
@@ -204,7 +208,7 @@ fn exclude_pointer(root: &Path) -> Result<()> {
         path
     };
     let info_dir = common.join("info");
-    if entry(&info_dir)?.is_none() {
+    if entry(&info_dir)?.is_none() && !preview {
         fs::create_dir_all(&info_dir)?;
     }
     let file = info_dir.join("exclude");
@@ -217,15 +221,19 @@ fn exclude_pointer(root: &Path) -> Result<()> {
     } else {
         String::new()
     };
-    if !rules.lines().any(|line| line == "/.sitrepd/") {
+    if !rules.lines().any(|line| line == rule) {
         let nl = if rules.contains("\r\n") { "\r\n" } else { "\n" };
         let prefix = if rules.is_empty() || rules.ends_with('\n') {
             ""
         } else {
             nl
         };
+        if preview {
+            println!("[dry-run] append {}\n{rule}", file.display());
+            return Ok(());
+        }
         let mut dest = OpenOptions::new().append(true).create(true).open(file)?;
-        write!(dest, "{prefix}/.sitrepd/{nl}")?;
+        write!(dest, "{prefix}{rule}{nl}")?;
     }
     Ok(())
 }
@@ -242,7 +250,10 @@ pub fn pointer(root: &Path) -> Result<Option<Pointer>> {
         return Ok(None);
     };
     check_private(root)?;
-    ensure!(info.is_file() && info.len() <= 64 * 1024, "{INVALID}");
+    ensure!(
+        single_file(&file, &info)? && info.len() <= 64 * 1024,
+        "{INVALID}"
+    );
     // Do not expose invalid or potentially sensitive fields via parse errors.
     let raw = fs::read(file)?;
     let mut data: Value = serde_json::from_slice(&raw).ok().context(INVALID)?;
@@ -408,9 +419,45 @@ fn try_guard(path: &Path) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
-// Keep network I/O outside this section. Hold the kernel guard through change
-// and release, even if the legacy lock ages past its recovery threshold.
-fn mutate<T>(root: &Path, change: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+// Keep the OS guard for the entire read/modify/write operation. In particular,
+// begin must hold it across async service checks and the start receipt.
+pub struct WorkspaceLock {
+    _guard: File,
+    #[cfg(unix)]
+    _pin: File,
+    path: PathBuf,
+    identity: (u64, u64, u64),
+    owner: String,
+}
+impl WorkspaceLock {
+    fn release(&self) -> Result<()> {
+        if Lock::load(&self.path)?.is_some_and(|held| {
+            held.identity == self.identity && held.bytes == self.owner.as_bytes()
+        }) {
+            fs::remove_file(&self.path)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_pointer(&self, value: &Pointer) -> Result<()> {
+        let file = self.path.with_file_name("current.json");
+        if let Some(meta) = entry(&file)? {
+            ensure!(single_file(&file, &meta)?, "{INVALID}");
+        }
+        save(&file, value)
+    }
+}
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+pub fn lock(root: &Path, attempts: usize) -> Result<WorkspaceLock> {
+    ensure!(
+        entry(&root.join(".sitrepd"))?.is_some_and(|m| m.is_dir()),
+        "工作区配置目录无效"
+    );
     check_private(root)?;
     let file = root.join(".sitrepd/current.json");
     let path = file.with_file_name("current.json.lock");
@@ -421,7 +468,7 @@ fn mutate<T>(root: &Path, change: impl FnOnce(&Path) -> Result<T>) -> Result<T> 
         "nonce": Uuid::new_v4().to_string()
     })
     .to_string();
-    for attempt in 0..=100 {
+    for attempt in 0..=attempts {
         if attempt > 0 {
             thread::sleep(Duration::from_millis(10));
         }
@@ -440,18 +487,21 @@ fn mutate<T>(root: &Path, change: impl FnOnce(&Path) -> Result<T>) -> Result<T> 
         // Windows needs the handle closed for immediate deletion and recreation.
         #[cfg(windows)]
         drop(lock);
-        let result = change(&file);
-        tolerate_missing((|| {
-            if Lock::load(&path)?
-                .is_some_and(|held| held.identity == identity && held.bytes == owner.as_bytes())
-            {
-                fs::remove_file(&path)?;
-            }
-            Ok(())
-        })())?;
-        return result;
+        return Ok(WorkspaceLock {
+            _guard,
+            #[cfg(unix)]
+            _pin: lock,
+            path,
+            identity,
+            owner,
+        });
     }
     Err(io::Error::from(io::ErrorKind::AlreadyExists).into())
+}
+
+fn mutate<T>(root: &Path, change: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let _lock = lock(root, 100)?;
+    change(&root.join(".sitrepd/current.json"))
 }
 
 fn save(path: &Path, pointer: &Pointer) -> Result<()> {
@@ -466,21 +516,44 @@ pub fn write(root: &Path, value: &Pointer) -> Result<()> {
         value.valid(),
         "--actor 和 --subtopic 须为非空短文本，最多 64 个字符。"
     );
+    prepare(root, false)?;
+    lock(root, 100)?.save_pointer(value)
+}
+
+pub fn prepare(root: &Path, preview: bool) -> Result<()> {
     let dir = root.join(".sitrepd");
     if entry(&dir)?.is_none() {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+        if preview {
+            println!("[dry-run] mkdir {}", dir.display());
+        } else {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.recursive(true).create(&dir)?;
         }
-        builder.recursive(true).create(dir)?;
     }
-    exclude_pointer(root)?;
-    mutate(root, |file| {
-        entry(file)?;
-        save(file, value)
-    })
+    if preview {
+        println!(
+            "[dry-run] lock {} (persistent guard, temporary current.json.lock)",
+            dir.join("current.json.guard").display()
+        );
+    }
+    exclude(root, "/.sitrepd/", preview)
+}
+
+pub fn protect_local_settings(root: &Path, preview: bool) -> Result<()> {
+    let path = ".claude/settings.local.json";
+    exclude(root, "/.claude/settings.local.json", preview)?;
+    if !preview && entry(&root.join(".git"))?.is_some() {
+        ensure!(
+            git(root, &["check-ignore", "--", path])? == path,
+            "Claude local settings are tracked or not ignored"
+        );
+    }
+    Ok(())
 }
 
 pub fn sync_subtopic(root: &Path, expected: &Pointer, phase: &str) -> Result<()> {
@@ -730,8 +803,12 @@ mod tests {
     }
 
     #[test]
-    fn never_evict_a_tracked_lock_or_open_a_tracked_guard() -> Result<()> {
-        for name in [".sitrepd/current.json.lock", ".sitrepd/current.json.guard"] {
+    fn tracked_preferences_or_locks_prevent_workspace_writes() -> Result<()> {
+        for name in [
+            ".sitrepd/config.json",
+            ".sitrepd/current.json.lock",
+            ".sitrepd/current.json.guard",
+        ] {
             let dir = tempfile::tempdir()?;
             let root = dir.path();
             git(root, &["init", "-q"])?;

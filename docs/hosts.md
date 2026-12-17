@@ -30,7 +30,7 @@ Keep the existing data directory, `sitrepd.sqlite` (schema v1), `write.token` an
 
 ### Desktop and SSH access
 
-`up`, `restart` and `start` leave the browser closed by default. Use `--open` on a desktop. When Sitrepd detects SSH or a headless Linux session, it prints a tunnel command instead. Run it on your **local machine**, replacing `user@host` with your development host.
+`up`, `restart` and `start` leave the browser closed by default. Use `--open` on a desktop. When Sitrepd detects SSH or a headless Linux session, it prints a tunnel command instead. Run it on your **local machine**, replacing `user@host` with your development host. `begin --open` also skips opening the browser in these environments. Its output stays JSON-only, without a tunnel hint.
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
@@ -113,10 +113,22 @@ Both hosts should discover `report_event` and `get_task`. To verify persistence,
 
 ## Continuous Tracking & Cross-Agent Handoff
 
-> [!NOTE]
-> `sitrepd init` writes or updates a short fenced instruction block in the current target project's `AGENTS.md` and `CLAUDE.md`, delimited by `<!-- sitrepd:begin -->` and `<!-- sitrepd:end -->`. The block asks agents to check a bound task with `sitrepd resume --compact`, tells agents to follow the single command returned by the CLI, and restricts `finish` to explicit user closure or a new major phase. Repositories with an existing fenced block must re-run `sitrepd init` to update it. Use `sitrepd init --dry-run` to preview target paths and content without writing to disk, pass `--agents` or `--claude` to target a single file, or adapt the longer example in [`examples/project-instructions.md`](../examples/project-instructions.md).
+Preview changes with `sitrepd enable --dry-run`, then run `sitrepd enable`. The main agent runs `sitrepd begin` for substantive work, checks `action`, and uses the pinned command to continue. Skip questions and chat. Agents can miss reports even with [project instructions](../examples/project-instructions.md). `untrack` only clears the binding. Use `disable` to opt out.
 
-Because `SKILL.md` is loaded on demand, multi-turn work or switching between hosts can easily drop reporting. Codex and Claude Code automatically read `AGENTS.md` and `CLAUDE.md`, prompting supported agents to check `.sitrepd/current.json` at the start of a new session and keep reporting continuously while a workspace pointer is present. This relies on agents following instructions—there is no log scanning, hooks, automatic execution, or unconditional guarantee. If no `.sitrepd/current.json` pointer exists and the user has not explicitly asked to track with Sitrepd, agents must not start tracking.
+### Project Setup and SessionStart Hooks
+
+`sitrepd enable` resolves the nearest Git root (or the selected directory), adds `/.sitrepd/` to the Git common directory `info/exclude`, and keeps a separate `.sitrepd/config.json` and `.sitrepd/current.json` binding for each worktree.
+
+Only `sitrepd enable --hooks` installs a `SessionStart` hook. Preview with `--dry-run`. Add `--agents` for Codex alone or `--claude` for Claude Code alone.
+
+- Codex CLI uses `.codex/hooks.json` in a trusted project, which may be shared in the repository. Also check `config.toml` for duplicate hook definitions (see [Codex hooks](https://developers.openai.com/codex/hooks/)).
+- Claude Code uses `.claude/settings.local.json`, keeping the hook private and leaving shared `.claude/settings.json` untouched (see [Claude Code hooks](https://code.claude.com/docs/en/hooks)).
+
+Sitrepd registers a `hooks.SessionStart` group without a `matcher` so it applies to all supported sources including `startup`, `resume`, and `compact`. The hook runs `sitrepd hook session-start --managed-v1` with a 3-second timeout. This native read-only command ignores stdin, checks `.sitrepd/config.json` and whether `.sitrepd/current.json` exists, and emits only a fixed `additionalContext` reminder when tracking is enabled. It ignores transcripts, prompts, credentials, and task content. It cannot start the service, report events, call a model, or create a task. Errors and disabled tracking produce no reminder.
+
+Keep a trusted `sitrepd` binary on `PATH`, and review `/hooks` and project trust inside the host. Sitrepd never enables host trust automatically, and neither `status` nor `doctor` proves host trust. Invalid hook settings, disabled hooks, or older and restricted hosts fall back to project instructions. Confirm execution in a trusted session.
+
+Re-run `sitrepd enable --hooks` to upgrade managed hook entries, and run `sitrepd disable --remove-hooks` to remove Sitrepd-managed entries when opting out.
 
 ### Initialize Project Instructions (`sitrepd init`)
 
@@ -125,7 +137,7 @@ sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
 ```
 
 - **Target resolution** — Walks upward from `--workspace <dir>` (or the current directory) to the nearest Git root. If no Git repository is found, uses the selected directory.
-- **In-place fenced updates** — Creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md` by default. Re-run `sitrepd init` in repositories with an existing fenced block to update it to the slim compact-entry rules. It skips files already up to date and preserves all other project rules. Use `--agents` or `--claude` to select one file, and `--dry-run` to inspect paths and content without writing.
+- **In-place fenced updates** — Creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md` by default. Re-run `sitrepd init` in repositories with an existing fenced block to update it to the current project tracking rules. It skips files already up to date and preserves all other project rules. Use `--agents` or `--claude` to select one file, and `--dry-run` to inspect paths and content without writing.
 - **Boundaries & Git** — `AGENTS.md` and `CLAUDE.md` are regular project files. You decide whether to commit them. `init` never creates `.sitrepd/current.json` or starts tracking, and `install-skill` installs only the Skill.
 
 ### Handoff, Shared Service, Follow-Up Chaining & Untracking
@@ -145,20 +157,21 @@ sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
 
 ### Recommended Phased Command Flow
 
-Run each stage separately. Running the last step immediately after setup would remove the workspace binding. Use the default endpoint with `SITREPD_TASK` unset. Replace `<task_id>` with the ID printed by `start`.
+Run each stage separately. Running the last step immediately after setup would remove the workspace binding. Use the default endpoint with `SITREPD_TASK` unset. Replace `<task_id>` with the ID returned by `begin`.
 
-1. **One-time setup** (sync the Skill and add or update fenced project instructions)
+1. **Enable project tracking** (the Skill is optional)
 
 ```sh
+# Optional
 sitrepd install-skill --all
-sitrepd init --dry-run
-sitrepd init
+sitrepd enable --dry-run
+sitrepd enable
 ```
 
 2. **Start tracking a task** (starts the local service on demand and writes `.sitrepd/current.json`)
 
 ```sh
-sitrepd start "Migrate auth tokens to short-lived JWTs" --project "Auth" --next "Audit refresh token flow" --open
+sitrepd begin "Migrate auth tokens to short-lived JWTs" --project "Auth" --next "Audit refresh token flow" --actor codex --intent auto --open --json
 ```
 
 3. **Resume and hand off the same `running` task across agents**
@@ -187,17 +200,17 @@ Run the separate follow-up command below only after the bound task has already e
 sitrepd start "Add token revocation endpoint" --project "Auth" --parent-task "<previous_task_id>" --actor "claude-code" --next "Design revocation store"
 ```
 
-4. **Stop auto-reporting anytime** (removes only `.sitrepd/current.json` without ending the task)
+4. **Disable project tracking** (remove the binding without closing the task)
 
 ```sh
-sitrepd untrack
+sitrepd disable
 ```
 
 ### Five Reporting Checkpoints
 
 Keep reports concise and anchored on five concrete moments instead of narrating individual file reads or tool calls:
 
-1. **Kickoff (new task or linked follow-up)** — Submit `start` once per tracked task (or via `--parent-task` when substantial new work follows an ended bound task), never opening a new task on every turn.
+1. **Kickoff or handoff** — In an enabled project, run `begin` when substantive work starts. After closure, distinguish a linked follow-up from independent work. Avoid a new task per turn.
 2. **After tests, benchmarks, stage deliveries, or commits** — Submit `progress` with verifiable `--detail` results and `--next` while keeping the task `running`; never claim a pass without evidence.
 3. **Blockers or falsified approaches** — Report `problem`, branch options via `parent_id`, mark dead ends with `outcome="dropped"`, and close fixes with `resolve`, `ref`, and re-test `evidence`.
 4. **Sub-agent dispatch & collection** — Tag parallel branch starts and outcomes with a shared `subagent` label (for CLI commands, always pass explicit `--task` or CLI-only `SITREPD_TASK`; MCP passes `task_id` in JSON). Branches may submit only `progress`, `problem`, `decision`, or `resolve` (`ask`/`answer`/`finish` belong strictly to the main agent and reject `subagent`), marking `adopted` or `dropped` results before main-trunk fan-in.
@@ -244,7 +257,7 @@ When finished with the drill, run `down` in the original shell using the same `d
 sitrepd down --data-dir "$drill/data" --port 4318
 ```
 
-To pause automatic reporting in a tracked project, run `sitrepd untrack` in that project. To remove the integration, remove the added MCP entry, installed Skill file (global or project), fenced `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block and workspace pointer, then start a fresh session. Existing service data stays in its local directory.
+To pause automatic reporting in a tracked project, run `sitrepd disable` in that project. To remove the integration, run `sitrepd disable --remove-hooks`, then remove the added MCP entry, installed Skill file (global or project), fenced `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block and workspace pointer, then start a fresh session. Existing service data stays in its local directory.
 
 ## Development Verification Scope
 

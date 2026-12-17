@@ -8,6 +8,10 @@
 
 复用端口前，先按 `Ctrl+C` 停止前台演示进程。 使用自定义服务时，每条命令都传入 `--port` 和 `--data-dir`。`status` 可以回退到工作区指针，`up`、`restart` 和 `down` 不会。
 
+`.sitrepd/config.json` 可配置项目默认的 `project`、`port` 和绝对路径 `data_dir`，`begin`、`status` 与 `doctor` 按 CLI 参数、配置、环境变量、绑定文件和默认值的顺序逐项解析端点。排查漏报时，可运行 `sitrepd status` 或 `sitrepd doctor` 检查配置、指针、任务状态、守护进程版本与构建信息、指令文件、已安装的 Hook 配置和建议命令，这两个命令都不会启动服务，也无法证明宿主已授予信任。
+
+仅含旧版 `.sitrepd/current.json` 的工作区仍然可用，不会自动写入配置文件，`sitrepd resume --compact` 保持只读，原有事件协议、MCP 显式 `task_id` 约定与 SQLite `user_version` 1 均保持不变。
+
 ```sh
 sitrepd up --open
 sitrepd status
@@ -20,7 +24,7 @@ sitrepd down
 - **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 Sitrepd 实例。
 - **前台运行** — `sitrepd serve` 启动前台服务，`sitrepd replay <文件.ndjson> [--from N] [--to M]` 向已启动的服务回放 NDJSON 事件。
 
-服务仅监听 `127.0.0.1`。`up`、`restart` 和 `start` 加 `--open` 才尝试打开画布。只要设置了 `SSH_TTY`、`SSH_CLIENT` 或 `SSH_CONNECTION`，Sitrepd 就会跳过弹窗并提示端口转发。在 Windows 和 macOS 以外的系统上，如果 `DISPLAY` 和 `WAYLAND_DISPLAY` 都没有值，也会这样处理。请在本地电脑上建立隧道。
+服务仅监听 `127.0.0.1`。`up`、`restart` 和 `start` 加 `--open` 才尝试打开画布。只要设置了 `SSH_TTY`、`SSH_CLIENT` 或 `SSH_CONNECTION`，Sitrepd 就会跳过弹窗并提示端口转发。在 Windows 和 macOS 以外的系统上，如果 `DISPLAY` 和 `WAYLAND_DISPLAY` 都没有值，也会这样处理。请在本地电脑上建立隧道。`begin --open` 同样遵循此限制，标准输出仅返回 JSON，不打印隧道提示。
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host

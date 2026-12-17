@@ -30,7 +30,7 @@ Linux 和 macOS 使用原生可执行文件 `sitrepd`，Windows 使用 `sitrepd.
 
 ### 桌面和 SSH 访问
 
-`up`、`restart` 与 `start` 默认不打开浏览器。在桌面环境可加 `--open`。检测到 SSH 会话或 Linux 无桌面环境时，Sitrepd 会打印端口转发命令。请在**本地电脑**上执行，并将 `user@host` 换成开发机的登录地址。
+`up`、`restart` 与 `start` 默认不打开浏览器。在桌面环境可加 `--open`。检测到 SSH 会话或 Linux 无桌面环境时，Sitrepd 会打印端口转发命令。请在**本地电脑**上执行，并将 `user@host` 换成开发机的登录地址。`begin --open` 同样遵循此限制，标准输出仅返回 JSON，不打印隧道提示。
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
@@ -113,10 +113,22 @@ sitrepd install-skill --all
 
 ## 持续防断报追踪与跨 Agent 接力
 
-> [!NOTE]
-> 执行 `sitrepd init` 会向当前目标项目的 `AGENTS.md` 和 `CLAUDE.md` 写入或原地更新带围栏的简短追踪指令，围栏标记为 `<!-- sitrepd:begin -->` 与 `<!-- sitrepd:end -->`。围栏要求 Agent 检查已绑定的任务，按 `sitrepd resume --compact` 给出的单一命令继续或续单，并限定仅在用户明确结案或换大阶段时执行 `finish`。已有围栏须重新运行 `sitrepd init` 更新。可先用 `sitrepd init --dry-run` 预览目标路径和内容而不写盘，用 `--agents` 或 `--claude` 单选其中一个文件，也可参考[更完整的项目指令示例](../../examples/project-instructions.md)手动配置。
+用 `sitrepd enable --dry-run` 预览，确认后执行 `sitrepd enable`。主 Agent 在实质工作开始时运行 `sitrepd begin`，检查 `action` 并按返回的固定任务命令续报。普通问答和闲聊不建单。上报依靠 Agent 遵循[项目指令](../../examples/project-instructions.md)，可能漏报。`untrack` 只解绑，关闭追踪请用 `disable`。
 
-由于 `SKILL.md` 按需加载，多轮迭代或切换宿主时容易漏报。Codex 和 Claude Code 会自动读取各自的项目指令文件（`AGENTS.md` 和 `CLAUDE.md`），让支持的 Agent 在新会话开始时先检查 `.sitrepd/current.json`，配合工作区指针持续上报。此方式仍依赖 Agent 遵循规则，无日志扫描、钩子、自动执行或无条件保证。若工作区无指针且用户未明确要求，不得自行启动追踪。
+### 项目配置与 SessionStart Hook
+
+`sitrepd enable` 会在最近的 Git 根目录（或指定目录）写入配置，将 `/.sitrepd/` 加入 Git 公共目录的 `info/exclude`，并为每个 worktree 维护独立的 `.sitrepd/config.json` 和 `.sitrepd/current.json` 绑定。
+
+仅 `sitrepd enable --hooks` 会安装 `SessionStart` Hook。可用 `--dry-run` 预览，用 `--agents` 单选 Codex 或 `--claude` 单选 Claude Code。
+
+- Codex CLI 使用受信任项目中的 `.codex/hooks.json`（该文件可能随仓库共享），并需检查 `config.toml` 是否存在重复配置（详见 [Codex hooks](https://developers.openai.com/codex/hooks/)）。
+- Claude Code 使用私有的 `.claude/settings.local.json`，不会修改共享的 `.claude/settings.json`（详见 [Claude Code hooks](https://code.claude.com/docs/en/hooks)）。
+
+Sitrepd 会写入不带 `matcher` 的 `hooks.SessionStart` 分组，覆盖 `startup`、`resume`、`compact` 等所有受支持的触发来源，命令为 `sitrepd hook session-start --managed-v1`，超时 3 秒。该原生只读命令忽略 stdin，仅读取 `.sitrepd/config.json` 并检查 `.sitrepd/current.json` 是否存在，启用时输出固定的 `additionalContext` 提醒。它不读取对话记录、提示词、凭据或任务内容，不启动服务、不上报事件、不调用模型也不创建任务，出错或禁用时保持静默。
+
+请确保 `PATH` 中的 `sitrepd` 可执行文件受信任，并在宿主内检查 `/hooks` 与项目信任设置。Sitrepd 不会自动授予信任，`status` 与 `doctor` 也无法证明宿主已信任该项目。若 Hook 配置无效、被禁用，或宿主版本较旧、权限受限，可回退到项目指令文件。请在信任的会话中确认实际触发情况。
+
+重新运行 `sitrepd enable --hooks` 可升级托管配置，关闭追踪时用 `sitrepd disable --remove-hooks` 一并移除 Sitrepd 托管的 Hook，保留其他条目。
 
 ### 初始化项目指令（`sitrepd init`）
 
@@ -125,7 +137,7 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 ```
 
 - **目录定位** — 从 `--workspace <目录>` 或当前目录向上寻找最近的 Git 根目录。无 Git 仓库时使用所选目录。
-- **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令。已有围栏须重新运行 `sitrepd init` 以更新为精简后的 compact 入口规则。命令跳过已最新内容并保留文件其余规则。`--agents` / `--claude` 可单选，`--dry-run` 仅输出路径和内容不写盘。
+- **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令。已有围栏须重新运行 `sitrepd init` 以更新为当前项目追踪规则。命令跳过已最新内容并保留文件其余规则。`--agents` / `--claude` 可单选，`--dry-run` 仅输出路径和内容不写盘。
 - **文件归属与边界** — `AGENTS.md` 和 `CLAUDE.md` 属于项目文件，是否提交由用户自行决定。`init` 不会创建 `.sitrepd/current.json` 指针或开始追踪，`install-skill` 仅安装 Skill。
 
 ### 跨 Agent 接力、续单与随时停报
@@ -145,20 +157,21 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 
 ### 推荐分阶段命令流程
 
-请按阶段分开执行。若把第 4 步与前几步一起复制执行，会立即取消刚建立的工作区绑定。 示例使用默认服务，请确保未设置 `SITREPD_TASK`，并将 `<task_id>` 换成 `start` 输出的任务 ID。
+请按阶段分开执行。若把第 4 步与前几步一起复制执行，会立即取消刚建立的工作区绑定。 示例使用默认服务，请确保未设置 `SITREPD_TASK`，并将 `<task_id>` 换成 `begin` 输出的任务 ID。
 
-1. **一次性准备**（安装 Skill 并写入或更新项目围栏指令）
+1. **启用项目追踪**（可选安装 Skill）
 
 ```sh
+# 可选
 sitrepd install-skill --all
-sitrepd init --dry-run
-sitrepd init
+sitrepd enable --dry-run
+sitrepd enable
 ```
 
 2. **开启任务追踪**（按需拉起本地服务并写入 `.sitrepd/current.json`）
 
 ```sh
-sitrepd start "将认证令牌迁移为短时效 JWT" --project "认证服务" --next "梳理刷新令牌流程" --open
+sitrepd begin "将认证令牌迁移为短时效 JWT" --project "认证服务" --next "梳理刷新令牌流程" --actor codex --intent auto --open --json
 ```
 
 3. **读取接力简报并跨 Agent 续报同一 `running` 任务**
@@ -187,17 +200,17 @@ sitrepd progress "补齐 Secure 与 HttpOnly 属性" --task "cookie-audit" --act
 sitrepd start "新增令牌吊销接口" --project "认证服务" --parent-task "<previous_task_id>" --actor "claude-code" --next "设计吊销存储表结构"
 ```
 
-4. **随时停止自动上报**（仅移除 `.sitrepd/current.json`，不结束任务）
+4. **关闭项目追踪**（解除绑定，保留历史，不结束任务）
 
 ```sh
-sitrepd untrack
+sitrepd disable
 ```
 
 ### 五个刚性汇报节点
 
 跳过逐文件、逐工具刷屏，稳定覆盖以下五个关键节点：
 
-1. **开工或结案后续单** — 每个长任务仅在首次开启时提交一次 `start`（或在上个绑定任务终态后有实质新工作时用 `--parent-task` 续单），不要每轮对话开新任务。
+1. **开工或续接** — 项目启用后，仅在实质工作开始时运行 `begin`。已结案时先区分关联续单和独立需求，不要每轮对话都建单。
 2. **测试、基准、阶段交付或提交后** — 用 `progress` 汇报实测增量、`--detail` 验证结果与 `--next`，保持任务 `running`，未验证不得宣称通过。
 3. **遇坑或推翻方案** — 报告 `problem`，按 `parent_id` 分叉排查，被证伪的路径标 `outcome="dropped"`，修复后用 `resolve`、`ref` 和复测 `evidence` 关闭原问题。
 4. **派发或回收子代理** — 并行分支的起点和结果填写统一的 `subagent`（CLI 必须显式指定 `--task` 或仅用于 CLI 的 `SITREPD_TASK`，MCP 直接传 `task_id`）；分支仅提交 `progress`/`problem`/`decision`/`resolve`（`ask`/`answer`/`finish` 仅由主 Agent 提交，带 `subagent` 会被拒绝），回收时标 `adopted` 或 `dropped`，主干汇总省略 `parent_id`。
@@ -240,7 +253,7 @@ sitrepd start \
 sitrepd down --data-dir "$drill/data" --port 4318
 ```
 
-若只想暂停某项目的自动上报，请在该项目执行 `sitrepd untrack`。如需移除宿主接入，删除本次加入的 MCP 条目、已安装的 Skill（全局或项目目录）、`<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 间的围栏指令及工作区指针，然后重开会话。服务数据保留在本机目录。
+若只想暂停某项目的自动上报，请在该项目执行 `sitrepd disable`。如需移除宿主接入，先执行 `sitrepd disable --remove-hooks`，再删除本次加入的 MCP 条目、已安装的 Skill（全局或项目目录）、`<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 间的围栏指令及工作区指针，然后重开会话。服务数据保留在本机目录。
 
 ## 开发自测范围
 

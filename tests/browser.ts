@@ -47,8 +47,15 @@ async function setup(t: TestContext, staleSeconds = 1800) {
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
   const detailRequests: string[] = [];
-  async function newPage(width = 1440, hasTouch = false, path = '/', locale = 'zh-CN') {
-    const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch, locale });
+  async function newPage(width = 1440, hasTouch = false, path = '/', locale?: string) {
+    // Existing Chinese interaction scenarios start with a saved choice.
+    const context = await browser.newContext({
+      viewport: { width, height: 900 }, hasTouch, locale: locale ?? 'zh-CN',
+      storageState: locale ? undefined : {
+        cookies: [], origins: [{ origin: url, localStorage: [{ name: 'sitrepd:lang', value: 'zh' }] }],
+      },
+    });
+    const page = await context.newPage();
     page.setDefaultTimeout(8500);
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => {
@@ -78,7 +85,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
     await browser.close();
     assert.deepEqual(errors, []);
   });
-  return { newPage, client, restart, submit, replay, dataDir, detailRequests, pid };
+  return { browser, url, newPage, client, restart, submit, replay, dataDir, detailRequests, pid };
 }
 
 async function box(locator: Locator) {
@@ -1527,4 +1534,39 @@ test('从任务返回项目树后，迟到的详情响应不能覆盖新视图',
   assert.equal(await card.locator('.project-unread').innerText(), '+4');
   assert.equal(await page.locator('.stage-frame').count(), 0);
   assert.equal(new URL(page.url()).searchParams.has('task'), false);
+});
+
+test('English shell and first load even on zh-CN, saved language syncs without translating reports', async t => {
+  const { browser, url, newPage, submit } = await setup(t);
+  await submit(sample[0]);
+  const shell = await browser.newPage({ javaScriptEnabled: false, locale: 'zh-CN' });
+  await shell.goto(url);
+  assert.equal(await shell.locator('html').getAttribute('lang'), 'en');
+  assert.equal(await shell.title(), 'Task Canvas · Sitrepd');
+  assert.equal(await shell.locator('#empty').textContent(), 'Loading agent reports…');
+  assert.doesNotMatch((await shell.locator('body').textContent())!.replace('中', ''), /\p{Script=Han}/u);
+  await shell.close();
+
+  const page = await newPage(1440, false, '/?task=' + taskId, 'zh-CN');
+  const lang = page.locator('#lang-toggle');
+  const other = await page.context().newPage();
+  await other.goto(url);
+  await page.getByText(sample[0].text, { exact: true }).first().waitFor();
+  assert.equal(await page.evaluate(() => navigator.language), 'zh-CN');
+  assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), null);
+  assert.equal(await lang.innerText(), '中');
+  await lang.click();
+  await other.locator('html[lang="zh-CN"]').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'zh');
+  await page.reload();
+  await page.locator('html[lang="zh-CN"]').waitFor();
+  await page.getByText(sample[0].text, { exact: true }).first().waitFor();
+  assert.equal(await lang.innerText(), 'EN');
+  await lang.click();
+  await other.locator('html[lang="en"]').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'en');
+  await page.evaluate(() => localStorage.setItem('sitrepd:lang', 'invalid'));
+  await page.reload();
+  await page.getByText(sample[0].text, { exact: true }).first().waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
 });

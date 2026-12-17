@@ -124,7 +124,11 @@ fn safe_option(key: &str, value: &str, placeholder: &str, compact: bool) -> Stri
     }
 }
 
-fn location(endpoint: &Endpoint, workspace: Option<&Path>, compact: bool) -> String {
+pub(crate) fn workspace_option(root: &Path) -> String {
+    safe_option("workspace", &root.to_string_lossy(), "", true)
+}
+
+pub(crate) fn location(endpoint: &Endpoint, workspace: Option<&Path>, compact: bool) -> String {
     let defaults = Endpoint::defaults();
     let mut options = String::new();
     if compact || endpoint.port != defaults.port {

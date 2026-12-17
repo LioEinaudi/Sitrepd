@@ -15,10 +15,8 @@ use uuid::Uuid;
 
 use crate::{
     args::Args,
-    client::Client,
     config::{BUILD, Endpoint, read_token, same_dir},
     protocol::MAX_SAFE,
-    workspace,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -391,7 +389,13 @@ fn open_url(address: &str) {
 }
 
 pub fn show_dashboard(address: &str, open: bool) {
-    println!("{address}");
+    display(address, open, true);
+}
+
+pub(crate) fn display(address: &str, open: bool, output: bool) {
+    if output {
+        println!("{address}");
+    }
     let remote = ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
         .iter()
         .any(|key| env::var_os(key).is_some());
@@ -400,6 +404,9 @@ pub fn show_dashboard(address: &str, open: bool) {
             .iter()
             .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
     if remote || !desktop {
+        if !output {
+            return;
+        }
         let port = url::Url::parse(address)
             .ok()
             .and_then(|url| url.port())
@@ -427,7 +434,7 @@ fn printable(text: &str, limit: usize) -> String {
         .collect()
 }
 
-fn print_health(info: &Value) {
+pub(crate) fn print_health(info: &Value) {
     let label = |key: &str| {
         printable(
             info[key]
@@ -456,6 +463,9 @@ pub fn stale_seconds(value: Option<&str>) -> Option<u64> {
 }
 
 pub async fn run(command: &str, args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    crate::commands::decode_options(&mut args)?;
+    let args = &args;
     let start = matches!(command, "up" | "restart");
     let mut strings = vec!["port", "data-dir", "workspace"];
     if start {
@@ -470,18 +480,8 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         options.pos.is_empty() && options.get("workspace") != Some(""),
         "请指定有效的 --port、--data-dir 和 --workspace。"
     );
-    // A workspace may select what status shows but never which daemon to stop.
-    let pointer = if command == "status" {
-        workspace::pointer(&workspace::root(options.get("workspace"))?)?
-    } else {
-        None
-    };
-    let fallback = pointer.as_ref().map(workspace::Pointer::endpoint);
-    let endpoint = Endpoint::resolve(
-        options.get("port"),
-        options.get("data-dir"),
-        fallback.as_ref(),
-    )?;
+    // A workspace may never select which daemon to stop.
+    let endpoint = Endpoint::resolve(options.get("port"), options.get("data-dir"), None)?;
     let address = format!("http://127.0.0.1:{}/", endpoint.port);
     if start {
         let message = "--stale-seconds 须为正整数，--open 和 --no-open 互斥。";
@@ -492,39 +492,9 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         }
         print_health(&ensure_with_stale(&endpoint, stale).await?);
         show_dashboard(&address, options.has("open"));
-    } else if command == "down" {
+    } else {
         stop(&endpoint).await?;
         println!("Sitrepd 已离线 · {address}");
-    } else {
-        let info = get_health(&endpoint).await?;
-        if let Some(info) = &info {
-            print_health(info);
-        } else {
-            println!("Sitrepd 离线");
-        }
-        println!(
-            "端口 {} · {address}\n数据目录 {}",
-            endpoint.port,
-            endpoint.data_dir.display()
-        );
-        if info.is_none() {
-            return Ok(());
-        }
-        let binding = pointer.filter(|p| p.matches(&endpoint));
-        let list = Client::new(endpoint, false).list().await?;
-        let tasks = list.as_array().context("读取失败，请检查本地汇报服务。")?;
-        let current = binding.and_then(|p| tasks.iter().find(|t| t["task_id"] == p.task_id));
-        if let Some(row) = current {
-            println!(
-                "工作区任务 {} · {}",
-                row["task_id"].as_str().unwrap_or_default(),
-                row["status"].as_str().unwrap_or_default()
-            );
-        } else {
-            println!("工作区任务 无");
-        }
-        println!("最近任务");
-        crate::commands::task_list(&tasks[..tasks.len().min(10)]);
     }
     Ok(())
 }

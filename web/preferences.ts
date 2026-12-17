@@ -22,8 +22,7 @@ export function setupLanguage(refresh: () => void) {
   const translate = bindShell();
   function sync() {
     const saved = get(key);
-    const detected = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-    translate(saved === 'en' || saved === 'zh' ? saved : detected);
+    translate(saved === 'zh' ? 'zh' : 'en');
     toggle.textContent = t('EN', '中');
     toggle.title = t('切换到英文', 'Switch to Chinese');
     toggle.setAttribute('aria-label', toggle.title);
