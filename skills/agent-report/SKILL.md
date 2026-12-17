@@ -19,7 +19,7 @@ Codex、Claude Code 和其他 CLI/MCP Agent 共享同一本地服务与工作区
 
 ## 基本约束与安全边界
 
-主 Agent 和子 Agent 都可以直接通过 Sitrepd CLI（未全局安装或在其他仓库运行时使用绝对路径 `node /path/to/sitrepd/dist/src/cli.js`）或 MCP（`report_event`、`get_task`）汇报，两者统一经由本机 HTTP 接口与 `write.token` 写入。子 Agent 直接经 CLI 上报时必须显式指定 `--task` 或 `SITREPD_TASK`（禁止根据共享指针推断 ID），且 `subagent` 只允许用于 `progress`/`problem`/`decision`/`resolve`；`ask`/`answer`/`finish` 仅由主 Agent 提交（带 `subagent` 触发 `403 SUBAGENT_FORBIDDEN`，HTTP/CLI/MCP 一致，状态版本不变，这是按声明字段约束，不是身份认证）。子 Agent 若未直接上报，也可以由主 Agent 汇总后按对应 `subagent` 补录。不要为逐个文件读写或单次工具调用刷屏。
+主 Agent 和子 Agent 都可以直接通过 Sitrepd CLI（命令不在 `PATH` 时使用绝对路径 `/path/to/sitrepd`）或 MCP（`report_event`、`get_task`）汇报，两者统一经由本机 HTTP 接口与 `write.token` 写入。子 Agent 直接经 CLI 上报时必须显式指定 `--task` 或 `SITREPD_TASK`（禁止根据共享指针推断 ID），且 `subagent` 只允许用于 `progress`/`problem`/`decision`/`resolve`；`ask`/`answer`/`finish` 仅由主 Agent 提交（带 `subagent` 触发 `403 SUBAGENT_FORBIDDEN`，HTTP/CLI/MCP 一致，状态版本不变，这是按声明字段约束，不是身份认证）。子 Agent 若未直接上报，也可以由主 Agent 汇总后按对应 `subagent` 补录。不要为逐个文件读写或单次工具调用刷屏。
 
 汇报语言必须与用户当前对话保持一致。中文对话写简明中文，英文对话写简明英文。`text` 是画布上的一句话总结（建议中文 10–25 字，或英文一句简短结论）；关键里程碑、问题、方案决策、修复、阶段交付与结案强烈推荐使用 `--detail` 或 `detail` 填写 2–4 句详细描述，说明背景、具体改动、验证结果、观察到的失败或对比数据。
 
@@ -53,7 +53,7 @@ Codex、Claude Code 和其他 CLI/MCP Agent 共享同一本地服务与工作区
   - 并行任务建单（保留主绑定）：`sitrepd start "核对导出脚本兼容性" --task "export-check" --no-bind --project "<原项目名>" --actor claude-code --next "运行兼容性用例"`
   - 终态续单（无需先执行 `unset`） — `sitrepd start "排查并发写冲突" --parent-task "<上一任务ID>" --project "<原项目名>" --actor claude-code --next "复现冲突场景并定位锁边界"`。若会话中设有旧 `SITREPD_TASK`，后续上报与 `resume` 仍须更新它或显式传 `--task` 或位置 ID。
   - 结案（仅主 Agent，不得带 `--subagent`）：`sitrepd finish <文本> --actor <名> [--result done|failed|cancelled] [--evidence <复测依据>]`，仅当用户明确确认结案、验收收尾，或明确开启下一个独立大阶段任务时调用，选 `done` 必填 `--evidence` 且不传 `--next`。
-- **自动版本重试与服务启停** — CLI 默认生成唯一 `event_id` 并自动对齐版本，遇 `VERSION_CONFLICT` 自动有界重试。显式传 `--base-version` 锁定版本时冲突不自动换版本，需先核对最新状态。显式 `--event-id` 的非 `start` 重试在未提供 `actor`、阶段或基准版本时沿用原事件值，显式改动仍报 `409 EVENT_ID_CONFLICT`。手动管理服务用 `sitrepd up`、`restart`、`status`、`down`（`restart` 离线直启，在线仅重启核验后的托管服务，不停止前台 `serve`）。`/api/health` 在 `version` 外新增 `build`（启动时对核心编译产物和包元数据计算的 12 位小写十六进制 SHA-256 指纹，无 Git 依赖）。`up` 与 `status` 同时展示版本和指纹并兼容旧服务，任一项缺失或不匹配时提示使用相同端口和数据目录执行 `sitrepd restart`。MCP 若需在 `report_event` 连接拒绝时按需拉起服务，经 `dist/src/cli.js mcp` 传 `--auto-start`，直启 `dist/src/mcp.js` 设 `SITREPD_AUTO_START=1`（两者均默认关闭）。
+- **自动版本重试与服务启停** — CLI 默认生成唯一 `event_id` 并自动对齐版本，遇 `VERSION_CONFLICT` 自动有界重试。显式传 `--base-version` 锁定版本时冲突不自动换版本，需先核对最新状态。显式 `--event-id` 的非 `start` 重试在未提供 `actor`、阶段或基准版本时沿用原事件值，显式改动仍报 `409 EVENT_ID_CONFLICT`。手动管理服务用 `sitrepd up`、`restart`、`status`、`down`（`restart` 离线直启，在线仅重启核验后的托管服务，不停止前台 `serve`）。`/api/health` 在 `version` 外新增 `build`（编译时嵌入的 12 位小写十六进制 SHA-256 指纹，无 Git 依赖）。`up` 与 `status` 同时展示版本和指纹并兼容旧服务，任一项缺失或不匹配时提示使用相同端口和数据目录执行 `sitrepd restart`。MCP 若需在 `report_event` 连接拒绝时按需拉起服务，使用 `sitrepd mcp --auto-start` 或在 `sitrepd mcp` 的环境中设置 `SITREPD_AUTO_START=1`（两者均默认关闭）。
 
 ## 事件类型与字段约束
 

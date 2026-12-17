@@ -89,7 +89,7 @@ pub async fn run(argv: &[String]) -> Result<()> {
     let args = Args::parse(argv, &["port", "data-dir"], &["auto-start"])?;
     ensure!(
         args.pos.is_empty(),
-        "用法 sitrepd-rust mcp [--auto-start] [--port 4317] [--data-dir 目录]"
+        "用法 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]"
     );
     ensure!(args.get("data-dir") != Some(""), "请指定非空数据目录。");
     let endpoint = Endpoint::resolve(args.get("port"), args.get("data-dir"), None)?;

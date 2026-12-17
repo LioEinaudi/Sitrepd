@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 
 test('copied binary with empty tool PATH embeds every Web asset, seed and Skill', { timeout: 30000 }, async t => {
-  const source = resolve(process.env.SITREPD_TEST_RUST || 'rust/target/release/sitrepd-rust' +
+  const source = resolve(process.env.SITREPD_BIN || 'rust/target/release/sitrepd' +
     (process.platform === 'win32' ? '.exe' : ''));
   const dir = await mkdtemp(join(tmpdir(), 'sitrepd-portable-'));
   const bin = join(dir, basename(source));

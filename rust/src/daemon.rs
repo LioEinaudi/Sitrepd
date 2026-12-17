@@ -443,7 +443,7 @@ fn print_health(info: &Value) {
     );
     if info["version"] != VERSION || info["build"] != BUILD {
         println!(
-            "⚠ 守护进程版本或构建指纹与 CLI {VERSION} ({BUILD}) 不一致，请使用相同的端口和数据目录执行 sitrepd-rust restart。"
+            "⚠ 守护进程版本或构建指纹与 CLI {VERSION} ({BUILD}) 不一致，请使用相同的端口和数据目录执行 sitrepd restart。"
         );
     }
 }

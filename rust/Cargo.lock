@@ -1258,8 +1258,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "sitrepd-rust"
-version = "0.2.0"
+name = "sitrepd"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",

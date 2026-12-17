@@ -91,7 +91,7 @@ fn connect(options: &Args, pointer: Option<&Pointer>) -> Result<Client> {
 async fn online(client: &Client) -> Result<()> {
     ensure!(
         daemon::get_health(&client.endpoint).await?.is_some(),
-        "服务离线，请先执行 sitrepd-rust up。"
+        "服务离线，请先执行 sitrepd up。"
     );
     Ok(())
 }
@@ -320,7 +320,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         None if start => task_name(&absolute(Path::new(ws.unwrap_or(".")))?),
         None => binding
             .context(
-                "请提供 --task、设置 SITREPD_TASK，或先用 sitrepd-rust use <task_id> 绑定工作区。",
+                "请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。",
             )?
             .task_id
             .clone(),
@@ -491,7 +491,7 @@ async fn after_start(
                 event["project"].as_str(),
             )
         }) {
-            bail!("任务已创建，工作区绑定失败。{err} 请用 sitrepd-rust use {id} 重新绑定。");
+            bail!("任务已创建，工作区绑定失败。{err} 请用 sitrepd use {id} 重新绑定。");
         }
     }
     if let Ok(pin) = env::var("SITREPD_TASK")
@@ -530,7 +530,7 @@ async fn select_active(client: &Client, as_json: bool) -> Result<Option<String>>
     if as_json {
         println!("{}", json!({"tasks":choices}));
     } else {
-        println!("请用 sitrepd-rust resume <task_id> 指定任务。");
+        println!("请用 sitrepd resume <task_id> 指定任务。");
         task_list(choices);
     }
     Ok(None)
@@ -560,7 +560,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
             } else {
                 !opts.has("actor") && !opts.has("subtopic")
             },
-        "用法 sitrepd-rust use <task_id> 或 sitrepd-rust resume [task_id] [--compact [--recent N] | --full] [--json]"
+        "用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--compact [--recent N] | --full] [--json]"
     );
     let ws = opts.get("workspace");
     let target = pinned(opts.pos.first().map(String::as_str), false)?;
