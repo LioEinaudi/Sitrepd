@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { executable, freePort, getHealth, stopDaemon, TestClient } from './backend.js';
@@ -49,7 +52,7 @@ async function fixture(t: TestContext) {
 }
 
 test('failed first-time configuration leaves no lock, rule or Git exclusion', async t => {
-  const { root, agents, cli, config } = await fixture(t);
+  const { root, agents, cli, config, begin, doctor, endpoint } = await fixture(t);
   const exclude = join(root, '.git/info/exclude');
   const original = read(exclude);
   const before = readdirSync(root);
@@ -64,6 +67,13 @@ test('failed first-time configuration leaves no lock, rule or Git exclusion', as
   assert.equal(existsSync(join(root, '.sitrepd')), false);
   assert.equal(read(exclude), original);
   unlinkSync(agents);
+  const occupied = join(root, '.sitrepd');
+  writeFileSync(occupied, 'reserved');
+  await assert.rejects(cli('enable', '--dry-run'));
+  assert.equal((await begin('auto', 'Codex', ...endpoint)).action, 'invalid_config');
+  assert.equal((await doctor()).config.state, 'invalid');
+  assert.equal(read(occupied), 'reserved');
+  unlinkSync(occupied);
   await cli('enable');
   assert.match(await cli('untrack'), /无工作区指针.*sitrepd disable/);
   writeFileSync(config, '{');
@@ -174,6 +184,41 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
   assert.equal(json(pointer).task_id, next.task_id);
   await cli('finish', 'Stopped', '--result', 'failed');
   assert.equal((await begin('follow-up')).handoff.parent_task, next.task_id);
+});
+
+test('failed read after an accepted parallel start never suggests replacing the waiting binding', async t => {
+  const { client, pointer, begin, enable, cli } = await fixture(t);
+  await enable();
+  const main = await begin();
+  await cli('ask', 'Proceed?', '--next', 'Wait', '--event-id', 'confirm');
+  const port = await freePort();
+  const relay = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url?.startsWith('/api/tasks/') && req.url !== '/api/tasks/' + main.task_id) {
+      res.writeHead(503).end('{}');
+      return;
+    }
+    const response = await fetch(client.url.slice(0, -1) + req.url, req.method === 'POST' ? {
+      method: 'POST', body: await text(req),
+      headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
+    } : {});
+    const body = await response.json();
+    if (req.url === '/api/health') body.port = port;
+    res.writeHead(response.status).end(JSON.stringify(body));
+  }).listen(port, '127.0.0.1');
+  await once(relay, 'listening');
+  try {
+    writeFileSync(pointer, JSON.stringify({ ...json(pointer), port }));
+    const saved = read(pointer);
+    const result = await begin('parallel', 'Codex', '--port', String(port));
+    assert.equal(result.action, 'reported');
+    assert.equal(result.bound, false);
+    assert.equal((await client.get(result.task_id)).status, 'running');
+    assert.equal(read(pointer), saved);
+    assert.ok(result.commands.every((c: string) => /^sitrepd (doctor|resume --compact) /.test(c)));
+    assert.ok(result.commands[1].endsWith(' -- ' + result.task_id));
+  } finally {
+    relay.close();
+  }
 });
 
 test('legacy bindings, invalid pointers and a shared service never imply ownership', async t => {

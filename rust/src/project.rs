@@ -45,9 +45,10 @@ impl Config {
 }
 
 pub fn read(root: &Path) -> Result<Option<Config>> {
-    if workspace::entry(&root.join(".sitrepd"))?.is_none() {
+    let Some(directory) = workspace::entry(&root.join(".sitrepd"))? else {
         return Ok(None);
-    }
+    };
+    ensure!(directory.is_dir(), "Unsafe .sitrepd directory");
     let path = root.join(FILE);
     let Some(info) = workspace::entry(&path)? else {
         return Ok(None);

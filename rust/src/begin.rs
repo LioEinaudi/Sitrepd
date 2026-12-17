@@ -250,13 +250,14 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     // A delayed retry must never overwrite a later unrelated binding.
     let bind = intent != "parallel" && (!duplicate || previous == Some(&id));
     let flags = resume::location(&client.endpoint, Some(root), true);
-    let accepted = |error: &str| {
-        let mut result = problem("reported", error, root);
+    let accepted = |error: &str, recovery: &str| {
+        let mut result = response("reported");
+        result["diagnostic"] = error.into();
         result["task_id"] = json!(id);
-        result["commands"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(format!("sitrepd use{flags} -- {id}")));
+        result["commands"] = json!([
+            format!("sitrepd doctor --json{flags}"),
+            format!("sitrepd {recovery}{flags} -- {id}")
+        ]);
         result
     };
     if bind && !duplicate {
@@ -271,11 +272,17 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
         if lock.save_pointer(&pointer).is_err() {
             return Ok(accepted(
                 "Task created but binding failed. Verify the workspace before retrying with use.",
+                "use",
             ));
         }
     }
     let Ok(task) = client.get(&id, None).await else {
-        let mut out = accepted("Report accepted. Check the service before retrying.");
+        // An acknowledged write needs only a read. Rebinding here would
+        // displace unrelated work for parallel starts or delayed retries.
+        let mut out = accepted(
+            "Report accepted. Check the service and resume by ID.",
+            "resume --compact",
+        );
         out["bound"] = bind.into();
         return Ok(out);
     };
