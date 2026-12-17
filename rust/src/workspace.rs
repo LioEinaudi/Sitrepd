@@ -170,9 +170,18 @@ fn check_private(root: &Path) -> Result<()> {
     if info.is_dir() && entry(&marker.join("HEAD"))?.is_none() {
         return Ok(());
     }
-    git(root, &["check-ignore", "-q", "--", ".sitrepd/current.json"]).context(
-        "Git 未确认 .sitrepd/current.json 已忽略，请检查 Git 命令、已跟踪文件和忽略规则。",
-    )?;
+    const UNCONFIRMED: &str =
+        "Git 未确认工作区指针和锁文件已忽略，请检查 Git 命令、已跟踪文件和忽略规则。";
+    const FILES: [&str; 3] = [
+        ".sitrepd/current.json",
+        ".sitrepd/current.json.lock",
+        ".sitrepd/current.json.guard",
+    ];
+    // check-ignore exits successfully if *any* path is ignored. A tracked
+    // lock or an exception in .gitignore must also stop stale-file eviction.
+    let ignored =
+        git(root, &["check-ignore", "--", FILES[0], FILES[1], FILES[2]]).context(UNCONFIRMED)?;
+    ensure!(ignored.lines().eq(FILES), UNCONFIRMED);
     Ok(())
 }
 
@@ -402,6 +411,7 @@ fn try_guard(path: &Path) -> Result<Option<File>> {
 // Keep network I/O outside this section. Hold the kernel guard through change
 // and release, even if the legacy lock ages past its recovery threshold.
 fn mutate<T>(root: &Path, change: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    check_private(root)?;
     let file = root.join(".sitrepd/current.json");
     let path = file.with_file_name("current.json.lock");
     let guard_path = file.with_file_name("current.json.guard");
@@ -466,16 +476,15 @@ pub fn write(root: &Path, value: &Pointer) -> Result<()> {
         }
         builder.recursive(true).create(dir)?;
     }
+    exclude_pointer(root)?;
     mutate(root, |file| {
         entry(file)?;
-        exclude_pointer(root)?;
-        check_private(root)?;
         save(file, value)
     })
 }
 
 pub fn sync_subtopic(root: &Path, expected: &Pointer, phase: &str) -> Result<()> {
-    if entry(&root.join(".sitrepd"))?.is_none() {
+    if !has_pointer(root)? {
         return Ok(());
     }
     mutate(root, |file| {
@@ -494,7 +503,7 @@ pub fn sync_subtopic(root: &Path, expected: &Pointer, phase: &str) -> Result<()>
 }
 
 pub fn remove(root: &Path, port: Option<u16>, data_dir: Option<&Path>) -> Result<bool> {
-    if entry(&root.join(".sitrepd"))?.is_none() {
+    if !has_pointer(root)? {
         return Ok(false);
     }
     mutate(root, |file| {
@@ -509,6 +518,13 @@ pub fn remove(root: &Path, port: Option<u16>, data_dir: Option<&Path>) -> Result
         fs::remove_file(file)?;
         Ok(true)
     })
+}
+
+// Avoid creating a persistent guard in an empty, unbound directory.
+// The pointer itself is always re-read under the guard.
+fn has_pointer(root: &Path) -> Result<bool> {
+    let dir = root.join(".sitrepd");
+    Ok(entry(&dir)?.is_some() && entry(&dir.join("current.json"))?.is_some())
 }
 
 #[cfg(test)]
@@ -696,6 +712,8 @@ mod tests {
         assert!(write(root, &one).is_err());
         let file = root.join(".sitrepd/current.json");
         assert!(!file.exists());
+        assert!(!remove(root, None, None)?);
+        assert!(!root.join(".sitrepd/current.json.guard").exists());
         fs::write(root.join(".gitignore"), "/.sitrepd/\n")?;
         write(root, &one)?;
         assert_eq!(
@@ -708,6 +726,27 @@ mod tests {
         assert!(write(root, &one).is_err());
         assert!(remove(root, None, None).is_err());
         assert_eq!(fs::read(file)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn never_evict_a_tracked_lock_or_open_a_tracked_guard() -> Result<()> {
+        for name in [".sitrepd/current.json.lock", ".sitrepd/current.json.guard"] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            git(root, &["init", "-q"])?;
+            fs::create_dir(root.join(".sitrepd"))?;
+            let tracked = root.join(name);
+            fs::write(&tracked, "tracked")?;
+            git(root, &["add", "-f", "--", name])?;
+            OpenOptions::new()
+                .write(true)
+                .open(&tracked)?
+                .set_modified(SystemTime::now() - Duration::from_secs(30))?;
+            assert!(write(root, &example(root)).is_err());
+            assert_eq!(fs::read_to_string(tracked)?, "tracked");
+            assert!(!root.join(".sitrepd/current.json").exists());
+        }
         Ok(())
     }
 
