@@ -57,6 +57,37 @@ async function workspace(t: TestContext) {
   return { root, data, git, cli, writePointer, readPointer, removePointer };
 }
 
+for (const [task_id, phase] of [
+  ['switch', 's2'], ['session-only', 's1'], ['boundary', 's'.repeat(64)], ['long', 's'.repeat(65)],
+]) {
+  test('旧会话主干阶段经子代理、跨进程续报和重新绑定后保持一致 · ' + task_id, async t => {
+    const { root, client, cli } = await sandbox(t);
+    let version = 0;
+    async function report(type: string, fields: object) {
+      await client.report({ v: 1, task_id, type, actor: 'main', text: type, next: '继续',
+        base_version: version, event_id: 'e' + ++version, ...fields });
+    }
+    await report('start', task_id === 'session-only' ? { session: phase } : { subtopic: 'Phase 1' });
+    cli('use', task_id);
+    if (task_id !== 'session-only') await report('progress', { session: phase });
+    await report('progress', { actor: 'worker', subagent: 'qa', session: 'other' });
+    const cursor = await client.get(task_id, Number.MAX_SAFE_INTEGER);
+    assert.deepEqual(cursor.events, []);
+    assert.equal(cursor.subtopic, phase);
+    assert.equal(JSON.parse(cli('resume', '--compact', '--json').stdout).subtopic, phase);
+    // The binding still predates the external phase switch.
+    cli('progress', '接力', '--next', '复核');
+    const after = await client.get(task_id, version);
+    const expected = phase.length <= 64 ? phase : undefined;
+    assert.equal(after.subtopic, phase);
+    assert.equal(after.events[0].subtopic, expected);
+    cli('use', task_id);
+    const pointer = JSON.parse(readFileSync(join(root, '.sitrepd', 'current.json'), 'utf8'));
+    assert.equal(pointer.subtopic, expected);
+    assert.equal(JSON.parse(cli('resume', '--compact', '--json').stdout).subtopic, phase);
+  });
+}
+
 test('从任意子目录绑定仓库，保留原有排除规则，不改 .gitignore 或跨越嵌套仓库', async t => {
   const { root, data, writePointer, readPointer } = await workspace(t);
   const subdir = join(root, 'packages', 'docs');

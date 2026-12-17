@@ -696,6 +696,51 @@ test('resume keeps untrusted project names in data and out of the shell template
   }
 });
 
+test('VERSION_CONFLICT refreshes a legacy phase even when a branch reported last', async t => {
+  const { cli, client, dataDir, service, report } = await trackedWorkspace(t);
+  const task_id = 'rebase';
+  const attempts: (string | undefined)[] = [];
+  const relay = createServer(async (req, res) => {
+    const body = req.method === 'POST' ? await text(req) : undefined;
+    if (body) {
+      const event = JSON.parse(body);
+      attempts.push(event.subtopic);
+      // Force a real conflict on each initial POST, then let its retry through.
+      if (attempts.length === 1 || attempts.length === 3) {
+        const start = event.base_version;
+        const fields = { v: 1, type: 'progress', task_id, text: 'switch', actor: 'main', next: 'go' };
+        await client.report({ ...fields, event_id: 'switch-' + start, base_version: start,
+          session: attempts.length === 1 ? 's2' : 's'.repeat(128) });
+        await client.report({ ...fields, event_id: 'qa-' + start, base_version: start + 1,
+          subagent: 'qa', session: 'branch' });
+      }
+    }
+    const response = await fetch(client.url.slice(0, -1) + req.url, body ? {
+      method: 'POST', body, headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
+    } : {});
+    const data = await response.json();
+    if (req.url === '/api/health') data.port = port;
+    res.writeHead(response.status).end(JSON.stringify(data));
+  }).listen(0, '127.0.0.1');
+  await once(relay, 'listening');
+  const address = relay.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  try {
+    await report('start', 'start', '--task', task_id, '--subtopic', 'first', '--next', 'go');
+    for (const seq of [4, 7]) {
+      const ack = await cli('progress', 'continue', '--next', 'go', '--task', task_id,
+        '--port', String(port), '--data-dir', dataDir);
+      assert.equal(JSON.parse(ack).seq, seq);
+    }
+    assert.deepEqual(attempts, ['first', 's2', 's2', undefined]);
+    assert.equal((await client.get(task_id)).subtopic, 's'.repeat(128));
+  } finally {
+    await new Promise<void>(resolve => relay.close(() => resolve()));
+    await service.close();
+  }
+});
+
 test('parallel CLI sub-agents rebase rejected versions without dropping or duplicating events', async t => {
   const { cli, dataDir } = await workspace(t);
   const service = await startService({ port: 0, dataDir });

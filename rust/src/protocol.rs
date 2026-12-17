@@ -378,8 +378,10 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
     } else {
         state.actor = field("actor").unwrap_or_default();
         state.next = field("next");
-        if let Some(phase) = field("subtopic") {
-            state.subtopic = Some(Some(phase));
+        // Handoffs remember the last named main phase even if an unnamed
+        // report opens a default frame on the canvas.
+        if let Some(phase) = stage_name(&event) {
+            state.subtopic = Some(Some(phase.to_owned()));
         } else {
             state.subtopic.get_or_insert(None);
         }
