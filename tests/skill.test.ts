@@ -10,6 +10,16 @@ import { executable } from './backend.js';
 const source = await readFile(new URL('../../skills/agent-report/SKILL.md', import.meta.url));
 const destination = (dir: string, host: string) => join(dir, host, 'skills', 'agent-report', 'SKILL.md');
 
+test('project instructions and the host guide share the bundled reporting standard', async () => {
+  const guide = (text: string) => text.replaceAll('\r\n', '\n')
+    .match(/五个核心问题\n[\s\S]+?\n续报命令[^\n]+/)?.[0];
+  const standard = guide(source.toString());
+  assert.ok(standard);
+  for (const file of ['examples/project-instructions.md', 'docs/zh/hosts.md']) {
+    assert.equal(guide(await readFile(file, 'utf8')), standard, file);
+  }
+});
+
 async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'sitrepd skills-')));
   t.after(() => rm(root, { recursive: true, force: true }));

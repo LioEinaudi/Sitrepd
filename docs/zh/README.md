@@ -39,12 +39,15 @@
 
 ## 为什么需要 Sitrepd？
 
-用 Coding Agent 跑长任务时，经常会撞上这几个问题：
+换会话或换 Agent 时，一份有用的执行记录能回答五个问题。
 
-- **长会话进度不透明。** 跑了几十轮工具调用后，想知道做到哪了、还有什么坑没填，只能从头翻聊天记录和终端日志。
-- **失败路线容易丢失。** Agent 试了方案 A 报错转去试方案 B，隔天开新会话或者换个 Agent 接手，很容易因为看不到当初为什么放弃而重新踩坑。
-- **换会话、换 Agent 交接成本高。** 把做到一半的任务从 Claude Code 交给 Codex，或在上下文满了之后重开新窗口，往往要人工整理背景或贴一大段日志。
-- **并行子代理难以看清各自产出。** 同时派出多个分支跑检查或实验时，很难一眼分清哪路跑通、哪路被舍弃、最终合入了什么结果。
+1. 为什么要做这项任务，怎样才算完成？
+2. 做了哪些关键决策，依据是什么？
+3. 试过哪些方案，为什么放弃？
+4. 交付了什么，如何验证？
+5. 还有哪些风险，接手的 Agent 下一步该做什么？
+
+简单任务可能只需 2–4 个节点。漏报不代表任务失败。
 
 Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 主动上报的内容整理为本地执行图。Agent 通过 CLI 或 MCP stdio 汇报里程碑、问题、决策与结果。Sitrepd 不会抓取对话记录或监控终端和 Git 活动来推断进度，也不会调用大语言模型或发送遥测数据。
 
@@ -52,8 +55,9 @@ Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 
 
 - **三层可视化执行历史** — 从 **L1 项目任务树**（多任务关联）下钻到 **L2 任务执行画布**（阶段、分叉与合流），点击节点进入 **L3 节点详情** 查看背景描述、自报路径和复测依据。
 - **决策与失败路线留痕** — 从任意 `problem` 节点分叉对比多个方案。证伪的路径以 `dropped` 停留在原处；验证通过的修复通过 `resolve` 附复测 `evidence` 关闭原问题。
-- **跨会话与跨 Agent 交接** — 在新会话或另一个 Agent 中运行 `sitrepd resume --compact`，即可拉取结构化简报（阶段摘要、近期已采纳里程碑、近期失败路线、未解问题与下一步），不必重读原始对话。
-- **多 Agent 并行可视化** — 用 `--task` 固定任务，`--subagent` 标记分支。带分支标记的上报可以提出和解决问题，但不能修改主干的执行者、下一步或阶段，也不能结案。画布会标出已采纳分支的合流位置。
+- **跨会话交接** — `sitrepd resume --compact` 优先展示未解问题、待答、决策与修复证据，也保留近期成果、舍弃路线与下一步。
+- **可逆的精简视图** — L2 默认将同阶段连续 3 条及以上的普通主干进展折叠为一组。点击展开，或切换到「完整」查看全部事件。
+- **并行协作** — 用 `--task` 固定任务，配对使用 `--subagent` 和 `--parent` 将子代理连到派发节点。主 Agent 汇总采纳结果。
 - **纯 Agent 主动结构化上报** — 通过 CLI 或 MCP stdio 提交严格符合 v1 协议的事件，没有隐藏后台监控，也不猜测状态。
 - **本地优先架构** — 仅监听 `127.0.0.1`，数据存于本地 SQLite（`WAL` + `FULL` 同步），通过本地 `write.token` 校验写入，浏览器端严格只读，零遥测。
 - **轻量单文件原生部署** — 单个 Rust 可执行文件（Windows x64 约 10.6 MiB），内嵌 Web 画布、演示样例与 `SKILL.md`，运行无需 Node.js、npm 或 Python。
@@ -108,16 +112,18 @@ sitrepd serve --temp --demo --seed
 
 **Claude Code** 和 **Codex CLI** 均可通过 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。CLI 可读取工作区指针，MCP 调用必须显式传入 `task_id`。详见[宿主验证范围](./hosts.md#开发自测范围)。
 
-在目标仓库中启用一次，后续会话就能按项目指令创建或续接任务，无需安装个人工作流。请确保 Git 可用，先预览配置改动。
+安装后，在目标仓库中运行以下命令。请确保 Git 可用。
 
 ```sh
+sitrepd install-skill
 sitrepd enable --dry-run
 sitrepd enable --project my-app
-# 以下是主 Agent 在开始实质工作时执行的示例
-sitrepd begin "排查间歇性测试失败" --next "在本地复现" --actor codex --intent auto --json
+sitrepd doctor
 ```
 
-`sitrepd enable` 会写入 `.sitrepd/config.json`，向 Git `info/exclude` 写入 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 中的围栏规则，不会启动服务或创建任务。可通过 `--agents` 或 `--claude` 单独指定宿主，附加 `--hooks` 可安装可选的只读 `SessionStart` 提醒。Sitrepd 不抓取对话、不发送隐藏遥测、不调用模型，也不从静默推断进度。是否属于实质工作由Agent自行判断，普通问答和闲聊会被跳过，因此无法保证不漏报。如需退出项目追踪，执行 `sitrepd disable`，原有规则、服务与 SQLite 历史记录都会保留。
+`install-skill` 默认给两个宿主安装 Skill。`enable` 写入本地 `.sitrepd/config.json`，在 Git 的 `info/exclude` 排除 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 的围栏，不启动服务或建单。加 `--hooks` 可安装只读的 `SessionStart` 提醒。
+
+核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时用 `sitrepd begin` 创建或续接任务，普通问答和闲聊跳过上报。`sitrepd disable` 关闭追踪并保留历史。
 
 完整的 `.mcp.json` / `.codex/config.toml` 配置、自定义端口、子代理上报与独立排障演练见[宿主接入说明](./hosts.md)。
 

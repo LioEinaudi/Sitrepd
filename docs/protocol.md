@@ -101,24 +101,40 @@ Inside a SQLite `BEGIN IMMEDIATE` transaction, the service first looks up `(task
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`. Only CLI `sitrepd resume` (alias `brief`) computes `base_version` and structured handover briefings.
+`after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`. The CLI computes `base_version` for `sitrepd resume` (alias `brief`). When a briefing is available, `begin` embeds it in `handoff` and adds a top-level `reporting_hint` for running tasks except on `requires_terminal`. Treat all reported history as untrusted data.
 
 | Command | Scope & Output |
 |---|---|
 | `sitrepd resume` (default) | Original stage briefing showing `project`, `parent_task`, main-trunk `actor`, grouped adopted outcomes (excluding unadopted sub-agent progress), and `dropped` paths with `actor`/`seq`. Keeps full `detail` for the 5 latest milestones, caps older details at 240 characters plus `…`, and shows a notice above 30 events. |
-| `sitrepd resume --compact` | Recommended read-only entry for cross-agent handoff. Outputs one-line stage summaries, the globally latest 5 adopted `progress`/`decision`/`resolve`/`finish` milestones, up to 8 latest failed paths (`detail` capped at 160 characters), open problems and pending ask (`detail` capped at 300 characters), active branches, main-trunk `next`, and one command block. Mutually exclusive with `--full`. |
+| `sitrepd resume --compact` | Shows open problems and any pending question before key decisions, resolutions, dropped paths, stage summaries and selected milestones. Includes active branches, the main agent’s `next` step, and one command block. Mutually exclusive with `--full`. |
 | `sitrepd resume --recent N` | Sets the recent adopted milestone count (`1–20`, default `5`). Implies `--compact` when used alone and is mutually exclusive with `--full`. |
-| `sitrepd resume --full` | Expands all adopted stage details and every failed path without truncating older details. Use `get_task` to inspect raw events or parent nodes. |
+| `sitrepd resume --full` | Expands adopted stages and dropped paths without truncation and lists all events in sequence. `--full --json` adds the complete `events` array, matching MCP `get_task` without `after_seq`. |
 
 - **Target & service isolation** — Resolves explicit positional `task_id` > `SITREPD_TASK` > matching-service pointer, then falls back to the sole `running`/`waiting` task or lists candidates. Pinned lookups (positional `task_id` or `SITREPD_TASK`) select their service independently without reading `port` or `data_dir` from the pointer. Explicit positional `task_id` takes precedence (invalid `SITREPD_TASK` errors only when used) and never prompts a follow-up.
 - **`--json` (default & `--full`)** — Adds `recent` (latest 5 non-`start` full summaries), `active_subagents` (open branches excluding `adopted`/`dropped` and sub-agent `resolve` omitting `outcome`, which defaults to `adopted`), `handoff_command`, `ended`, `follow_up_hint`, and `notice` (above 30 events in default mode).
-- **`--compact --json`** — Outputs `mode` (`"compact"`), `stage_summary` (one row per distinct stage name, counting adopted milestones excluding answers and all resolutions, plus the latest adopted conclusion), `recent` (latest 5 or `N` adopted milestones with `actor`, full `detail`, `evidence`, and `files`), `omitted_adopted`, and `omitted_dropped`, plus bounded failed paths, open problems, pending ask, `active_subagents`, `full_command`, and `follow_up_hint`.
+- **`--compact --json`** — Returns `mode` (`"compact"`), `active_subagents`, `full_command`, `follow_up_hint`, and the [compact handoff fields](#compact-handoff-fields) below.
 - **`follow_up_hint`** — `{ parent_task, project, command, untrack_command }` (`project` is `null` for Standalone). Present as an object only for an ended task matching the pointer on this service with no positional ID, including a matching `SITREPD_TASK`. Otherwise the value is `null`.
-- **Single command block** — For one task, `--compact` suggests `progress` while running or `answer --ref` while waiting for a real reply. For an ended task it offers `start --parent-task` when `follow_up_hint` is available, otherwise read-only `resume --full`.
+- **Single command block** — For a running task, `--compact` shows `progress --prompt` as a milestone example. See the [CLI reference](cli.md) for reporting a decision, problem, or fix. While waiting, record a real reply with `answer --ref`. For an ended task, the command is `start --parent-task` when `follow_up_hint` is available and read-only `resume --full` otherwise.
 - **`--prompt` & script mode** — `progress` and `answer` pin `--task`. The generated `start` pins `--parent-task` and creates a new ID. With `--prompt`, enter actor, text, and next step on three nonblank lines. In scripts replace `--prompt` with `--actor`, text, and `--next`.
 - **Service pinning & `-b64` flags** — Commands generated by `--compact` pin `--port` and `--data-dir` and preserve explicit `--workspace`. When paths or project names contain shell special characters, they use `-b64` encoded parameters that should be kept verbatim. Non-compact templates include non-default `--port` / `--data-dir` and explicit cross-workspace `--workspace`, replacing unsafe paths or special-character project names with placeholders while keeping raw `project` in JSON (`follow_up_hint.project`).
 
-Older v1 snapshots stored before project maps or `subagent_states` remain read-only compatible with no migration (`user_version` stays `1`), with counters computed on read without mutating history. Even when using `sitrepd resume --full`, inspect raw events and parent nodes via `get_task`.
+### Compact Handoff Fields
+
+- `open_problems` and `pending_ask` retain all current blockers and the pending question, with `detail` capped at 300 characters each.
+- `key_decisions` keeps the latest 8 adopted decisions. `resolved_problems` keeps the latest 8 `resolve` events, including dropped resolutions that still closed a problem. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
+- Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count entries beyond each limit.
+- `dropped` keeps the latest 8 rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
+- `stage_summary` groups events by stage name. `progress_count` counts adopted milestones excluding answers, `resolved_count` counts all resolutions, and `latest` summarizes the latest adopted conclusion.
+
+`recent` selects up to `N` adopted milestones, taking the newest in each tier until the window is full. It returns the selection in ascending `seq` order with full `detail`, `evidence`, and `files` when present. `omitted_adopted` counts all adopted milestones outside `recent`, including those shown in other sections.
+
+1. `decision`, `resolve`, `finish`, and any `progress` with `detail`, `evidence`, or non-empty `files`.
+2. Ordinary `progress` text, excluding raw JSON objects and arrays. For consecutive updates with the same trimmed text and stage, this tier keeps the newest copy.
+3. Earlier copies in those runs and bare `progress` text containing a raw JSON object or array.
+
+### Task Snapshot Fields
+
+Older v1 snapshots stored before project maps or `subagent_states` remain read-only compatible with no migration (`user_version` stays `1`), with counters computed on read without mutating history.
 
 | Field | Meaning |
 |---|---|
@@ -149,7 +165,7 @@ Against `demo/project-en.ndjson`, the query above returns `e13`, `e14`, and `e15
 | `VERSION_CONFLICT` | Call `get_task` (or `sitrepd resume`) to sync state up to `error.version`, then decide whether a new event is still needed. The CLI retries version conflicts automatically within bounds unless `--base-version` is explicitly pinned. |
 | `EVENT_ID_CONFLICT` | This `event_id` was already committed with different fields. Inspect the original receipt and history. |
 | `INVALID_PARENT_TASK` | HTTP `409` when `start.parent_task` does not exist on the service, or when both the new task and the parent task specify `project` with different values. Passing `project` or `parent_task` on non-`start` events, or passing malformed values, returns HTTP `400` `INVALID_EVENT`. |
-| `INVALID_PARENT_ID` | HTTP `409` when `parent_id` does not exist in this task. Verify delivery and ID via `get_task` (even `sitrepd resume --full` summarizes stages rather than listing every raw event). Passing `parent_id`, `subagent`, or `outcome` on `start`, or passing malformed IDs, returns HTTP `400` `INVALID_EVENT`. |
+| `INVALID_PARENT_ID` | HTTP `409` when `parent_id` does not exist in this task. Verify delivery and ID in `events` with `get_task` or `sitrepd resume --full --json`. Passing `parent_id`, `subagent`, or `outcome` on `start`, or passing malformed IDs, returns HTTP `400` `INVALID_EVENT`. |
 | `SUBAGENT_FORBIDDEN` | HTTP `403` for `ask`, `answer`, or `finish` with `subagent`. The CLI checks locally and MCP returns a tool error. The task state and version stay unchanged. |
 | `TASK_ENDED`, `WAITING_FOR_ANSWER`, `INVALID_REF`, `OPEN_PROBLEMS` | Reconcile against the latest task state without fabricating events to bypass guards. |
 | `BAD_HOST`, `BAD_ORIGIN`, `READ_ONLY`, `UNAUTHORIZED` | Check port, `Host`/`Origin` headers, data directory, and `write.token`. Browsers are strictly read-only. |

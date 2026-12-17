@@ -113,7 +113,9 @@ Both hosts should discover `report_event` and `get_task`. To verify persistence,
 
 ## Continuous Tracking & Cross-Agent Handoff
 
-Preview changes with `sitrepd enable --dry-run`, then run `sitrepd enable`. The main agent runs `sitrepd begin` for substantive work, checks `action`, and uses the pinned command to continue. Skip questions and chat. Agents can miss reports even with [project instructions](../examples/project-instructions.md). `untrack` only clears the binding. Use `disable` to opt out.
+After installing the binary, run `sitrepd install-skill` in your project. Preview edits with `sitrepd enable --dry-run`, run `sitrepd enable`, then check `sitrepd doctor` and start a fresh host session. Only the main agent calls `sitrepd begin` for substantive work and checks `action`. Skip questions and chat. Agents can miss reports even with [project instructions](../examples/project-instructions.md). Use `untrack` to clear the binding or `disable` to opt out.
+
+If `doctor` reports an `outdated` fence, preview with `sitrepd init --dry-run`. Run `sitrepd init` to refresh just the block or `sitrepd enable` to enable tracking too. For a version or build mismatch, run `sitrepd restart` with the flags from `doctor` to restart the managed service on the same port and data directory.
 
 ### Project Setup and SessionStart Hooks
 
@@ -146,13 +148,13 @@ sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
 - **Choose the service** — Pinned reports and briefings do not inherit the endpoint from `.sitrepd/current.json`. Pass `--port` and `--data-dir` for a custom service or set `SITREPD_PORT` and `SITREPD_DATA_DIR`. See the [CLI reference](cli.md) for endpoint precedence, stage changes, and retries.
 - **Start or chain a task** — `start` ignores `SITREPD_TASK` and generates an ID unless you pass `--task`. Update any old pin before reporting again. `start` can inherit `project` from the matching pointer. Pass `--parent-task` explicitly to link an existing task on the same service. If both have projects, the names must match. Use `--parent` for event branches within one task.
 - **Keep a shared binding** — `start` and `use` write `.sitrepd/current.json` at the nearest Git root above or including `--workspace` or the current directory. Outside Git they use the selected directory itself. Run `start --no-bind --task <new-id>` for parallel work without moving the pointer.
-- **Inspect history** — `sitrepd resume --compact` is read-only. Use `--recent N` for 1–20 recent adopted milestones (default 5). Use `--full` separately for complete adopted stage details and dropped paths. Use MCP `get_task` for raw events, including parent IDs.
-- **Continue from the compact brief** — Follow its `progress` command for a running task or `answer --ref` after a real reply. For an ended task matching the binding, omit the positional ID to get a `start --parent-task` command. Run it only for new work. Otherwise an ended task gets a read-only `resume --full` command.
+- **Inspect history** — `sitrepd resume --compact` highlights open problems, pending questions, decisions and fixes. `--recent N` selects 1–20 adopted milestones (default 5), prioritizing substantive updates. Inspect raw events in `resume --full --json` under `events` or via MCP `get_task`.
+- **Continue from the compact brief** — While running, `progress --prompt` is a milestone example. For `decision`, `problem` or `resolve`, keep task and service flags, remove `--prompt` and supply text, `--actor`, `--next` and required options. While waiting, use `answer --ref` only after a real reply. For an ended task matching the binding, omit the positional ID to get a `start --parent-task` command. Run it only for new work. Otherwise an ended task gets a read-only `resume --full` command.
 - **Use the generated options** — Keep the service, workspace, task or parent task, and any `-b64` flags as printed. Supply actor, text, and next step as three nonblank lines with `--prompt`, or replace it with `--actor`, text, and `--next`. See [protocol v1](protocol.md) for JSON fields.
 - **Share one `running` task** — Point both hosts at the same service and task. CLI sessions can share a workspace pointer and identify themselves with `--actor codex` or `--actor claude-code`. MCP never reads the pointer. Pass `task_id` to both tools and `actor` to `report_event`.
 - **Sub-agent reporting boundaries** — Passing `--subagent` requires explicit `--task` or `SITREPD_TASK` and never infers an ID from the shared workspace pointer. Sub-agents may only submit `progress`, `problem`, `decision`, or `resolve`. Attaching `subagent` to `ask`, `answer`, or `finish` is rejected (`403 SUBAGENT_FORBIDDEN` over HTTP) without changing task state or version (a declared-field constraint, not identity authentication). Only the main agent manages pending asks or closure while sub-agents report branch progress for the main agent to summarize. Sub-agent events do not overwrite main-track `actor`, `next`, or `subtopic`, but still advance task `version`, `last_event`/`updated_at`, and problem state (unresolved problems still block `done`). A sub-agent `resolve` without `outcome` defaults to `adopted` and does not reappear as an active branch.
 - **`waiting` state** — Use `ask` only when a human decision is genuinely required. While a task is `waiting`, wait for a real reply in the **original host session** and submit `answer --ref <id>`. Never fabricate a reply or jump directly to `progress`.
-- **Ongoing `progress` vs. `finish`** — During ongoing iteration, a single reply, stage delivery, or commit submits `progress` with `--detail` verification results and `--next`, keeping the task `running` (never opening a new task per turn). Submit `finish` (`done` requires `--evidence`, `failed`, or `cancelled`) only when the user explicitly confirms closure, acceptance wrap-up, or starting the next independent major phase.
+- **Ongoing `progress` vs. `finish`** — Keep a task `running` across turns and report substantive changes only. Submit `finish` (`done` requires `--evidence`, `failed`, or `cancelled`) only when the user explicitly confirms closure, acceptance wrap-up, or starting the next independent major phase.
 - **Remove the binding** — Running `sitrepd untrack` removes only the validated `.sitrepd/current.json` pointer while keeping project rules, task state, history, and the local service intact. Reports that target a task explicitly (including via `SITREPD_TASK` in the CLI) can still arrive.
 
 ### Recommended Phased Command Flow
@@ -206,15 +208,28 @@ sitrepd start "Add token revocation endpoint" --project "Auth" --parent-task "<p
 sitrepd disable
 ```
 
-### Five Reporting Checkpoints
+### Five questions for a useful handoff
 
-Keep reports concise and anchored on five concrete moments instead of narrating individual file reads or tool calls:
+1. Why did the work start, and what counts as done?
+2. Which decisions mattered, and why?
+3. What did the team try and rule out?
+4. What shipped, and how was it verified?
+5. Which risks are still open, and what should the next agent do?
 
-1. **Kickoff or handoff** — In an enabled project, run `begin` when substantive work starts. After closure, distinguish a linked follow-up from independent work. Avoid a new task per turn.
-2. **After tests, benchmarks, stage deliveries, or commits** — Submit `progress` with verifiable `--detail` results and `--next` while keeping the task `running`; never claim a pass without evidence.
-3. **Blockers or falsified approaches** — Report `problem`, branch options via `parent_id`, mark dead ends with `outcome="dropped"`, and close fixes with `resolve`, `ref`, and re-test `evidence`.
-4. **Sub-agent dispatch & collection** — Tag parallel branch starts and outcomes with a shared `subagent` label (for CLI commands, always pass explicit `--task` or CLI-only `SITREPD_TASK`; MCP passes `task_id` in JSON). Branches may submit only `progress`, `problem`, `decision`, or `resolve` (`ask`/`answer`/`finish` belong strictly to the main agent and reject `subagent`), marking `adopted` or `dropped` results before main-trunk fan-in.
-5. **Final closure** — Submit `finish` on the main agent (`done` requiring `--evidence` and zero unresolved problems, `failed`, or `cancelled`) only when the user explicitly confirms closure, acceptance wrap-up, or starting the next independent major phase—never for a single reply or intermediate milestone.
+A simple task may need only 2–4 nodes. Branch only for real alternatives or parallel work. A missing report does not imply failure.
+
+| Situation | What to report |
+| --- | --- |
+| Goal and acceptance | The main agent uses `begin` or a manual `start` to record the goal, acceptance criteria and first step. |
+| Milestones | Report substantive changes with `progress`. Set `--subtopic` when the stage changes. For key events, use `--detail` for 2–4 sentences of context, changes and measurements. |
+| Trade-offs | Give each important choice its own `decision`. Explain the reasons in `--detail`. |
+| Problems and attempts | Record a `problem`, then branch each approach from it with `--parent <problem_id>`. Explain rejected paths and mark them `--outcome dropped`. |
+| Fixes and risks | Attach `resolve` to the successful attempt with `--parent <attempt_id>`. Close the original problem with `--ref <problem_id> --evidence "<retest>"`. Keep unresolved risks as open problems and set `--next`. |
+| Parallel work | Record a dispatch on the trunk. Pin each sub-agent to `--task` or `SITREPD_TASK` and start its branch with `--subagent <name> --parent <dispatch_event_id>`. Keep the name and link subsequent reports to the preceding branch event with `--parent`. Mark results `--outcome adopted` or `--outcome dropped`. The main agent summarizes on the trunk. |
+| Verification and closure | Summarize repeated checks and performance results once. Only the main agent calls `finish` when the user accepts, closes or starts a new independent major phase. A `done` result requires `--evidence` and no open problems. |
+| Routine activity | Fold ordinary commits and pushes into details or final evidence. Skip review starts, session resumes, CI polls, raw JSON, tool calls and file reads. |
+
+Follow-up reports accept `--json` for the existing JSON receipt. If a report has `--subagent` without `--parent`, the CLI prints a hint to stderr after a successful write and leaves the receipt intact.
 
 Match the language of the user's current conversation (concise Chinese in Chinese conversations and concise English in English conversations). Keep `text` to a one-sentence canvas summary (10–25 Chinese characters or one short English conclusion sentence). For key milestones, problems, decisions, fixes, and final handoff, prefer filling `detail` (up to 4,000 UTF-16 code units) with 2–4 sentences covering background, concrete changes, observed failures, or comparison data without exposing internal reasoning, raw logs, or private data. Use optional `files` (up to 20 non-whitespace self-reported paths, each up to 256 UTF-16 code units, pure text with zero disk probing) while staying within the 16 KiB event payload limit. Submit `ask` only when a human decision is genuinely required, and record `answer` with `ref` only after receiving a real reply in the original host session.
 
