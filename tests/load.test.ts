@@ -1,24 +1,9 @@
 import assert from 'node:assert/strict';
-import { channel } from 'node:diagnostics_channel';
-import type { IncomingMessage } from 'node:http';
 import { test } from 'node:test';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 
 test('two MCP clients, ten concurrent tasks with 100 consecutive reports each', async (t) => {
-  const { clients, port } = await mcpFixture(t);
-
-  // Count only requests reaching this test service. No bodies, headers or credentials.
-  const requests = channel('http.server.request.start');
-  let posts = 0;
-  function countPost(message: unknown) {
-    const { request } = message as { request: IncomingMessage };
-    if (request.socket.localPort === port && request.method === 'POST' && request.url === '/api/events') {
-      posts++;
-    }
-  }
-  requests.subscribe(countPost);
-  t.after(() => { requests.unsubscribe(countPost); });
-
+  const { clients } = await mcpFixture(t);
   let sent = 0;
   let confirmed = 0;
   const tasks = Array.from({ length: 10 }, (_, i) => 'load-' + i);
@@ -41,9 +26,7 @@ test('two MCP clients, ten concurrent tasks with 100 consecutive reports each', 
     }
   }));
   const elapsed = Math.round(performance.now() - started);
-  const retries = posts >= sent && sent === confirmed ? posts - sent : '未能计数';
-  const transport = process.env.SITREPD_TEST_RUST ? '独立服务进程' : `服务收到 ${posts} 次 POST，额外请求 ${retries}`;
-  t.diagnostic(`MCP 写入 ${elapsed} ms，成功 ${confirmed}，失败 ${sent - confirmed}，${transport}`);
+  t.diagnostic(`MCP 写入 ${elapsed} ms，成功 ${confirmed}，失败 ${sent - confirmed}`);
   for (const run of runs) if (run.status === 'rejected') throw run.reason;
   assert.equal(confirmed, 1000);
 

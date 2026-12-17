@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { readTask } from './mcp-fixture.js';
-import { executable, prefix } from './backend.js';
+import { executable } from './backend.js';
 
-const bin = resolve(JSON.parse(await readFile('package.json', 'utf8')).bin.sitrepd);
 
 // Run the built executable as an independent user with no model keys.
 async function launch(t: TestContext, demo: false | 'zh' | 'en') {
@@ -31,7 +30,7 @@ async function launch(t: TestContext, demo: false | 'zh' | 'en') {
 
   const args = demo ? ['serve', '--temp', '--demo', '--seed'] : ['--data-dir', dir];
   if (demo === 'en') args.push('--lang', 'en');
-  const child = spawn(executable, [...prefix(bin), ...args, '--port', port], {
+  const child = spawn(executable, [...args, '--port', port], {
     env, windowsHide: true, timeout: 20_000,
   });
   const stopped = once(child, 'close');
@@ -60,7 +59,7 @@ test('省略子命令启动服务，sitrepd mcp 只输出协议并支持真实 S
   client.onerror = error => errors.push(error);
   await client.connect(new StdioClientTransport({
     command: executable,
-    args: [...prefix(bin), 'mcp', '--port', port, '--data-dir', dataDir],
+    args: ['mcp', '--port', port, '--data-dir', dataDir],
   }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_task', 'report_event']);
@@ -74,7 +73,11 @@ test('省略子命令启动服务，sitrepd mcp 只输出协议并支持真实 S
 });
 
 async function checkDemo(t: TestContext, lang: 'zh' | 'en') {
-  const { output, url } = await launch(t, lang);
+  const { dataDir, output, url } = await launch(t, lang);
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(dataDir)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(dataDir, 'write.token'))).mode & 0o777, 0o600);
+  }
   const english = lang === 'en';
   assert.match(output.at(-1)!, english ? /Replayed all 24 demo reports/ : /已回放全部 24 条/);
   assert.ok(!output.some(line => line.startsWith('npm run replay')));
@@ -131,7 +134,7 @@ test('--lang 仅用于播种演示且只允许 zh 或 en', async t => {
   const { env, port } = await launch(t, false);
   for (const flags of [['--lang', 'zh'], ['--seed', '--lang', 'fr']]) {
     await assert.rejects(promisify(execFile)(executable, [
-      ...prefix(bin), 'serve', '--temp', '--demo', '--port', port, ...flags,
+      'serve', '--temp', '--demo', '--port', port, ...flags,
     ], { env, windowsHide: true, timeout: 5000 }), { stderr: /--lang.*--seed.*zh.*en/ });
   }
 });
@@ -141,7 +144,7 @@ test('sitrepd replay 可在第 14 条暂停并单独续播第 15 条', async t =
   const state = async () => (await fetch(url + '/api/tasks/docs-move')).json();
   async function replay(...range: string[]) {
     const { stdout } = await promisify(execFile)(executable, [
-      ...prefix(bin), 'replay', 'demo/fusion.ndjson', ...range, '--port', port, '--data-dir', dataDir,
+      'replay', 'demo/fusion.ndjson', ...range, '--port', port, '--data-dir', dataDir,
     ], { env, windowsHide: true, timeout: 12_000 });
     return stdout.split(/\r?\n/).filter(line => line.startsWith('{')).map(line => JSON.parse(line));
   }

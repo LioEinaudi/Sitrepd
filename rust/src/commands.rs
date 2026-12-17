@@ -319,9 +319,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         Some(id) => id.to_owned(),
         None if start => task_name(&absolute(Path::new(ws.unwrap_or(".")))?),
         None => binding
-            .context(
-                "请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。",
-            )?
+            .context("请提供 --task、设置 SITREPD_TASK，或先用 sitrepd use <task_id> 绑定工作区。")?
             .task_id
             .clone(),
     };

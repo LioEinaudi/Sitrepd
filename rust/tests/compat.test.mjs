@@ -1,30 +1,27 @@
-// Build both CLIs first, then run 'node --test rust/tests/compat.test.mjs'.
+// Run npm run build first, then run 'node --test rust/tests/compat.test.mjs'.
 // Only compare or copy files after the owning daemon has shut down.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { parseEvent } from '../../dist/src/protocol.js';
+import { executable, freePort } from '../../dist/tests/backend.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const commands = {
-  ts: [process.execPath, join(root, 'dist/src/cli.js')],
-  rust: [resolve(process.env.SITREPD_TEST_RUST
-    || join(root, 'rust/target/release/sitrepd-rust' + (process.platform === 'win32' ? '.exe' : '')))],
-};
+const archive = JSON.parse(readFileSync(join(root, 'tests/fixtures/v0.2.0-fusion.json'), 'utf8'));
 const run = promisify(execFile);
 const readSample = path => readFileSync(join(root, path), 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
 const demo = readSample('demo/fusion.ndjson');
 const legacy = readSample('tests/fixtures/legacy.ndjson');
+const expected = readSample('tests/fixtures/v0.2.0-events.ndjson');
 const byId = id => '/api/tasks/' + encodeURIComponent(id);
 const reverseKeys = event => Object.fromEntries(Object.entries(event).reverse());
 
@@ -34,18 +31,10 @@ function sandbox(t) {
   return dir;
 }
 
-async function freePort() {
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address();
-  await promisify(probe.close.bind(probe))();
-  return port;
-}
-
-async function serve(backend, dir, action) {
+async function serve(dir, action) {
   mkdirSync(dir, { recursive: true });
-  const [bin, ...args] = commands[backend];
   const port = await freePort();
+  assert.notEqual(port, 4317);
   const base = 'http://127.0.0.1:' + port;
   const target = ['--port', String(port), '--data-dir', dir];
   const options = {
@@ -55,7 +44,7 @@ async function serve(backend, dir, action) {
       HOME: dir, USERPROFILE: dir, TMP: dir, TEMP: dir, TMPDIR: dir,
     },
   };
-  const child = spawn(bin, [...args, 'serve', '--daemon', '--stale-seconds', '53', ...target], options);
+  const child = spawn(executable, ['serve', '--daemon', '--stale-seconds', '53', ...target], options);
   let failure = '';
   child.stderr.on('data', chunk => { failure += chunk; });
   const stopped = once(child, 'close');
@@ -105,7 +94,7 @@ async function serve(backend, dir, action) {
   } finally {
     try {
       if (ready) {
-        await run(bin, [...args, 'down', ...target], { ...options, timeout: 12_000 });
+        await run(executable, ['down', ...target], { ...options, timeout: 12_000 });
         assert.equal(existsSync(join(dir, 'daemon.json')), false);
       }
     } finally {
@@ -135,9 +124,11 @@ function inspect(dir, mutate) {
     assert.equal(all('PRAGMA integrity_check')[0].integrity_check, 'ok');
     assert.deepEqual(all('PRAGMA foreign_key_check'), []);
     const schema = all('SELECT name, sql FROM sqlite_schema ORDER BY name');
+    assert.deepEqual(all("SELECT sql FROM sqlite_schema WHERE type='table' ORDER BY rowid")
+      .map(row => row.sql.replaceAll('\r\n', '\n')), archive.schema);
     const events = all('SELECT * FROM events ORDER BY task_id, seq');
     const tasks = all('SELECT * FROM tasks ORDER BY task_id').map(row => ({
-      ...row, snapshot: JSON.parse(row.snapshot),
+      ...row, original: row.snapshot, snapshot: JSON.parse(row.snapshot),
     }));
     for (const { task_id, updated_at, snapshot } of tasks) {
       const history = events.filter(e => e.task_id === task_id);
@@ -166,18 +157,61 @@ function normalized(value) {
   }));
 }
 
-for (const [writer, reader] of [['ts', 'rust'], ['rust', 'ts']]) {
-  test(writer + ' → ' + reader + ' → ' + writer + ' cold database, append and exact retries', async t => {
+// The synthetic fixture is a logical dump from v0.2.0's TypeScript Store.
+// It keeps the original schema text, payload bytes and snapshots at e05/e15.
+// Rebuild a fresh cold database without executing any archived application.
+function restoreArchivedPrefix(dir) {
+  mkdirSync(dir);
+  inspect(dir, db => {
+    assert.equal(archive.user_version, 1);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;');
+    for (const sql of archive.schema) db.exec(sql);
+    const insert = db.prepare('INSERT INTO events(task_id,seq,event_id,received_at,payload) VALUES(?,?,?,?,?)');
+    for (const e of archive.events.slice(0, 5)) {
+      insert.run(e.task_id, e.seq, e.event_id, e.received_at, e.payload);
+    }
+    const snapshot = archive.snapshots[5];
+    const { task_id, updated_at } = JSON.parse(snapshot);
+    db.prepare('INSERT INTO tasks(task_id,updated_at,snapshot) VALUES(?,?,?)').run(task_id, updated_at, snapshot);
+    db.exec('PRAGMA user_version=1; COMMIT;');
+  });
+}
+
+function publicState(snapshot, events) {
+  const { last_stage, ...state } = snapshot;
+  if (state.subtopic === null) delete state.subtopic;
+  return { ...state, events };
+}
+
+function archivedState(seq) {
+  return publicState(JSON.parse(archive.snapshots[seq]),
+    archive.events.slice(0, seq).map(row => ({
+      ...JSON.parse(row.payload), seq: row.seq, received_at: row.received_at,
+    })));
+}
+
+for (const origin of ['v0.2.0 TypeScript', 'current Rust']) {
+  test(origin + ' cold database → append → restore, with exact retries', async t => {
     const dir = sandbox(t);
     const first = join(dir, 'first'), second = join(dir, 'second'), third = join(dir, 'third');
     const path = byId('docs-move');
-    const before = await serve(writer, first, async ({ get, post }) => {
-      for (const event of demo.slice(0, 5)) await post(event);
-      return get(path);
-    });
+    let before = archivedState(5);
+    if (origin === 'current Rust') {
+      before = await serve(first, async ({ get, post }) => {
+        for (const event of demo.slice(0, 5)) await post(event);
+        return get(path);
+      });
+      assert.deepEqual(normalized(before), normalized(archivedState(5)));
+    } else {
+      restoreArchivedPrefix(first);
+    }
     const prefix = inspect(first);
     coldCopy(first, second);
-    const after = await serve(reader, second, async ({ get, post }) => {
+    const credential = randomBytes(32).toString('hex');
+    const tokenFile = join(second, 'write.token');
+    writeFileSync(tokenFile, credential, { mode: 0o600, flag: 'wx' });
+    const after = await serve(second, async ({ get, post }) => {
+      assert.ok(readFileSync(tokenFile, 'utf8') === credential, 'Opening an existing database rotated its token');
       assert.deepEqual(await get(path), before);
       assert.deepEqual(await post(reverseKeys(demo[4])), {
         task_id: 'docs-move', event_id: 'e05', seq: 5, version: 5, duplicate: true,
@@ -188,11 +222,13 @@ for (const [writer, reader] of [['ts', 'rust'], ['rust', 'ts']]) {
     const complete = inspect(second);
     assert.deepEqual(complete.schema, prefix.schema);
     assert.deepEqual(complete.events.slice(0, 5), prefix.events);
-    assert.deepEqual(complete.events.map(e => e.payload), demo.map(e => JSON.stringify(parseEvent(e))));
+    assert.deepEqual(complete.events.map(e => e.payload), archive.events.map(e => e.payload));
+    assert.deepEqual(normalized(complete.tasks[0].snapshot), normalized(JSON.parse(archive.snapshots[15])));
+    assert.deepEqual(normalized(after), normalized(archivedState(15)));
     assert.equal(after.status, 'done');
     assert.equal(after.version, 15);
     coldCopy(second, third);
-    await serve(writer, third, async ({ get, post }) => {
+    await serve(third, async ({ get, post }) => {
       assert.deepEqual(await get(path), after);
       for (const [i, event] of demo.entries()) {
         assert.deepEqual(await post(event), {
@@ -205,12 +241,46 @@ for (const [writer, reader] of [['ts', 'rust'], ['rust', 'ts']]) {
   });
 }
 
+function summary(state) {
+  const { task_id, goal, actor, version, status, updated_at, started_at, next, stage_count } = state;
+  const result = { task_id, goal, actor, version, status, updated_at, started_at, next, stage_count,
+    open_problems: state.problem_counts.open, closed_problems: state.problem_counts.closed };
+  if (state.project !== undefined) result.project = state.project;
+  if (state.parent_task !== undefined) result.parent_task = state.parent_task;
+  if (status === 'done') {
+    const proof = [...state.last_event.evidence];
+    result.evidence = proof.length > 120 ? proof.slice(0, 119).join('') + '…' : state.last_event.evidence;
+  }
+  return result;
+}
+
+const errors = {
+  UNAUTHORIZED: '需要有效的写入凭据',
+  READ_ONLY: '浏览器只读',
+  BAD_ORIGIN: '不允许跨站访问',
+  CONTENT_TYPE: '仅接受 application/json',
+  INVALID_JSON: '请提交 UTF-8 JSON',
+  PAYLOAD_TOO_LARGE: '单条简报不能超过 16 KiB',
+  INVALID_EVENT: '事件格式错误或包含不允许的字段',
+  UNSUPPORTED_VERSION: '仅支持协议 v=1',
+  TASK_NOT_FOUND: '未找到此任务',
+  INVALID_QUERY: '无效的 task_id 或 after_seq',
+  SUBAGENT_FORBIDDEN: '子 Agent 不能直接结束主任务或变更主任务待答状态，请提交分支进展并由主 Agent 汇总',
+  EVENT_ID_CONFLICT: '相同事件 ID 已用于不同内容',
+  VERSION_CONFLICT: '请用 get_task 同步版本后再提交',
+  INVALID_PARENT_ID: 'parent_id 必须指向本任务已存在的事件',
+  INVALID_PARENT_TASK: 'parent_task 必须指向已有任务，双方指定项目时须属于同一项目',
+  OPEN_PROBLEMS: '尚有未解决的问题，不能标为完成',
+  WAITING_FOR_ANSWER: '待答期间只可答复、失败或取消',
+  TASK_ENDED: '已结束的任务不能追加简报',
+};
+
 async function exercise({ get, post, index, token, base }) {
-  const trace = [];
-  const reject = async (request, code) => {
-    const result = await request;
-    assert.equal(result.error.code, code);
-    trace.push(result);
+  const states = new Map();
+  let step = 0;
+  const reject = async (request, code, message = errors[code]) => {
+    const version = ['EVENT_ID_CONFLICT', 'VERSION_CONFLICT'].includes(code) ? { version: 1 } : {};
+    assert.deepEqual(await request, { error: { code, message, ...version } });
   };
   const commit = async event => {
     const { task_id, event_id, base_version } = event;
@@ -226,7 +296,13 @@ async function exercise({ get, post, index, token, base }) {
     assert.deepEqual(stored, { ...event, seq });
     const high = await get(byId(task_id) + '?after_seq=9007199254740991');
     assert.deepEqual(high, { ...state, events: [] });
-    trace.push({ state, tasks: await index() });
+    const { payload, snapshot } = expected[step++];
+    assert.deepEqual(JSON.parse(payload), event);
+    const events = [...(states.get(task_id)?.events ?? []), snapshot.last_event];
+    states.set(task_id, publicState(snapshot, events));
+    assert.deepEqual(normalized(state), states.get(task_id));
+    const summaries = [...states.values()].map(summary).sort((a, b) => a.task_id.localeCompare(b.task_id));
+    assert.deepEqual(normalized(await index()), summaries);
   };
   const start = legacy[0];
   await reject(post(start, 401, { authorization: 'Bearer invalid' }), 'UNAUTHORIZED');
@@ -234,8 +310,9 @@ async function exercise({ get, post, index, token, base }) {
   await reject(post(start, 403, { 'sec-fetch-site': 'cross-site' }), 'BAD_ORIGIN');
   await reject(post(start, 415, { 'content-type': 'text/plain' }), 'CONTENT_TYPE');
   await reject(post('{', 400), 'INVALID_JSON');
+  await reject(post('{"v":1,"text":"\\ud800"}', 400), 'INVALID_JSON');
   await reject(post(' '.repeat(16385), 413), 'PAYLOAD_TOO_LARGE');
-  await reject(post({ ...start, files: [token] }, 400), 'INVALID_EVENT');
+  await reject(post({ ...start, files: [token] }, 400), 'INVALID_EVENT', '请勿在简报中包含写入凭据');
   await reject(post({ ...start, v: 2 }, 400), 'UNSUPPORTED_VERSION');
   await reject(get('/api/tasks/missing', 404), 'TASK_NOT_FOUND');
   for (const query of ['?x=1', '?after_seq=', '?after_seq=-1', '?after_seq=9007199254740992',
@@ -246,7 +323,12 @@ async function exercise({ get, post, index, token, base }) {
     { subagent: 'branch' }, { task_id: '..' }, { actor: '😀'.repeat(33) }, { text: '\ufeff\t ' },
     { detail: 'x'.repeat(4001) }, { files: Array(21).fill('f') }, { parent_id: 'e' },
     { base_version: -1 }, { base_version: 2 ** 53 }, { session: null }, { ['__proto__']: 'x' },
-  ]) await reject(post({ ...start, ...extra }, 400), 'INVALID_EVENT');
+  ]) {
+    const key = Object.keys(extra)[0];
+    const message = ['subagent', 'parent_id', '__proto__'].includes(key)
+      ? errors.INVALID_EVENT : '请检查字段 ' + key + ' 的类型、长度或取值';
+    await reject(post({ ...start, ...extra }, 400), 'INVALID_EVENT', message);
+  }
   for (const type of ['ask', 'answer', 'finish']) {
     await reject(post({ type, v: 2, subagent: null }, 403), 'SUBAGENT_FORBIDDEN');
   }
@@ -257,11 +339,11 @@ async function exercise({ get, post, index, token, base }) {
       await reject(post({ ...event, base_version: 0, parent_id: 'missing' }, 409), 'VERSION_CONFLICT');
       await reject(post({ ...event, parent_id: 'missing' }, 409), 'INVALID_PARENT_ID');
     } else if (i === 4) {
-      await reject(post({ ...event, ref: 'e01' }, 409), 'INVALID_REF');
+      await reject(post({ ...event, ref: 'e01' }, 409), 'INVALID_REF', 'ref 必须指向本任务尚未解决的 problem');
       await reject(post({ ...legacy[7], base_version: 4 }, 409), 'OPEN_PROBLEMS');
     } else if (i === 6) {
       await reject(post({ ...legacy[7], base_version: 6 }, 409), 'WAITING_FOR_ANSWER');
-      await reject(post({ ...event, ref: 'e01' }, 409), 'INVALID_REF');
+      await reject(post({ ...event, ref: 'e01' }, 409), 'INVALID_REF', 'ref 必须指向当前待答的 ask');
     }
     await commit(event);
   }
@@ -285,29 +367,33 @@ async function exercise({ get, post, index, token, base }) {
   assert.equal(state.events[0].outcome, undefined);
   await commit({ ...legacy[7], task_id: child.task_id, base_version: 5, evidence: '😀'.repeat(121) });
 
-  // The SQLite TEXT projection and the JSON snapshot differ in Node 22
-  // when a project contains NUL. Compare only the parent projection that way.
+  // Only Node 22's historical parent projection truncated a project at NUL.
   await commit({ ...start, task_id: 'nul', project: 'A\0B' });
   const linked = { ...start, task_id: 'nul.child', parent_task: 'nul' };
   await reject(post({ ...linked, project: 'A\0B' }, 409), 'INVALID_PARENT_TASK');
   await commit({ ...linked, project: 'A' });
   await commit({ ...start, task_id: 'nul2', project: '\0B' });
   await commit({ ...start, task_id: 'nul2.child', project: 'other', parent_task: 'nul2' });
-  return trace;
+  assert.equal(step, expected.length);
 }
 
-test('same HTTP input produces equal rejections, transitions, summaries, schema and event bytes', async t => {
-  const dir = sandbox(t);
-  async function record(backend) {
-    const path = join(dir, backend);
-    const trace = await serve(backend, path, exercise);
-    const db = inspect(path);
-    for (const { payload } of db.events) {
-      assert.equal(payload, JSON.stringify(parseEvent(JSON.parse(payload))));
-    }
-    return normalized({ trace, db });
+test('v0.2.0 rejections, transitions, summaries, schema and event bytes', async t => {
+  const path = sandbox(t);
+  await serve(path, exercise);
+  const db = inspect(path);
+  const archived = new Map();
+  for (const { payload, snapshot } of expected) {
+    const { task_id, version, last_event } = snapshot;
+    archived.set(task_id, snapshot);
+    const row = db.events.find(e => e.task_id === task_id && e.seq === version);
+    assert.equal(row.event_id, last_event.event_id);
+    assert.equal(row.payload, payload);
   }
-  assert.deepEqual(await record('rust'), await record('ts'));
+  assert.equal(db.events.length, expected.length);
+  assert.equal(db.tasks.length, archived.size);
+  for (const task of db.tasks) {
+    assert.deepEqual(normalized(task.snapshot), archived.get(task.task_id));
+  }
 });
 
 test('pre-isolation v1 recovery is read-only, versioned, and survives appending', async t => {
@@ -318,42 +404,54 @@ test('pre-isolation v1 recovery is read-only, versioned, and survives appending'
     { ...legacy[1], session: 's2', actor: 'owner' },
     { ...legacy[2], subagent: 'qa', subtopic: 'B', actor: 'worker', next: 'branch' },
   ];
-  await serve('ts', seed, async ({ post }) => {
+  await serve(seed, async ({ post }) => {
     for (const event of events) await post(event);
   });
   inspect(seed, db => db.exec("UPDATE tasks SET snapshot = json_set(" +
     "json_remove(snapshot, '$.subtopic', '$.subagent_states', '$.last_stage', '$.stage_count', '$.problem_counts')," +
     " '$.actor', 'worker', '$.next', 'branch')"));
   const old = inspect(seed);
-  async function recover(backend) {
-    const path = join(dir, backend);
-    coldCopy(seed, path);
-    const id = byId(events[0].task_id);
-    const recovered = await serve(backend, path, async ({ get, post }) => {
-      const result = await get(id);
-      assert.equal(result.actor, 'owner');
-      assert.equal(result.next, events[1].next);
-      assert.equal(result.subtopic, 's2');
-      assert.equal(result.stage_count, 2);
-      assert.equal(result.subagent_states.qa.actor, 'worker');
-      assert.deepEqual(result.problem_counts, { open: 1, closed: 0 });
-      assert.equal((await post(events[2])).duplicate, true);
-      assert.deepEqual(await get(id), result);
-      return result;
+  const path = join(dir, 'copy');
+  coldCopy(seed, path);
+  const id = byId(events[0].task_id);
+  const history = events.map((event, i) => ({ ...event, seq: i + 1, received_at: old.events[i].received_at }));
+  const qa = {
+    actor: 'worker', seq: 3, event_id: 'e03', text: events[2].text,
+    next: 'branch', updated_at: history[2].received_at,
+  };
+  const recovered = await serve(path, async ({ get, post }) => {
+    const result = await get(id);
+    assert.deepEqual(result, {
+      task_id: events[0].task_id, goal: events[0].text, version: 3, status: 'running',
+      actor: 'owner', next: events[1].next, subtopic: 's2', stage_count: 2,
+      started_at: history[0].received_at, updated_at: history[2].received_at,
+      subagent_states: { qa }, problem_counts: { open: 1, closed: 0 },
+      open_problems: [history[2]], pending_ask: null, last_event: history[2], events: history,
     });
-    assert.deepEqual(inspect(path), old);
-    const appended = await serve(backend, path, async ({ get, post }) => {
-      await post(legacy[3]);
-      await post(legacy[4]);
-      const result = await get(id);
-      assert.deepEqual(result.events.slice(0, 3), recovered.events);
-      assert.deepEqual(result.problem_counts, { open: 0, closed: 1 });
-      assert.equal(result.subtopic, 's2');
-      return result;
-    });
-    return { recovered, appended: normalized(appended), db: normalized(inspect(path)) };
-  }
-  assert.deepEqual(await recover('rust'), await recover('ts'));
+    assert.equal((await post(events[2])).duplicate, true);
+    assert.deepEqual(await get(id), result);
+    return result;
+  });
+  assert.deepEqual(inspect(path), old);
+  // An unlabelled main decision starts a new canvas stage while retaining
+  // the last named main phase. The following resolve attaches to that stage.
+  const after = { ...expected[4].snapshot, subtopic: 's2', stage_count: 3, subagent_states: normalized({ qa }) };
+  const appended = await serve(path, async ({ get, post }) => {
+    await post(legacy[3]);
+    await post(legacy[4]);
+    const result = await get(id);
+    assert.deepEqual(result.events.slice(0, 3), recovered.events);
+    assert.deepEqual(result.subagent_states, { qa });
+    assert.deepEqual(normalized(result), publicState(after, [
+      ...normalized(history), expected[3].snapshot.last_event, expected[4].snapshot.last_event,
+    ]));
+    return result;
+  });
+  const final = inspect(path);
+  assert.deepEqual(final.events.slice(0, 3), old.events);
+  assert.deepEqual(final.events.slice(3).map(row => row.payload), expected.slice(3, 5).map(e => e.payload));
+  assert.deepEqual(normalized(final.tasks[0].snapshot), after);
+  assert.deepEqual(publicState(final.tasks[0].snapshot, appended.events), appended);
 });
 
 test('complete v1 totals are authoritative and legacy branch control is read-only', async t => {
@@ -364,7 +462,7 @@ test('complete v1 totals are authoritative and legacy branch control is read-onl
     { ...legacy[1], task_id: 'phases', subtopic: 'B', subagent: 'qa' },
     { ...legacy[1], task_id: 'phases', subtopic: 'A', base_version: 2, event_id: 'e03' },
   ];
-  await serve('ts', seed, async ({ post, get }) => {
+  await serve(seed, async ({ post, get }) => {
     for (const event of [...phases, ...legacy]) await post(event);
     assert.equal((await get(byId('phases'))).stage_count, 1);
   });
@@ -380,28 +478,35 @@ test('complete v1 totals are authoritative and legacy branch control is read-onl
     " '$.last_event.subagent', 'finish-only') WHERE task_id='docs-legacy';"
   ));
   const old = inspect(seed);
-  async function read(backend) {
-    const path = join(dir, backend);
-    coldCopy(seed, path);
-    const result = await serve(backend, path, async ({ get, post, index }) => {
-      const tasks = await index();
-      const phasesState = await get(byId('phases'));
-      assert.equal(tasks.find(task => task.task_id === 'phases').stage_count, 3);
-      assert.equal(phasesState.stage_count, 3);
-      assert.equal((await post(phases[1])).duplicate, true);
-      const controls = await get(byId('docs-legacy'));
-      assert.equal(controls.subagent_states.historical.event_id, 'e07');
-      assert.equal(controls.subagent_states['finish-only'], undefined);
-      assert.deepEqual(controls.last_event, controls.events[7]);
-      for (const { seq, received_at, ...event } of controls.events.slice(5)) {
-        assert.equal(event.subagent, seq === 8 ? 'finish-only' : 'historical');
-        assert.equal((await post(event, 403)).error.code, 'SUBAGENT_FORBIDDEN');
-      }
-      assert.deepEqual(await get(byId('docs-legacy')), controls);
-      return { tasks, phasesState, controls };
-    });
-    assert.deepEqual(inspect(path), old);
-    return result;
-  }
-  assert.deepEqual(await read('rust'), await read('ts'));
+  const path = join(dir, 'copy');
+  coldCopy(seed, path);
+  await serve(path, async ({ get, post, index }) => {
+    const tasks = await index();
+    const phasesState = await get(byId('phases'));
+    assert.equal(tasks.find(task => task.task_id === 'phases').stage_count, 3);
+    assert.equal(phasesState.stage_count, 3);
+    assert.equal((await post(phases[1])).duplicate, true);
+    const controls = await get(byId('docs-legacy'));
+    const history = expected.slice(0, 8).map(({ snapshot: { last_event } }) => ({
+      ...last_event, ...(last_event.seq >= 6 && { subagent: last_event.seq === 8 ? 'finish-only' : 'historical' }),
+    }));
+    const answer = history[6];
+    assert.deepEqual(normalized(controls), publicState({
+      ...expected[7].snapshot, last_event: history[7],
+      subagent_states: { historical: {
+        event_id: 'e07', seq: 7, actor: answer.actor, text: answer.text, next: answer.next,
+        updated_at: answer.received_at,
+      } },
+    }, history));
+    assert.equal(controls.subagent_states.historical.updated_at, controls.events[6].received_at);
+    assert.equal(controls.subagent_states['finish-only'], undefined);
+    assert.deepEqual(controls.last_event, controls.events[7]);
+    assert.deepEqual(tasks, [summary(controls), summary(phasesState)]);
+    for (const { seq, received_at, ...event } of controls.events.slice(5)) {
+      assert.equal(event.subagent, seq === 8 ? 'finish-only' : 'historical');
+      assert.equal((await post(event, 403)).error.code, 'SUBAGENT_FORBIDDEN');
+    }
+    assert.deepEqual(await get(byId('docs-legacy')), controls);
+  });
+  assert.deepEqual(inspect(path), old);
 });

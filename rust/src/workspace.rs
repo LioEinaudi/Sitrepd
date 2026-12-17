@@ -206,8 +206,7 @@ fn exclude_pointer(root: &Path) -> Result<()> {
     Ok(())
 }
 
-const INVALID: &str =
-    "工作区 .sitrepd/current.json 无效，请用 sitrepd use <task_id> 重新绑定。";
+const INVALID: &str = "工作区 .sitrepd/current.json 无效，请用 sitrepd use <task_id> 重新绑定。";
 
 pub fn pointer(root: &Path) -> Result<Option<Pointer>> {
     let dir = root.join(".sitrepd");
@@ -570,6 +569,151 @@ mod tests {
             fs::write(root.join(".sitrepd/current.json"), value.to_string())?;
             assert!(remove(root, None, None).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn write_sync_and_remove_each_recover_stale_or_legacy_locks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let data = example(root);
+        let lock = root.join(".sitrepd/current.json.lock");
+        fs::create_dir(root.join(".sitrepd"))?;
+        let mut child = Command::new("git")
+            .current_dir(root)
+            .arg("--version")
+            .stdout(process::Stdio::null())
+            .spawn()?;
+        let dead = child.id();
+        child.wait()?;
+        let now = SystemTime::now();
+        let ms = now.duration_since(UNIX_EPOCH)?.as_millis();
+        for (raw, expired) in [
+            (json!({"pid":dead, "created_at":ms}).to_string(), false),
+            (dead.to_string(), false),
+            (
+                json!({"pid":process::id(), "created_at":ms}).to_string(),
+                true,
+            ),
+            ("{".into(), true),
+        ] {
+            let stale = || -> Result<()> {
+                fs::write(&lock, &raw)?;
+                if expired {
+                    OpenOptions::new()
+                        .write(true)
+                        .open(&lock)?
+                        .set_modified(now - Duration::from_secs(30))?;
+                }
+                Ok(())
+            };
+            stale()?;
+            write(root, &data)?;
+            assert_eq!(json!(pointer(root)?), json!(data));
+            assert!(!lock.exists());
+            stale()?;
+            sync_subtopic(root, &data, "验收")?;
+            assert_eq!(pointer(root)?.unwrap().subtopic.as_deref(), Some("验收"));
+            assert!(!lock.exists());
+            stale()?;
+            assert!(remove(root, None, None)?);
+            assert!(!lock.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn removal_preserves_live_and_incomplete_locks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let data = example(root);
+        let lock = root.join(".sitrepd/current.json.lock");
+        write(root, &data)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let owner = json!({"pid":process::id(), "created_at":now}).to_string();
+        for raw in [owner.as_str(), ""] {
+            fs::write(&lock, raw)?;
+            let err = remove(root, None, None).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read_to_string(&lock)?, raw);
+            assert_eq!(json!(pointer(root)?), json!(data));
+            fs::remove_file(&lock)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn release_tolerates_a_missing_lock_and_respects_a_new_nonce() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        write(root, &example(root))?;
+        let lock = root.join(".sitrepd/current.json.lock");
+        for replace in [false, true] {
+            mutate(root, |_| {
+                let mut owner: Value = serde_json::from_slice(&fs::read(&lock)?)?;
+                assert_eq!(owner["pid"], process::id());
+                assert!(safe_integer(&owner["created_at"]).is_some());
+                assert!(!owner["nonce"].as_str().unwrap().is_empty());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    assert_eq!(fs::metadata(&lock)?.mode() & 0o777, 0o600);
+                }
+                fs::remove_file(&lock)?;
+                if replace {
+                    owner["nonce"] = "successor".into();
+                    fs::write(&lock, owner.to_string())?;
+                }
+                Ok(())
+            })?;
+            if replace {
+                let successor: Value = serde_json::from_slice(&fs::read(&lock)?)?;
+                assert_eq!(successor["nonce"], "successor");
+            } else {
+                assert!(!lock.exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn late_receipt_cannot_overwrite_rebound_removed_or_damaged_pointers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut data = example(root);
+        let file = root.join(".sitrepd/current.json");
+        for changed in [
+            Pointer {
+                task_id: "other".into(),
+                ..data.clone()
+            },
+            Pointer {
+                port: 5181,
+                ..data.clone()
+            },
+            Pointer {
+                data_dir: root.join("other"),
+                ..data.clone()
+            },
+        ] {
+            write(root, &changed)?;
+            sync_subtopic(root, &data, "验收")?;
+            assert_eq!(json!(pointer(root)?), json!(changed));
+        }
+        assert!(remove(root, None, None)?);
+        sync_subtopic(root, &data, "验收")?;
+        assert!(pointer(root)?.is_none());
+        fs::write(&file, "{bad")?;
+        let err = sync_subtopic(root, &data, "验收").unwrap_err();
+        assert!(err.to_string().contains("无效"));
+        assert_eq!(fs::read_to_string(file)?, "{bad");
+        write(root, &data)?;
+        sync_subtopic(root, &data, "验收")?;
+        data.subtopic = Some("验收".into());
+        assert_eq!(json!(pointer(root)?), json!(data));
         Ok(())
     }
 }

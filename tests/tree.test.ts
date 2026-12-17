@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { parseEvent, type StoredEvent } from '../src/protocol.js';
+import type { ReportEvent, StoredEvent } from '../web/types.js';
 import { buildTree, parallel } from '../web/tree.js';
 import { interleaved } from './interleaved.js';
 
 function fixture(path: string) {
   return readFileSync(path, 'utf8').trim().split(/\r?\n/).map((line, i) => ({
-    ...parseEvent(JSON.parse(line)), seq: i + 1,
+    ...(JSON.parse(line) as ReportEvent), seq: i + 1,
     received_at: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
   }));
 }

@@ -1,23 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { SitrepClient } from '../src/client.js';
-import { getHealth, stopDaemon } from '../src/daemon.js';
-import { parseEvent } from '../src/protocol.js';
-import { cliName, executable, prefix, startService } from './backend.js';
+import { cliName, executable, startService, TestClient, getHealth, stopDaemon } from './backend.js';
 
-const bin = resolve('dist/src/cli.js');
 const run = promisify(execFile);
 
 async function workspace(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'sitrepd cli-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sitrepd cli-')));
   const dir = join(root, 'project');
   const sub = join(dir, 'nested');
   const dataDir = join(root, 'service');
@@ -27,7 +23,7 @@ async function workspace(t: TestContext) {
     SSH_CONNECTION: 'test' };
   await run('git', ['init', '-q'], { cwd: dir, env, windowsHide: true });
   const session = (task?: string, endpoint?: { port: number; dataDir?: string }) => async (...args: string[]) => {
-    const { stdout, stderr } = await run(executable, [...prefix(bin), ...args],
+    const { stdout, stderr } = await run(executable, args,
       { cwd: sub, env: { ...env, SITREPD_TASK: task, SITREPD_PORT: endpoint?.port.toString(),
         SITREPD_DATA_DIR: endpoint?.dataDir }, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
@@ -45,7 +41,7 @@ test('semantic CLI creates a managed task, replays exact events and hands off op
   assert.ok(address && typeof address !== 'string');
   const port = address.port;
   await new Promise<void>(resolve => probe.close(() => resolve()));
-  const client = new SitrepClient({ dataDir, port });
+  const client = new TestClient({ dataDir, port });
   const endpoint = ['--data-dir', dataDir, '--port', String(port)];
   await writeFile(join(dir, '.gitignore'), '*.tmp\n');
   try {
@@ -164,7 +160,7 @@ test('new starts inherit only the project on the selected service and can replac
 async function trackedWorkspace(t: TestContext) {
   const ws = await workspace(t);
   const service = await startService({ port: 0, dataDir: ws.dataDir });
-  const client = new SitrepClient({ port: service.port, dataDir: ws.dataDir });
+  const client = new TestClient({ port: service.port, dataDir: ws.dataDir });
   const report = (...args: string[]) => ws.cli(...args, '--port', String(service.port), '--data-dir', ws.dataDir);
   return { ...ws, service, client, report };
 }
@@ -218,7 +214,7 @@ test('pinned reports ignore the service and author of a same-ID workspace bindin
   const a = await startService({ port: 0, dataDir });
   try {
     const task = 'shared';
-    const first = new SitrepClient({ port: a.port, dataDir });
+    const first = new TestClient({ port: a.port, dataDir });
     const explicit = session(undefined, { port: a.port });
     const pinned = session(task, { port: a.port });
     await explicit('start', '服务 A', '--task', task, '--no-bind', '--next', '检查');
@@ -394,7 +390,7 @@ test('resume hands the same running task to another actor and preserves pending 
     const running = await report('resume');
     assert.match(running, /--actor/);
     assert.match(running, /标题不唯一/);
-    assert.doesNotMatch(running, /sitrepd(?:-rust)? start/);
+    assert.doesNotMatch(running, /sitrepd start/);
     assert.partialDeepStrictEqual(JSON.parse(await report('brief', '--json')), {
       task_id: 'move', ended: false, follow_up_hint: null, status: 'running', base_version: 2,
     });
@@ -407,7 +403,7 @@ test('resume hands the same running task to another actor and preserves pending 
     const waiting = await report('brief');
     assert.match(waiting, /--actor/);
     assert.match(waiting, /--ref when/);
-    assert.doesNotMatch(waiting, /sitrepd(?:-rust)? start/);
+    assert.doesNotMatch(waiting, /sitrepd start/);
     assert.partialDeepStrictEqual(JSON.parse(await report('resume', '--json')), {
       status: 'waiting', pending_ask: { event_id: 'when' }, ended: false, follow_up_hint: null,
     });
@@ -463,7 +459,7 @@ async function compactWorkspace(t: TestContext) {
     // a shell. Use a different cwd and no service settings in the environment.
     const argv = copyCommand(command);
     return async (input = '') => {
-      const child = run(executable, [...prefix(bin), ...argv], {
+      const child = run(executable, argv, {
         cwd: root, env: { ...env, SITREPD_TASK: brief.ended ? brief.task_id : 'other' },
         windowsHide: true, timeout: 15000,
       });
@@ -553,7 +549,7 @@ test('compact commands round-trip special paths, project text and leading dashes
   await mkdir(workspacePath);
   const service = await startService({ port: 0, dataDir });
   try {
-    const client = new SitrepClient({ port: service.port, dataDir });
+    const client = new TestClient({ port: service.port, dataDir });
     const opts = ['--port', String(service.port), '--data-dir', dataDir, '--workspace', workspacePath];
     const project = 'notes "$(sample)"\n```sh';
     await cli('start', '本期整理', '--task=-old', '--project', project, '--next', '检查', ...opts);
@@ -565,7 +561,7 @@ test('compact commands round-trip special paths, project text and leading dashes
       assert.match(line, /--workspace-b64=/);
       assert.match(line, /--data-dir-b64=/);
     }
-    const invoke = (line: string) => run(executable, [...prefix(bin), ...copyCommand(line)], {
+    const invoke = (line: string) => run(executable, copyCommand(line), {
       env, cwd: root, timeout: 15000, windowsHide: true,
     });
     assert.match((await invoke(brief.full_command)).stdout, /本期整理/);
@@ -608,7 +604,7 @@ test('resume suggests a linked follow-up only for a terminal task selected by th
     assert.partialDeepStrictEqual(JSON.parse(await report('resume', 'task-done', '--json')), {
       ended: true, follow_up_hint: null,
     });
-    assert.doesNotMatch(await report('brief', 'task-failed'), /sitrepd(?:-rust)? (?:start|untrack)/);
+    assert.doesNotMatch(await report('brief', 'task-failed'), /sitrepd (?:start|untrack)/);
     assert.equal((await client.list()).length, 3, 'reading a handoff must not start a task');
     const { follow_up_hint: hint } = JSON.parse(await report('resume', '--json'));
     await report('start', '发布文档', '--parent-task', hint.parent_task, '--project', hint.project,
@@ -703,7 +699,7 @@ test('resume keeps untrusted project names in data and out of the shell template
 test('parallel CLI sub-agents rebase rejected versions without dropping or duplicating events', async t => {
   const { cli, dataDir } = await workspace(t);
   const service = await startService({ port: 0, dataDir });
-  const client = new SitrepClient({ port: service.port, dataDir });
+  const client = new TestClient({ port: service.port, dataDir });
   const id = 'parallel';
   const agents = ['links', 'images', 'search'];
   // Hold the first snapshot responses until every independent process has
@@ -756,12 +752,12 @@ test('resume selects an explicit ID, a binding or one active task and otherwise 
   const service = await startService({ dataDir, port: 0 });
   try {
     const { port } = service;
-    const client = new SitrepClient({ dataDir, port });
+    const client = new TestClient({ dataDir, port });
     const endpoint = ['--port', String(port), '--data-dir', dataDir];
-    const report = (fields: object) => client.report(parseEvent({
+    const report = (fields: object) => client.report({
       v: 1, task_id: 'first', type: 'start', text: '发布文档', actor: 'writer',
       event_id: 'start', base_version: 0, next: '检查目录', subtopic: '准备', ...fields,
-    }));
+    });
     assert.deepEqual(JSON.parse(await cli('resume', ...endpoint, '--json')), { tasks: [] });
     await report({});
     await report({ type: 'ask', event_id: 'ask1', base_version: 1, text: '发布时间？' });

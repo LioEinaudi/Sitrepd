@@ -1,35 +1,30 @@
 {
   "name": "sitrepd",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Agent 自报的本地任务简报看板",
+  "description": "Local-only, agent self-reported project task map and execution canvas",
   "type": "module",
-  "bin": { "sitrepd": "./dist/src/cli.js" },
-  "files": [
-    "dist/src/*.js", "dist/web/*.js",
-    "web/index.html", "web/style.css", "web/project.css", "web/icon.svg", "web/manifest.webmanifest",
-    "demo/fusion.ndjson", "demo/project-zh.ndjson", "demo/project-en.ndjson",
-    "skills/agent-report/SKILL.md"
-  ],
-  "engines": { "node": ">=22.19.0" },
+  "bin": {
+    "sitrepd": "./scripts/sitrepd.mjs"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "build:rust": "npm run build && cargo build --release --locked --manifest-path rust/Cargo.toml",
-    "test:rust": "npm run build:rust && cargo test --locked --manifest-path rust/Cargo.toml && node rust/tests/run.mjs",
-    "prepack": "npm run build",
-    "dev": "npm run build && node dist/src/cli.js serve",
-    "demo": "npm run build && node dist/src/cli.js serve --temp --demo --seed",
-    "demo:en": "npm run build && node dist/src/cli.js serve --temp --demo --seed --lang en",
-    "start": "node dist/src/cli.js serve",
-    "replay": "node dist/src/cli.js replay",
-    "test": "npm run build && node --test dist/tests/*.test.js",
+    "build:web": "tsc -p tsconfig.web.json",
+    "build:rust": "npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml",
+    "build": "tsc -p tsconfig.json && cargo build --release --locked --manifest-path rust/Cargo.toml",
+    "dev": "npm run build:rust && node scripts/sitrepd.mjs serve",
+    "demo": "npm run build:rust && node scripts/sitrepd.mjs serve --temp --demo --seed",
+    "demo:en": "npm run build:rust && node scripts/sitrepd.mjs serve --temp --demo --seed --lang en",
+    "start": "node scripts/sitrepd.mjs serve",
+    "replay": "node scripts/sitrepd.mjs replay",
+    "test:cargo": "cargo test --locked --manifest-path rust/Cargo.toml",
+    "test": "npm run build && npm run test:cargo && node --test dist/tests/*.test.js rust/tests/*.test.mjs",
     "test:browser": "npm run build && node --test dist/tests/browser.js"
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "zod": "^3.25.76"
-  },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.19.0",
     "playwright": "^1.56.1",
     "typescript": "~5.9.3"

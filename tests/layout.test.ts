@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { parseEvent, type StoredEvent } from '../src/protocol.js';
+import type { ReportEvent, StoredEvent } from '../web/types.js';
 import { curve, layoutTree, type Box, type Edge } from '../web/layout.js';
 import { buildTree } from '../web/tree.js';
 import { interleaved } from './interleaved.js';
 
 const sample = readFileSync('demo/fusion.ndjson', 'utf8').trim().split(/\r?\n/).map((line, i) => ({
-  ...parseEvent(JSON.parse(line)), seq: i + 1, received_at: new Date(i).toISOString(),
+  ...(JSON.parse(line) as ReportEvent), seq: i + 1, received_at: new Date(i).toISOString(),
 }));
 
 // Each array is a topic. Zero starts a spine node, other numbers identify

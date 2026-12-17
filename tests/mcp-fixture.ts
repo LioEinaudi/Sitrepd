@@ -3,11 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { StoredEvent, TaskState } from '../src/protocol.js';
-import { executable, mcpArgs, startService } from './backend.js';
+import type { StoredEvent, TaskState } from '../web/types.js';
+import { executable, startService } from './backend.js';
 
 export async function mcpFixture(t: TestContext, count = 2, options: { staleSeconds?: number; demo?: boolean } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd-client-'));
@@ -21,7 +20,7 @@ export async function mcpFixture(t: TestContext, count = 2, options: { staleSeco
   });
   await Promise.all(clients.map((client) => client.connect(new StdioClientTransport({
     command: executable,
-    args: mcpArgs(fileURLToPath(new URL('../src/mcp.js', import.meta.url))),
+    args: ['mcp'],
     env: { SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir },
   }))));
 
