@@ -32,7 +32,29 @@ A log viewer shows what happened in order. A to-do list shows what's left. Sitre
 
 ### Standalone binary (recommended)
 
-Download the archive for your platform from [Releases](https://github.com/LioEinaudi/Sitrepd/releases) when available, verify it against `SHA256SUMS.txt`, and extract it. Put `sitrepd` (`sitrepd.exe` on Windows) on PATH or use its full path. A [locally built binary](#build-from-source) works the same way.
+Install the prebuilt native binary (SHA-256 verified against `SHA256SUMS.txt` — supports macOS Apple Silicon & Intel, Linux x86_64 & ARM64, and Windows x86_64; zero Node.js, npm, or Python required):
+
+**macOS / Linux (shell installer)**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.ps1 | iex
+```
+
+**macOS / Linux (Homebrew)**
+
+```sh
+brew install LioEinaudi/tap/sitrepd
+```
+
+Or download an archive manually from [Releases](https://github.com/LioEinaudi/Sitrepd/releases), verify it against `SHA256SUMS.txt`, and place `sitrepd` (`sitrepd.exe` on Windows) on `PATH`. A [locally built binary](#build-from-source) works the same way.
+
+Launch the self-contained interactive demo:
 
 ```sh
 sitrepd serve --temp --demo --seed --lang en
@@ -194,9 +216,9 @@ printf '%s\n' "$tmp"
 
 ## Upgrading & Restarting the Daemon
 
-Version 0.3.0 reuses the v0.2.0 SQLite database at `~/.local/share/sitrepd/sitrepd.sqlite`, `write.token` and existing `.sitrepd/current.json` bindings in place. The schema stays at `PRAGMA user_version = 1`. Keep a [cold backup](#cold-backup--restore) before upgrading. Stop a foreground service in its terminal. If Windows locks the old executable, run the old `sitrepd down` before replacing it.
+Version 0.3.x reuses the v0.2.0 SQLite database at `~/.local/share/sitrepd/sitrepd.sqlite`, `write.token` and existing `.sitrepd/current.json` bindings in place. The schema stays at `PRAGMA user_version = 1`. Keep a [cold backup](#cold-backup--restore) before upgrading. Stop a foreground service in its terminal. If Windows locks the old executable, run the old `sitrepd down` before replacing it.
 
-Install the new binary and update any MCP host that used a Node entry point to [run the native adapter](docs/hosts.md). For a managed daemon use the same `--port` and `--data-dir` as before if customized.
+Re-run the one-line installer (`install.sh` / `install.ps1`), run `brew upgrade sitrepd`, or extract the new release binary, and update any MCP host that used a Node entry point to [run the native adapter](docs/hosts.md). For a managed daemon use the same `--port` and `--data-dir` as before if customized.
 
 ```sh
 sitrepd restart
