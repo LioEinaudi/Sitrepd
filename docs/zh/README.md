@@ -26,9 +26,31 @@
 
 ## 先看演示
 
-### 推荐使用独立可执行文件
+### 推荐：一键安装原生可执行文件
 
-从 [Releases](https://github.com/LioEinaudi/Sitrepd/releases) 下载已发布的对应平台压缩包，用 `SHA256SUMS.txt` 核验后解压。将 `sitrepd`（Windows 为 `sitrepd.exe`）放到 PATH 下，或使用文件的完整路径。也可以直接复制[从源码构建](#从源码构建)的文件。
+一行命令安装经过 `SHA256SUMS.txt` 校验的原生单文件二进制（支持 macOS Apple Silicon / Intel、Linux x86_64 / ARM64 与 Windows x86_64，运行时无需 Node.js、npm 或 Python）：
+
+**macOS / Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.ps1 | iex
+```
+
+**macOS / Linux (Homebrew)**
+
+```sh
+brew install LioEinaudi/tap/sitrepd
+```
+
+也可以直接从 [Releases](https://github.com/LioEinaudi/Sitrepd/releases) 手动下载压缩包并对照 `SHA256SUMS.txt` 核验后解压，将 `sitrepd`（Windows 为 `sitrepd.exe`）放入 `PATH`，或使用[从源码构建](#从源码构建)的产物。
+
+启动内置交互演示：
 
 ```sh
 sitrepd serve --temp --demo --seed
@@ -186,9 +208,9 @@ printf '%s\n' "$tmp"
 
 ## 升级与重启后台服务
 
-v0.3.0 原地复用 v0.2.0 的 `~/.local/share/sitrepd/sitrepd.sqlite`、`write.token` 和工作区 `.sitrepd/current.json`，保持 `PRAGMA user_version = 1`。升级前请保留[停机备份](#停机备份与恢复)。前台服务须先在原终端停止。若 Windows 锁定旧程序，先用原来的 `sitrepd down` 停服再替换。
+v0.3.x 原地复用 v0.2.0 的 `~/.local/share/sitrepd/sitrepd.sqlite`、`write.token` 和工作区 `.sitrepd/current.json`，保持 `PRAGMA user_version = 1`。升级前请保留[停机备份](#停机备份与恢复)。前台服务须先在原终端停止。若 Windows 锁定旧程序，先用原来的 `sitrepd down` 停服再替换。
 
-安装新版后，将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`。
+重新运行一键安装脚本（`install.sh` / `install.ps1`）、执行 `brew upgrade sitrepd` 或手动替换新版压缩包，并将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`。
 
 ```sh
 sitrepd restart
