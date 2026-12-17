@@ -77,6 +77,7 @@
       <dt data-zh="平移">Pan</dt><dd data-zh="拖动画布空白处">Drag empty space</dd>
       <dt data-zh="缩放">Zoom</dt><dd data-zh="滚动滚轮或双指捏合">Scroll or pinch</dd>
       <dt data-zh="详情">Details</dt><dd data-zh="点击节点或模块记录">Click a node or record</dd>
+      <dt data-zh="精简视图">Condensed</dt><dd data-zh="点击更新簇展开，点首条收起">Expand a group, collapse on its first node</dd>
       <dt data-zh="前后漫游">Previous / next</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
       <dt data-zh="切换并行路径">Switch lanes</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
       <dt data-zh="标为已读">Mark as read</dt><dd data-zh="点击左上角新增数">Click the new count at top left</dd>
@@ -95,10 +96,16 @@
     <button id="spotlight" class="pill" aria-label="Focus on problems and decisions" aria-pressed="false" title="Focus on problems and decisions">
       <span data-zh="排障与决策">Focus</span>
     </button>
-    <div id="topic-rail" class="pill">
-      <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
-      <div id="subtopics" aria-label="Jump to stage" data-label-zh="阶段跳转" hidden></div>
-      <button id="topic-next" aria-controls="subtopics" hidden>›</button>
+    <div id="stage-controls" class="line">
+      <div id="view-mode" class="pill" role="group" aria-label="History view" data-label-zh="历史视图" hidden>
+        <button data-mode="condensed" data-zh="精简" aria-pressed="true" aria-controls="tiles">Condensed</button>
+        <button data-mode="full" data-zh="完整" aria-pressed="false" aria-controls="tiles">Full</button>
+      </div>
+      <div id="topic-rail" class="pill">
+        <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
+        <div id="subtopics" aria-label="Jump to stage" data-label-zh="阶段跳转" hidden></div>
+        <button id="topic-next" aria-controls="subtopics" hidden>›</button>
+      </div>
     </div>
     <div class="pill zoom-controls">
       <button id="minimap-toggle" aria-label="Toggle minimap" aria-pressed="false" aria-controls="minimap" title="Toggle minimap" data-label-zh="切换小地图"></button>

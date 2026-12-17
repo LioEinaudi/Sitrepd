@@ -101,6 +101,36 @@ export function buildTree(events: StoredEvent[], seen = 0) {
 
 export type EventTree = ReturnType<typeof buildTree>;
 
+export type ProgressCluster = { first: string; count: number; unread: number; expanded: boolean };
+
+// Inspect the complete tree, even when some branches are folded. A late child
+// can turn an earlier update into a dispatch point and split an existing run.
+export function progressClusters(tree: EventTree, previous?: ReadonlyMap<string, ProgressCluster>) {
+  const clusters = new Map<string, ProgressCluster>();
+  const run: TreeNode[] = [];
+  function flush() {
+    if (run.length >= 3) {
+      const cluster = {
+        first: run[0].event.event_id,
+        count: run.length,
+        unread: run.reduce((sum, n) => sum + n.unread, 0),
+        expanded: run.some(n => previous?.get(n.event.event_id)?.expanded),
+      };
+      for (const n of run) clusters.set(n.event.event_id, cluster);
+    }
+    run.length = 0;
+  }
+  for (const node of tree.nodes.values()) {
+    const e = node.event;
+    const plain = e.type === 'progress' && !e.parent_id && !node.parent && !node.children.length &&
+      !e.subagent && !node.outcome && !e.detail && !e.files && !('evidence' in e);
+    if (run.length && (!plain || run[0].segment !== node.segment)) flush();
+    if (plain) run.push(node);
+  }
+  flush();
+  return clusters;
+}
+
 export function isBranch(node: TreeNode) {
   return node.children.length > 0 && (!node.parent || node.children.length > 1 || node.event.type === 'problem');
 }

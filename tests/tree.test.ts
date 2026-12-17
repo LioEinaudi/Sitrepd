@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReportEvent, StoredEvent } from '../web/types.js';
-import { buildTree, parallel } from '../web/tree.js';
+import { buildTree, parallel, progressClusters } from '../web/tree.js';
 import { interleaved } from './interleaved.js';
 
 function fixture(path: string) {
@@ -15,6 +15,26 @@ function fixture(path: string) {
 const sample = fixture('demo/fusion.ndjson');
 const legacy = fixture('tests/fixtures/legacy.ndjson');
 const ids = (nodes: { event: StoredEvent }[]) => nodes.map(node => node.event.event_id);
+
+test('连续的常规更新满三条才合并，阶段、分支与结构化字段分别截断序列', () => {
+  const update = legacy[1];
+  assert.ok(update.type === 'progress');
+  type Fields = Partial<Extract<StoredEvent, { type: 'progress' }>>;
+  const runs = (...rows: Fields[]) => progressClusters(buildTree([legacy[0], ...rows.map((row, i) => ({
+    ...update, ...row, seq: i + 2, event_id: 'p' + (i + 2), base_version: i + 1,
+  }))]));
+  for (const marker of [
+    { subtopic: 'QA' }, { session: 'old' }, { subagent: 'qa' }, { parent_id: 'e01' },
+    { outcome: 'adopted' }, { outcome: 'dropped' }, { detail: 'Verified' }, { files: ['README.md'] }, { files: [] },
+  ] satisfies Fields[]) {
+    assert.equal(runs({}, {}, marker, {}, {}).size, 0, JSON.stringify(marker));
+  }
+  const stage = { session: 'old' };
+  const clusters = runs({}, {}, {}, stage, stage, stage, {}, {});
+  assert.deepEqual([...clusters.values()].map(c => c.first), ['p2', 'p2', 'p2', 'p5', 'p5', 'p5']);
+  assert.equal(clusters.get('p2'), clusters.get('p4'));
+  assert.deepEqual(clusters.get('p5'), { first: 'p5', count: 3, unread: 3, expanded: false });
+});
 
 test('阶段按主干分段，分叉按直接子节点计数，未读沿祖先汇总', () => {
   const { segments, nodes } = buildTree(sample, 5);

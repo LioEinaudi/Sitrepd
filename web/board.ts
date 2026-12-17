@@ -197,7 +197,7 @@ export function setupBoard(update: () => void, toProject: () => void) {
   function focusLabels() {
     const label = t('聚焦排障与决策', 'Focus on issues and decisions');
     spot.setAttribute('aria-label', label);
-    spot.title = spot.getAttribute('aria-pressed') === 'true' ? t('显示全部节点', 'Show all nodes') : label;
+    spot.title = spot.getAttribute('aria-pressed') === 'true' ? t('取消聚焦', 'Turn off focus') : label;
   }
   spot.onclick = () => {
     const on = byId('canvas-stage').classList.toggle('spotlight');

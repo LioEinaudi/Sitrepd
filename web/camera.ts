@@ -23,7 +23,7 @@ export class Camera {
       this.zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * unit * (event.ctrlKey ? .009 : .0018)));
     }, { passive: false });
     this.stage.ondblclick = event => {
-      if (!(event.target as Element).closest('.node, .project-node')) fit();
+      if (!(event.target as Element).closest('.node, .cluster, .project-node')) fit();
     };
     this.gestures(blank);
     const step = (factor: number) => this.zoomAt(innerWidth / 2, innerHeight / 2, factor);
