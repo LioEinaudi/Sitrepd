@@ -2,23 +2,45 @@
 
 # Sitrepd
 
-**A local-only, self-reported project task map and execution canvas for long-running Claude Code & Codex agents.**
+**A local task map for Claude Code and Codex. Follow the decisions, failed attempts, and fixes behind each task.**
 
 [![Rust · Single Binary · Zero Runtime Deps](https://img.shields.io/badge/Rust-Single%20Binary%20%C2%B7%20Zero%20Runtime%20Deps-95452a?style=flat-square&logo=rust)](rust/Cargo.toml)
 [![TypeScript Web Canvas](https://img.shields.io/badge/TypeScript-Web%20Canvas-3178C6?style=flat-square&logo=typescript&logoColor=white)](web/)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](docs/protocol.md)
 [![SQLite WAL (bundled)](https://img.shields.io/badge/SQLite-WAL%20%28bundled%29-003B57?style=flat-square&logo=sqlite&logoColor=white)](rust/src/store.rs)
 ![Local-Only · Zero Telemetry](https://img.shields.io/badge/local--only-zero%20telemetry-2563EB?style=flat-square)
+[![MIT License](https://img.shields.io/badge/License-MIT-227645?style=flat-square)](LICENSE)
 
 **English** | [简体中文](docs/zh/README.md)
 
-[Architecture & Rust Cutover Notes](docs/rust-migration.md) · [Performance Benchmark](docs/benchmark.md)
+[Quick demo](#quick-demo) · [Build from source](#build-from-source) · [Architecture & Rust Cutover Notes](docs/rust-migration.md) · [Performance Benchmark](docs/benchmark.md)
 
 [Project Map (Light)](docs/project-map.png) · [Project Map (Dark)](docs/project-map-dark.png) · [Execution Canvas (Light)](docs/dashboard.png) · [Execution Canvas (Dark)](docs/dashboard-dark.png) · [Host Setup & Skill](docs/hosts.md) · [Event Protocol](docs/protocol.md) · [Step-by-Step Demo](demo/README.md) · [Verification](docs/verification.md)
 
 </div>
 
-<br>
+## Why Sitrepd?
+
+A log viewer shows what happened in order. A to-do list shows what's left. Sitrepd connects each decision to its outcome so the next agent can see why an approach failed and what worked. In the migration demo, matching pages by title sent six links to the wrong place. Matching by article ID fixed all 36 broken links.
+
+- **Agent reports only.** Sitrepd records events agents submit via CLI or MCP. It never reads transcripts, terminal output, or tool logs. It uses no Git or process scans to infer progress, installs no hooks, and makes no LLM calls.
+- **Explore three levels.** Pick a task on the **L1 Project Task Map**, follow the work stage by stage on the **L2 Execution Canvas**, then open the **L3 Node Inspector** for evidence. Failed attempts (`dropped`) stay visible where they ended. Parallel sub-agent results (`adopted`) converge at the next milestone.
+- **Hand off across sessions.** To save context tokens, `sitrepd resume --compact` gives Claude Code or Codex a brief with the latest five adopted milestones, up to eight dead ends, open issues, and the next step. Sub-agents pin their task ID so a workspace switch can’t redirect reports.
+- **Run one native binary.** The Windows x64 build is about 10.6 MiB, including the Web UI, demos, and `SKILL.md`. The service listens only on `127.0.0.1` and stores events in local SQLite with WAL. No Node.js, npm, Python, or Rust installation is required.
+
+## Quick Demo
+
+### Standalone binary (recommended)
+
+Download the archive for your platform from [Releases](https://github.com/LioEinaudi/Sitrepd/releases) when available, verify it against `SHA256SUMS.txt`, and extract it. Put `sitrepd` (`sitrepd.exe` on Windows) on PATH or use its full path. A [locally built binary](#build-from-source) works the same way.
+
+```sh
+sitrepd serve --temp --demo --seed --lang en
+```
+
+Open [the project map](http://127.0.0.1:4317/) when the terminal prints `Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.` If the port is busy, append `--port 4318` and use the URL printed at startup.
+
+The demo replays [24 reports](demo/project-en.ndjson) over MCP stdio into a fresh temporary database. Follow [`docs-move`](http://127.0.0.1:4317/?task=docs-move) through the migration or explore all four tasks on the map. For the Chinese demo, replace `--lang en` with `--lang zh` to load [15 migration events](demo/fusion.ndjson) and [9 related reports](demo/project-zh.ndjson). The `EN / 中` button switches the UI language independently.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/project-map-dark.png">
@@ -40,38 +62,13 @@
   <em><strong>L2 · Execution Canvas</strong> — Light and dark views of <code>docs-move</code> across 3 stages. Click <code>#3</code> or <code>#8</code> to open the L3 Node Inspector, use the top-left project breadcrumb to return to the task map, or click <code>EN / 中</code> to switch the UI language.</em>
 </p>
 
----
-
-## Why Sitrepd?
-
-Long-running coding agents explore dead ends, retry fixes, fan out parallel sub-agents, and span multiple linked tasks, turning linear terminal logs into walls of noise. Sitrepd organizes those milestones into a three-level view—**L1 Project Task Map**, **L2 Execution Canvas**, and **L3 Node Inspector**—without spying on your session.
-
-- **Strictly Self-Reported (Zero Scraping)** — Sitrepd stores only structured events explicitly submitted by an agent via CLI or MCP. It never reads chat transcripts, terminals, or tool logs, and never scans Git working trees or OS processes to infer progress (it accesses only the local workspace binding `.sitrepd/current.json`, local Git exclude metadata, and its own managed daemon PID, plus reading and writing the target project instruction files `AGENTS.md` and `CLAUDE.md` when you explicitly run `sitrepd init`, without scanning the working tree to infer progress). It never probes disk paths listed in reports, and never invokes an LLM, installs hooks, or executes references.
-- **L1 Project Task Map & L2 Stage-Grouped Execution Canvas** — Related tasks link into a project tree via `project` and `parent_task`, while untagged or legacy tasks stay under **Standalone**. Inside each task's **Execution Canvas**, **Stage** frames (`subtopic`) group consecutive main-trunk phases only, with headers showing just the stage name and time range and compact SVG dashed borders wrapping nodes tightly. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while preserving their own original `subtopic` without splitting the frame, and non-overlapping branches reuse horizontal lanes.
-- **Dead-Ends, Fan-In Merges & L3 Node Inspector** — Decisions connect directly to their execution outcomes. `dropped` paths terminate cleanly on the spot, while `adopted` paths and `resolve` fixes merge into the next milestone. Click any node to open the **Node Inspector** for its **Summary** (`text`), optional **Description** (`detail`), self-reported `files`, branch duration (`⏱`), and verification evidence.
-- **Local-First, Read-Only & Installable Web UI** — Listens strictly on `127.0.0.1`, enforces Host/Origin/CSP/token guards, renders every report field as plain text, supports `/?project=<name>`, `/?project=<name>&task=<id>`, and legacy `/?task=<id>` deep links (with `task` taking precedence), supports standalone Chrome/Edge app-window installation via a local web manifest (without promising offline caching), and persists atomically to bundled SQLite (WAL with `FULL` synchronization).
-
-## Quick Demo
-
-### Standalone binary (recommended)
-
-Sitrepd runs from one Rust executable with bundled SQLite and an embedded TypeScript Web canvas. Download the archive for your platform from [Releases](https://github.com/LioEinaudi/Sitrepd/releases) when available, verify it against `SHA256SUMS.txt`, then extract and copy `sitrepd` (`sitrepd.exe` on Windows) to a directory on PATH. You can also copy a locally built binary. Running it requires no Node.js, npm, Python or Rust installation. Git is used to protect local workspace bindings in Git repositories.
-
-```sh
-sitrepd serve --temp --demo --seed --lang en
-```
-
-Wait until the terminal prints `Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.`, then open [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/). **Opening the root URL lands on the `Help Center Migration` L1 Project Task Map by default**, or you can jump directly to `docs-move`'s L2 Execution Canvas at [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move).
-
-The executable creates a fresh temporary data directory and replays all 24 self-reported events from [`demo/project-en.ndjson`](demo/project-en.ndjson) over real MCP stdio across 4 tasks: `docs-move` (15 nodes across 3 stages, `done`) → `docs-index` (`done`) → `docs-localize` (`running`), plus the cancelled experiment `docs-suggest` branching off `docs-move`. To try the Chinese demo project (**帮助中心迁移**, 15 events from [`demo/fusion.ndjson`](demo/fusion.ndjson) plus 9 from [`demo/project-zh.ndjson`](demo/project-zh.ndjson)), run `sitrepd serve --temp --demo --seed --lang zh`. Each demo uses its own fresh temporary store so datasets never mix. Sample data language and UI language are independent: the UI defaults to your browser language or saved preference (`sitrepd:lang`) and can be switched anytime with the top-right `EN / 中` button.
-
-Follow this 3-step tour through L1, L2, and L3.
+Try these three steps in the demo.
 
 1. **Explore the Project Task Map (L1)** — Review the main chain (`docs-move` → `docs-index` → `docs-localize`) and the cancelled `docs-suggest` branch. Click the eye button or right-click any task card to preview its summary, then click `docs-move` to open its Execution Canvas (initial unread count is `15`).
 2. **Inspect troubleshooting options (`#3`)** — Click `#3` (`36 old URLs return 404`) in the **Node Inspector** (L3) to compare options. Matching by title (`#4 → #5`) sent 6 links to wrong pages and stopped as `dropped`. Matching by article ID (`#6 → #7`) fixed all 36 broken links and merged into `#8`.
 3. **Inspect parallel QA fan-in (`#8`) & navigate back** — Click `#8` (`Run checks in parallel`) to compare three parallel QA tracks. `Links` (`#10`, all 862 links work) and `Images` (`#12`, all 518 images match) both fan into `#15` (`240 articles published`), while `Search` (`#14`, 8 wrong top results) stopped as `dropped`. Click the branch toggle pill on `#3` (`2 options`) or `#8` (`3 lanes`) to fold and expand branches, and click the top-left `Help Center Migration` breadcrumb (or press `Esc` up to three times) to return to the Project Task Map.
 
-If port `4317` is in use, run `sitrepd serve --temp --demo --seed --lang en --port 4318`. Existing browser tabs continue polling, so hard-refresh (`Ctrl+F5`) and confirm the startup URL. Pressing `Ctrl+C` stops the server while keeping the temporary directory intact. To step through incremental replay, silence warnings, and disconnect recovery, see [Step-by-Step Demo](demo/README.md).
+Press `Ctrl+C` to stop the demo. The temporary directory remains on disk. See the [step-by-step demo](demo/README.md) for incremental replay, silence warnings, and reconnecting after a disconnect.
 
 ### Build from source
 
@@ -146,9 +143,10 @@ The CLI and MCP adapter submit reports to the same local HTTP service. Both read
 
 - **Project & task links** — `start` accepts optional `--project <name>` and `--parent-task <task_id>` (distinct from `install-skill --project <dir>`, which takes a filesystem directory). `--parent-task` must point to an existing task, and if both tasks specify a project they must match (`409 INVALID_PARENT_TASK` otherwise). Tasks without a project belong to **Standalone**. Use `--parent <event_id>` on follow-up commands for in-task branches (`parent_id`), never for task-to-task links.
 - **Workspace binding & parallel tasks**
-  - **Pointer file** — `start` (without `--no-bind`) and `use` write `.sitrepd/current.json` (`task_id`, `port`, `data_dir`, `actor`, `subtopic`, `project`) under the Git root or `--workspace`. Inside a Git repo, they append `/.sitrepd/` to local `.git/info/exclude` without touching `.gitignore` and require `git` to verify it is ignored. A stale pointer lock whose owner process has exited or whose lock file is older than 15 seconds is automatically reclaimed.
+  - **Pointer file** — `start` (without `--no-bind`) and `use` write `.sitrepd/current.json` (`task_id`, `port`, `data_dir`, `actor`, `subtopic`, `project`) under the Git root or `--workspace`. Inside a Git repo, they append `/.sitrepd/` to local `.git/info/exclude` without touching `.gitignore` and require `git` to verify it is ignored.
+  - **Concurrent updates** — Sitrepd takes an exclusive OS lock on `.sitrepd/current.json.guard` before changing the pointer. The guard file stays in place. Under that lock, Sitrepd can reclaim `current.json.lock` if its owner exited or the file is more than 15 seconds old.
   - **New vs. parallel tasks** — `start` always ignores `SITREPD_TASK` (even if invalid) and creates a new task ID unless `--task` is explicitly given. If `SITREPD_TASK` differs from the new task ID, `start` prints a reminder that it still affects subsequent reporting and `resume` unless updated or overridden with `--task` or a positional ID. It never picks a service or reuses a task ID from the pointer. Use `start --no-bind --task <new-id>` to run a parallel task without replacing the main binding. Normal `start` prints the previous task ID when rebinding away from another `running`/`waiting` task.
-  - **Stage sync** — Explicitly switching the main-trunk stage via `--subtopic` updates the pointer only when the service port, data directory, and task ID all match. Later commands omitting `--subtopic` prefer the server's current stage.
+  - **Stage sync** — An explicit `--subtopic` on the main task updates the pointer only if the service port, data directory, and task ID match. Later reports prefer the server’s last named main stage. A legacy `session` supplies the name when `subtopic` is absent. The CLI only copies names up to 64 UTF-16 code units into `subtopic`. Unnamed events and sub-agent reports leave the handoff stage unchanged.
   - **Stopping tracking** — `sitrepd init` never creates a pointer or starts tracking. `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` verifies the binding against `--port` and `--data-dir` (when given) and removes only the validated `.sitrepd/current.json`, leaving project instructions, service data, history, and task status untouched.
 - **Service & task ID resolution**
   - **Service selection** — `up`, `restart`, `down`, `start`, `mcp`, `replay`, pinned follow-up reports (`--task` or `SITREPD_TASK`), and pinned `resume`/`brief` (positional `task_id` or `SITREPD_TASK`) never pick `port` or `data_dir` from the pointer. For a custom service, pass `--port` / `--data-dir` or set `SITREPD_PORT` / `SITREPD_DATA_DIR`. CLI flags take precedence over environment variables, then system defaults. Unpinned follow-ups keep the original workspace binding.
@@ -306,7 +304,7 @@ Match the language of the user's current conversation (concise Chinese in Chines
 | **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight troubleshooting & decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
 
-- **Stages & Durations** — Stage frames group consecutive main-trunk phases by `subtopic` (falling back to legacy `session` or the default stage). Each stage header shows only the stage name and time range, with a compact SVG dashed outline wrapping its nodes tightly. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while preserving their own original `subtopic` without splitting the frame, and non-overlapping branches reuse horizontal lanes. Timestamps show server receipt time in the browser's timezone (adding the year when spanning calendar years, down to seconds in the Node Inspector). `⏱` measures elapsed time from a `problem` or dispatch node to its `resolve` or latest branch event (fast replays typically show `<1s`).
+- **Stages & Durations** — Stage frames group consecutive main events by `subtopic`, falling back to legacy `session`, then the default stage (`默认阶段`). An unnamed stage and an adjacent explicit `默认阶段` share a frame. Branches stay in their parent’s frame, even after the main task moves on. Parentless `subagent` reports join the current frame. Both keep their own `subtopic`. Each dashed frame shows a name and time range. Non-overlapping branches reuse lanes. The browser shows server receipt times in local time, including years across calendar boundaries and seconds in the Node Inspector. `⏱` measures time from a `problem` or dispatch node to its `resolve` or latest branch event.
 - **Read Cursors & Live Polling** — Marking read commits only the version currently rendered on screen, so in-flight arrivals remain unread. Cursors are scoped per origin, `task_id`, and `started_at` (automatically reconciling if an older backup is restored). Inspecting nodes, switching tasks, or refreshing never advances the read cursor. The UI polls `/api/tasks` every ~2 seconds, fetches incremental events via `after_seq`, keeps the last rendered graph visible while reconnecting after disconnects, and displays a silence banner when a `running` or `waiting` task exceeds `--stale-seconds` without mutating the last self-reported status.
 - **Adding a read-only module** — Follow [`web/decisions.ts`](web/decisions.ts), register the module in [`web/registry.ts`](web/registry.ts) with its default visibility, and render user content with text nodes. Add its filename without the extension to `scripts!` in [`rust/src/assets.rs`](rust/src/assets.rs). Run `npm run build:rust`, replace the executable, restart the service and refresh the browser. Hiding a module leaves its history intact.
 
@@ -360,3 +358,7 @@ npm run test:browser
 The browser suite uses Playwright's Chromium by default, falling back to a local Chrome installation if Playwright Chromium is absent. If neither is installed, run `npx playwright install chromium` (or force Chrome via `SITREPD_BROWSER=chrome`).
 
 Both commands build the Rust binary with the compiled Web assets. The suites run against isolated temporary databases on random loopback ports. The Node SDK is a test client only. See [Verification Record](docs/verification.md) for the recorded test pass and scope boundaries, and [Host Verification Scope](docs/hosts.md#development-verification-scope) for host CLI configuration checks. Automated client integration proves the protocol path, while autonomous model reporting, real human replies, and 30-second human readability require separate live evaluation.
+
+## License
+
+Sitrepd is released under the [MIT License](LICENSE).

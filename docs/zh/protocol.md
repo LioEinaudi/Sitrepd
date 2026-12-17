@@ -39,7 +39,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | `project` | 仅 `start` | 所属项目的短名称（最长 64 UTF-16，CLI 用 `--project <项目名>`），用于在 L1 项目任务树中分组。区别于指定目录路径的 `sitrepd install-skill --project <目录>` |
 | `parent_task` | 仅 `start` | 同服务中已存在的前置任务 ID（CLI 用 `--parent-task <task_id>`），用于 L1 项目任务树的跨任务连线。双方都写 `project` 时须属于同一项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`。区别于任务内的 `parent_id`（`--parent`） |
 | `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中英文（CLI 用 `--subtopic`）。L2 任务执行画布按主干连续阶段用紧致 SVG 虚线包边，阶段标题只显示名称和时间。分支节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，`subagent` 事件不改变主干阶段。CLI 显式切换主干阶段仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段 |
-| `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。缺少 `subtopic` 时回退使用该值，两者都缺少时归入默认阶段 |
+| `session` | 全部 | 旧版分组标识，仅兼容原始 v1、MCP 及 NDJSON 回放（CLI 无 `--session`）。主干优先采用 `subtopic`，缺省时使用 `session`。两者都缺省时，未挂接的事件进入默认阶段，与相邻显式命名为“默认阶段”的事件共用阶段框。交接仍沿用最近一次命名的主干阶段。CLI 只会将不超过 64 个 UTF-16 码元的阶段名写入 `subtopic`。 |
 | `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。关键里程碑、问题、方案决策、修复与结案强烈推荐写 2–4 句，在 L3 节点详情中以纯文本展示 |
 | `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
 | `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案。区别于跨任务 `parent_task` |
