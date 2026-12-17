@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { Agent, request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,8 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const rust = join(root, 'rust/target/release/sitrepd-rust' + (process.platform === 'win32' ? '.exe' : ''));
-export const binaries = { ts: [process.execPath, join(root, 'dist/src/cli.js')], rust: [rust] };
+const bin = join(root, 'rust/target/release/sitrepd' + (process.platform === 'win32' ? '.exe' : ''));
 const run = promisify(execFile);
 export const now = () => performance.now();
 
@@ -24,6 +23,7 @@ async function portNumber() {
   await once(probe, 'listening');
   const { port } = probe.address();
   await promisify(probe.close.bind(probe))();
+  assert.notEqual(port, 4317);
   return port;
 }
 
@@ -59,14 +59,14 @@ async function monitor(pid) {
   };
 }
 
-export async function trial(kind, source, work) {
-  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-bench-'));
-  const [bin, ...args] = binaries[kind];
+export async function trial(source, work, sample) {
+  assert.ok(existsSync(bin), 'Run npm run build:rust first');
   const port = await portNumber();
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sitrepd-bench-')));
   const endpoint = ['--port', String(port), '--data-dir', dir];
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     HOME: dir, USERPROFILE: dir, TMP: dir, TEMP: dir, TMPDIR: dir, SSH_TTY: 'bench' };
-  const cli = async (...argv) => (await run(bin, [...args,...argv,...endpoint],
+  const cli = async (...argv) => (await run(bin, [...argv,...endpoint],
     { cwd: dir, env, windowsHide: true, timeout: 20000, maxBuffer: 16*1024*1024 })).stdout;
   let token;
   const pool = new Agent({ keepAlive: true, maxSockets: 32 });
@@ -98,12 +98,12 @@ export async function trial(kind, source, work) {
   const post = event => http('/api/events',event);
   async function connect() {
     const c = new Client({ name:'bench',version:'1' });
-    await c.connect(new StdioClientTransport({command:bin, args:[...args,'mcp',...endpoint], env, cwd:dir, stderr:'inherit'}));
+    await c.connect(new StdioClientTransport({command:bin, args:['mcp',...endpoint], env, cwd:dir, stderr:'inherit'}));
     return c;
   }
   let sampler;
   try {
-    if (source) copyFileSync(source, join(dir,'sitrepd.sqlite'));
+    copyFileSync(source, join(dir,'sitrepd.sqlite'));
     const begin = now();
     const up = cli('up','--no-open');
     // Even the first refusal can block for seconds on Windows. Bound each
@@ -122,9 +122,10 @@ export async function trial(kind, source, work) {
     const [startup, health] = probe.value;
     const upMs=launch.value;
     token=readFileSync(join(dir,'write.token'),'utf8').trim();
-    sampler=await monitor(health.pid);
+    if (sample) sampler=await monitor(health.pid);
     const metrics=await work({get,post,cli,connect,sampler});
-    return { kind, build:health.build, startup, upMs, ...metrics, process:await sampler.finish() };
+    return { version:health.version, build:health.build, startup, upMs, ...metrics,
+      process:sampler ? await sampler.finish() : null };
   } finally {
     sampler?.close();
     pool.destroy();
