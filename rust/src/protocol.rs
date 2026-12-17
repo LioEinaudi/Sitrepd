@@ -4,6 +4,13 @@ use serde_json::{Map, Value, json};
 
 pub const MAX_BYTES: usize = 16_384;
 pub const MAX_SAFE: u64 = (1 << 53) - 1;
+pub(crate) const DEFAULT_STAGE: &str = "默认阶段";
+
+pub(crate) fn stage_name(event: &Value) -> Option<&str> {
+    event["subtopic"]
+        .as_str()
+        .or_else(|| event["session"].as_str())
+}
 
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{status} {code} · {message}")]
@@ -244,16 +251,15 @@ impl Snapshot {
         let attached = event.get("parent_id").is_some()
             || event.get("ref").is_some()
             || event.get("subagent").is_some();
-        let stage = if attached {
-            self.last_stage.as_ref().and_then(|s| s.as_deref())
-        } else {
-            event["subtopic"]
-                .as_str()
-                .or_else(|| event["session"].as_str())
-        };
-        if self.last_stage.as_ref().map(|s| s.as_deref()) != Some(stage) {
-            *self.stage_count.get_or_insert(0) += 1;
-            self.last_stage = Some(stage.map(str::to_owned));
+        if !attached || self.last_stage.is_none() {
+            let stage = stage_name(event);
+            // Missing means no frame yet. JSON null is an existing unnamed frame.
+            if self.last_stage.as_ref().is_none_or(|last| {
+                last.as_deref().unwrap_or(DEFAULT_STAGE) != stage.unwrap_or(DEFAULT_STAGE)
+            }) {
+                *self.stage_count.get_or_insert(0) += 1;
+                self.last_stage = Some(stage.map(str::to_owned));
+            }
         }
         let counts = self.problem_counts.get_or_insert_with(Default::default);
         counts.open = self.open_problems.len();

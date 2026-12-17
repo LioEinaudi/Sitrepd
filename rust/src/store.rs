@@ -337,6 +337,49 @@ mod tests {
     }
 
     #[test]
+    fn canvas_totals_follow_the_spine_at_every_prefix() {
+        let mut store = memory();
+        let id = "docs-legacy";
+        let events = fixture();
+        for (index, (name, count)) in [
+            (None, 1),
+            (Some("默认阶段"), 1),
+            (None, 1),
+            (Some("阶段二"), 2),
+            (None, 3),
+            (Some("默认阶段"), 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut event = events[usize::from(index != 0)].clone();
+            event["event_id"] = format!("stage-{index}").into();
+            event["base_version"] = index.into();
+            if let Some(name) = name {
+                event["subtopic"] = name.into();
+            }
+            store.report(&event).unwrap();
+            assert_eq!(store.get(id, 0).unwrap()["stage_count"], count, "{index}");
+        }
+
+        let mut store = memory();
+        let mut events = events;
+        events[0]["session"] = "s1".into();
+        events[1]["subagent"] = "qa".into();
+        events[1]["session"] = "branch".into();
+        events[2]["session"] = "s1".into();
+        events[3]["session"] = "s2".into();
+        events[4]["parent_id"] = "e01".into();
+        events[5]["subtopic"] = "review".into();
+        events[6]["session"] = "answer".into();
+        events[7]["parent_id"] = "e06".into();
+        for (event, count) in events.iter().zip([1, 1, 1, 2, 2, 3, 3, 3]) {
+            store.report(event).unwrap();
+            assert_eq!(store.list().unwrap()[0]["stage_count"], count, "{event}");
+        }
+    }
+
+    #[test]
     fn replay_demo_and_retry_after_completion() {
         let mut store = memory();
         let sample: Vec<Value> = include_str!("../../demo/fusion.ndjson")

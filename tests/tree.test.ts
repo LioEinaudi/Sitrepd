@@ -101,6 +101,29 @@ test('按连续同名阶段聚合，优先于 session，旧事件只在显式会
   assert.equal(buildTree(two).nodes.get('e04')!.parent, undefined);
 });
 
+test('旧版相邻决策只在同一阶段和兼容会话内关联问题，解决后不改主干分段', () => {
+  const histories = legacy.slice(0, 5).map(event => ({ ...event, session: 's1' }));
+  const same = buildTree(histories).nodes.get('e04')!;
+  assert.equal(same.related, true);
+  assert.equal(same.parent?.event.event_id, 'e03');
+
+  for (const [topic, session, expected] of [
+    [undefined, 's2', ['s1', 's2']],
+    [undefined, undefined, ['s1', '默认阶段']],
+    ['阶段二', 's1', ['s1', '阶段二', 's1']],
+    ['s2', 's2', ['s1', 's2']], // Same displayed name, different session IDs.
+  ] as const) {
+    const events = histories.map(event => event.type === 'problem' ? { ...event, subtopic: topic }
+      : event.type === 'decision' ? { ...event, session } : event);
+    for (const prefix of [events.slice(0, 4), events]) {
+      const { segments, nodes } = buildTree(prefix);
+      assert.deepEqual(segments.map(s => s.name), expected);
+      assert.equal(nodes.get('e04')!.parent, undefined);
+      assert.equal(nodes.get('e04')!.related, false);
+    }
+  }
+});
+
 test('问题解决后只有未走通的旧方案隐式舍弃，resolve 默认采纳，开放任务不猜结果', () => {
   const reports = sample.map((e): StoredEvent => 'outcome' in e ? { ...e, outcome: undefined } : e);
   assert.equal(buildTree(reports.slice(0, 6)).nodes.get('e05')!.outcome, undefined);
