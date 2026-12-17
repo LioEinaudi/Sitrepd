@@ -17,6 +17,8 @@
 
 [Project Map (Light)](docs/project-map.png) · [Project Map (Dark)](docs/project-map-dark.png) · [Execution Canvas (Light)](docs/dashboard.png) · [Execution Canvas (Dark)](docs/dashboard-dark.png) · [Host Setup & Skill](docs/hosts.md) · [Event Protocol](docs/protocol.md) · [Step-by-Step Demo](demo/README.md) · [Verification](docs/verification.md)
 
+[Report a Bug](https://github.com/LioEinaudi/Sitrepd/issues/new?template=bug_report.yml) · [Request a Feature](https://github.com/LioEinaudi/Sitrepd/issues/new?template=feature_request.yml) · [Share Feedback](https://github.com/LioEinaudi/Sitrepd/issues/14) · [Contributing](CONTRIBUTING.md)
+
 </div>
 
 ## Why Sitrepd?
@@ -380,6 +382,15 @@ npm run test:browser
 The browser suite uses Playwright's Chromium by default, falling back to a local Chrome installation if Playwright Chromium is absent. If neither is installed, run `npx playwright install chromium` (or force Chrome via `SITREPD_BROWSER=chrome`).
 
 Both commands build the Rust binary with the compiled Web assets. The suites run against isolated temporary databases on random loopback ports. The Node SDK is a test client only. See [Verification Record](docs/verification.md) for the recorded test pass and scope boundaries, and [Host Verification Scope](docs/hosts.md#development-verification-scope) for host CLI configuration checks. Automated client integration proves the protocol path, while autonomous model reporting, real human replies, and 30-second human readability require separate live evaluation.
+
+## Community & Contributing
+
+Contributions, bug reports, and workflow feedback are welcome in English or Chinese, including from first-time open source contributors.
+
+- [Report a bug](https://github.com/LioEinaudi/Sitrepd/issues/new?template=bug_report.yml) if something crashes or behaves unexpectedly.
+- [Request a feature](https://github.com/LioEinaudi/Sitrepd/issues/new?template=feature_request.yml) with a concrete workflow or handoff scenario.
+- [Share feedback in Issue #14](https://github.com/LioEinaudi/Sitrepd/issues/14) for first impressions, quick questions, and handoff experiences.
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, tests, and pull request guidelines.
 
 ## License
 
