@@ -1,4 +1,4 @@
-import type { StoredEvent } from '../src/protocol.js';
+import type { StoredEvent } from './types.js';
 
 // Consecutive spine topics form frames. Later branch reports stay with
 // their root without changing the active topic on the spine.

@@ -205,9 +205,7 @@ fn handoff(task: &Value, options: &str, compact: bool) -> Result<String> {
     } else {
         "--actor \"<your-agent>\" --next \"<下一步>\""
     };
-    Ok(format!(
-        "sitrepd {action} --task={id} {suffix}{options}"
-    ))
+    Ok(format!("sitrepd {action} --task={id} {suffix}{options}"))
 }
 
 fn copy_fields(target: &mut Value, source: &Value, fields: &[&str]) {
@@ -633,6 +631,142 @@ mod tests {
         assert_eq!(brief["dropped"][1]["context"][1]["event_id"], "e13");
         assert_eq!(brief["omitted_adopted"], 1);
         assert_eq!(markdown(&brief).matches("```").count(), 2);
+        Ok(())
+    }
+
+    const LEGACY: &str = include_str!("../../tests/fixtures/legacy.ndjson");
+
+    fn snapshot(rows: &str, count: usize, edit: impl Fn(&mut Value)) -> Result<Value> {
+        let mut state = None;
+        let mut events = Vec::new();
+        for line in rows.lines().take(count) {
+            let mut event: Value = serde_json::from_str(line)?;
+            edit(&mut event);
+            event["seq"] = (events.len() + 1).into();
+            event["received_at"] = "2026-01-01T00:00:00.000Z".into();
+            state = Some(crate::protocol::advance(state, event.clone())?);
+            events.push(event);
+        }
+        let mut task = json!(state.unwrap());
+        task["events"] = events.into();
+        Ok(task)
+    }
+
+    #[test]
+    fn legacy_briefs_recover_resolved_branches_and_last_main_stage() -> Result<()> {
+        let brief = |task| {
+            build(
+                task,
+                "http://localhost/",
+                false,
+                &Endpoint::defaults(),
+                None,
+                Mode::Default,
+            )
+        };
+        let mut fixed = snapshot(LEGACY, 5, |event| {
+            if event["type"] == "resolve" {
+                event["subagent"] = "链接".into();
+            }
+        })?;
+        let branch = &mut fixed["subagent_states"]["链接"];
+        assert_eq!(
+            branch.as_object_mut().unwrap().remove("outcome"),
+            Some(json!("adopted"))
+        );
+        let old = brief(&fixed)?;
+        let fixes = array(&old["adopted"])
+            .iter()
+            .flat_map(|g| array(&g["events"]))
+            .filter(|e| e["type"] == "resolve")
+            .map(|e| string(e, "event_id"))
+            .collect::<Vec<_>>();
+        assert_eq!(fixes, ["e05"]);
+        assert_eq!(old["active_subagents"], json!([]));
+        let text = markdown(&old);
+        assert!(Regex::new("e05.*链接.*离线打开目录")?.is_match(&text));
+        assert!(!text.contains("Active Sub-Agents"));
+
+        let mut late = snapshot(include_str!("../../demo/fusion.ndjson"), 14, |event| {
+            if event["event_id"] == "e14" {
+                event.as_object_mut().unwrap().remove("outcome");
+                event["actor"] = "worker".into();
+                event["subtopic"] = "旧阶段".into();
+                event["next"] = "检查索引".into();
+            }
+            if event["event_id"] == "e12" {
+                event["outcome"] = "dropped".into();
+            }
+        })?;
+        late.as_object_mut().unwrap().remove("subtopic");
+        assert_eq!(brief(&late)?["subtopic"], late["events"][7]["subtopic"]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_safe_nondefault_paths_appear_in_detailed_commands() -> Result<()> {
+        let done = snapshot(LEGACY, 8, |_| {})?;
+        let running = snapshot(LEGACY, 2, |_| {})?;
+        let waiting = snapshot(LEGACY, 6, |_| {})?;
+        let render = |task: &Value, endpoint: &Endpoint, dir: &Path| {
+            build(
+                task,
+                "http://localhost/",
+                true,
+                endpoint,
+                Some(dir),
+                Mode::Default,
+            )
+        };
+        // These endpoints are used solely to format commands, without connecting or opening a store.
+        let defaults = render(&done, &Endpoint::defaults(), Path::new("."))?;
+        for flag in ["--port", "--data-dir", "--workspace"] {
+            assert!(!markdown(&defaults).contains(flag));
+        }
+        let cwd = std::env::current_dir()?;
+        let root = cwd.ancestors().last().unwrap();
+        let endpoint = Endpoint {
+            port: 5180,
+            data_dir: root.join("本机 数据"),
+        };
+        let workspace = root.join("工作 区");
+        let suffix = format!(
+            " --port 5180 --data-dir \"{}\" --workspace \"{}\"",
+            endpoint.data_dir.display(),
+            workspace.display()
+        );
+        let ended = render(&done, &endpoint, &workspace)?;
+        assert!(string(&ended["follow_up_hint"], "command").ends_with(&suffix));
+        assert!(markdown(&ended).contains(&format!("sitrepd untrack{suffix}")));
+        for task in [&running, &waiting] {
+            let text = markdown(&render(task, &endpoint, &workspace)?);
+            assert!(text.contains("SITREPD_TASK=docs-legacy"));
+            assert!(text.contains("--task=docs-legacy"));
+            assert!(text.contains(&suffix));
+        }
+        for unsafe_name in [
+            "\" && foo",
+            "\nfoo",
+            "`foo`",
+            "$(foo)",
+            "%foo%",
+            "!foo!",
+            "^foo",
+            "|foo",
+            ";foo",
+        ] {
+            let endpoint = Endpoint {
+                port: 5180,
+                data_dir: root.join(unsafe_name),
+            };
+            let done = render(&done, &endpoint, &endpoint.data_dir)?;
+            assert!(
+                string(&done["follow_up_hint"], "command")
+                    .ends_with(" --data-dir \"<原数据目录>\" --workspace \"<原工作区>\"")
+            );
+            assert!(!markdown(&done).contains("foo"));
+            assert!(!markdown(&render(&running, &endpoint, &endpoint.data_dir)?).contains("foo"));
+        }
         Ok(())
     }
 }

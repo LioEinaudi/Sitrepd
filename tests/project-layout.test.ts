@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { TaskSummary } from '../src/protocol.js';
+import type { TaskSummary } from '../web/types.js';
 import { layoutProject } from '../web/project.js';
 
 function summary(id: string, start: number, parent_task?: string, status: TaskSummary['status'] = 'done'): TaskSummary {

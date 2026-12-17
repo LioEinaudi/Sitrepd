@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, realpath, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 test('copied binary with empty tool PATH embeds every Web asset, seed and Skill', { timeout: 30000 }, async t => {
   const source = resolve(process.env.SITREPD_BIN || 'rust/target/release/sitrepd' +
     (process.platform === 'win32' ? '.exe' : ''));
-  const dir = await mkdtemp(join(tmpdir(), 'sitrepd-portable-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'sitrepd-portable-')));
   const bin = join(dir, basename(source));
   await copyFile(source, bin);
   const options = { cwd: dir, windowsHide: true, env: {

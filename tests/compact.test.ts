@@ -2,15 +2,13 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { SitrepClient } from '../src/client.js';
-import { parseEvent, type ReportEvent } from '../src/protocol.js';
-import { cliName, executable, prefix, startService } from './backend.js';
+import type { ReportEvent } from '../web/types.js';
+import { cliName, executable, startService, TestClient } from './backend.js';
 
 const run = promisify(execFile);
-const bin = resolve('dist/src/cli.js');
 const goal = '迁移帮助中心并验证旧链接';
 const next = '按批次核对发布清单';
 
@@ -22,11 +20,11 @@ async function fixture(t: TestContext) {
     await service.close();
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
-  const client = new SitrepClient({ port: service.port, dataDir });
+  const client = new TestClient({ port: service.port, dataDir });
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root };
   const cli = async (command: string, ...args: string[]) => {
     const { stdout, stderr } = await run(executable, [
-      ...prefix(bin), command, 'release', '--port', String(service.port), '--data-dir', dataDir, ...args,
+      command, 'release', '--port', String(service.port), '--data-dir', dataDir, ...args,
     ], { cwd: root, env, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
     return stdout.trim();
@@ -34,10 +32,10 @@ async function fixture(t: TestContext) {
   const resume = (...args: string[]) => cli('resume', ...args);
   let version = 0;
   async function add(type: ReportEvent['type'], event_id: string, text: string, extra: Record<string, unknown> = {}) {
-    const ack = await client.report(parseEvent({
+    const ack = await client.report({
       v: 1, task_id: 'release', base_version: version, actor: 'main', subtopic: '盘点', type, event_id, text,
       ...(type !== 'finish' && { next }), ...extra,
-    }));
+    });
     version = ack.version;
   }
   await add('start', 'start', goal, { project: '帮助中心' });

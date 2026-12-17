@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
-import { readToken } from '../src/config.js';
-import { startService } from './backend.js';
+import { startService, readToken } from './backend.js';
 
 const first = {
   v: 1, task_id: 'http:demo', event_id: 'e1', base_version: 0, actor: 'test',
@@ -137,6 +136,9 @@ test('类型、白名单、UTF-8、定长或分块超限均被拒绝，历史和
   const body = JSON.stringify(next);
   await denied(415, 'CONTENT_TYPE', { body, headers: { 'content-type': 'text/plain' } });
   await denied(400, 'INVALID_JSON', { body: '{' });
+  for (const text of ['\uD800', '\uDC00']) {
+    await denied(400, 'INVALID_JSON', { body: JSON.stringify({ text }) });
+  }
   const invalid = Buffer.from(JSON.stringify({ ...next, text: '~' }));
   invalid[invalid.indexOf('~')] = 0xff;
   await denied(400, 'INVALID_JSON', { body: invalid });

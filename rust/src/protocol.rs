@@ -459,7 +459,25 @@ mod tests {
 
     #[test]
     fn branch_control_is_forbidden_even_before_validation() {
+        let mut first = start();
+        first["seq"] = json!(1);
+        first["received_at"] = json!("2026-01-01T00:00:00.000Z");
+        let state = advance(None, first).unwrap();
         for kind in ["ask", "answer", "finish"] {
+            let stored = json!({
+                "type":kind, "subagent":"worker", "v":1, "task_id":"t", "base_version":1,
+                "event_id":"e2", "seq":2, "actor":"worker", "text":"branch",
+                "received_at":"2026-01-01T00:00:01.000Z"
+            });
+            let Err(error) = advance(Some(state.clone()), stored) else {
+                panic!("accepted {kind} from a subagent")
+            };
+            assert_eq!(error.status, 403);
+            assert_eq!(error.code, "SUBAGENT_FORBIDDEN");
+            assert_eq!(
+                error.message,
+                "子 Agent 不能直接结束主任务或变更主任务待答状态，请提交分支进展并由主 Agent 汇总"
+            );
             for name in [json!("agent"), json!(""), Value::Null] {
                 let event = json!({"v":2, "type":kind, "subagent":name});
                 assert_eq!(parse_event(&event).unwrap_err().code, "SUBAGENT_FORBIDDEN");

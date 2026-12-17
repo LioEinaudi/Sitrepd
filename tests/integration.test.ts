@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { ReportEvent } from '../src/protocol.js';
+import type { ReportEvent } from '../web/types.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 
 const sample: ReportEvent[] = readFileSync('demo/fusion.ndjson', 'utf8').trim().split(/\r?\n/)

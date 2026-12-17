@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { StoredEvent } from '../src/protocol.js';
+import type { StoredEvent } from '../web/types.js';
 import { buildTree } from '../web/tree.js';
 import { elapsedLabel, preciseStamp, branchDuration, stamp } from '../web/timing.js';
 

@@ -8,8 +8,8 @@ import { promisify } from 'node:util';
 import { chromium, type Locator, type Page } from 'playwright';
 import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
-import { executable, prefix } from './backend.js';
-import type { ReportEvent } from '../src/protocol.js';
+import { executable } from './backend.js';
+import type { ReportEvent } from '../web/types.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
 const sample = fixture('demo/fusion.ndjson');
@@ -69,7 +69,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
   }
   async function replay(flag: '--from' | '--to', line: number) {
     await promisify(execFile)(executable, [
-      ...prefix('dist/src/cli.js'), 'replay', 'demo/fusion.ndjson', flag, String(line), '--port', String(port), '--data-dir', dataDir,
+      'replay', 'demo/fusion.ndjson', flag, String(line), '--port', String(port), '--data-dir', dataDir,
     ], { windowsHide: true, timeout: 15_000, env: {
       HOME: dataDir, USERPROFILE: dataDir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     } });

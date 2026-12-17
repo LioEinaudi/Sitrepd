@@ -1,4 +1,4 @@
-import type { TaskSummary } from '../src/protocol.js';
+import type { TaskSummary } from './types.js';
 import { t } from './i18n.js';
 import type { Box } from './layout.js';
 import { button, el, icon, statuses, time } from './ui.js';
