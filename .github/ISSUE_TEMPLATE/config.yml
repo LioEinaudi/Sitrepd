@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Feedback & Quick Questions / 反馈与简短提问
+    url: https://github.com/LioEinaudi/Sitrepd/issues/14
+    about: Share first impressions, quick questions, and handoff experiences / 分享初次使用感受、简单疑问或任务交接体验
+  - name: Usage Docs & Quick Demo / 使用文档与快速演示
+    url: https://github.com/LioEinaudi/Sitrepd#quick-demo
+    about: Installation steps, interactive demo, and usage guides / 安装步骤、交互演示与使用指南

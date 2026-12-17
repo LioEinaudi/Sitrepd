@@ -1,0 +1,71 @@
+name: Bug Report / 报告问题
+description: Report unexpected behavior or a crash in Sitrepd / 报告 Sitrepd 中的异常行为或崩溃
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Chinese. Share what you know, even if you can’t reproduce the bug every time.
+        欢迎使用中文或英文反馈问题，信息不完整或仅有部分复现步骤也没关系。
+
+        Before sharing logs, examples, or screenshots, please remove tokens, sensitive file paths, and private project data.
+        分享日志、示例或截图前，请先移除令牌、敏感路径及私有项目数据。
+
+        [Report vulnerabilities privately](https://github.com/LioEinaudi/Sitrepd/security/advisories/new).
+        [私密报告安全漏洞](https://github.com/LioEinaudi/Sitrepd/security/advisories/new)。
+  - type: input
+    id: summary
+    attributes:
+      label: Summary / 简要描述
+      placeholder: Canvas stays blank after switching tasks / 切换任务后画布空白
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sitrepd version / Sitrepd 版本
+      placeholder: v0.3.1 or a Git commit / 版本号或提交哈希
+  - type: input
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      placeholder: macOS 15, Windows 11, Ubuntu 24.04
+  - type: dropdown
+    id: agent_host
+    attributes:
+      label: Agent host / Agent 宿主
+      options:
+        - Codex
+        - Claude Code
+        - Other
+  - type: input
+    id: install_method
+    attributes:
+      label: Installation method / 安装方式
+      placeholder: install.sh, install.ps1, Homebrew, release archive / 压缩包, source / 源码构建
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: Commands or UI actions that led to the issue. Partial steps are welcome. / 触发问题的命令或界面操作，填写已知步骤即可。
+      placeholder: |
+        1. Run / 运行 sitrepd serve --temp --demo --seed --lang en
+        2. Open / 打开 docs-move
+        3. Switch to / 切换到 docs-index
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior / 预期行为
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior / 实际行为
+      description: What happened instead, including error messages or exit codes / 实际发生的情况，可附上报错信息或退出码
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Screenshots or additional context / 截图或其他补充信息
+      description: Screenshots, redacted logs, or environment details / 附上截图、脱敏日志或环境说明

@@ -1,0 +1,41 @@
+name: Feature Request / 功能建议
+description: Suggest a workflow improvement or new capability / 提出工作流改进或新功能想法
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Chinese. A real example is enough, even without a proposed solution.
+        欢迎使用中文或英文提出建议。即使还没有完整方案，分享真实的使用场景也很有帮助。
+
+        Before sharing logs, examples, or screenshots, please remove tokens, sensitive file paths, and private project data.
+        分享日志、示例或截图前，请先移除令牌、敏感路径及私有项目数据。
+
+        [Report vulnerabilities privately](https://github.com/LioEinaudi/Sitrepd/security/advisories/new).
+        [私密报告安全漏洞](https://github.com/LioEinaudi/Sitrepd/security/advisories/new)。
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case / 问题或使用场景
+      description: Describe the actual workflow or friction you ran into, ideally with a concrete example / 描述实际工作流中的不便或需求，欢迎附上具体示例
+      placeholder: |
+        During handoffs, I can’t tell which open issues belong to the current stage.
+        交接长任务时，我看不出哪些未解决的问题属于当前阶段。
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution / 期望的方案
+      description: Idea for how this could work in the CLI, MCP tool, or web canvas / 描述你期望在 CLI、MCP 工具或 Web 画布中的交互方式
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / 考虑过的替代方式
+      description: Workarounds or other approaches you tried / 你试过的变通方法或其他思路
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / 其他补充信息
+      description: Screenshots, sample event payloads, or related links / 附上截图、示例事件数据或相关链接
