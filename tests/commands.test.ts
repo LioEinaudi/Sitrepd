@@ -171,7 +171,7 @@ test('CLI sessions pin parallel reports despite a shared binding changing under 
     const start = (id: string, ...args: string[]) => report('start', id, '--task', id, '--next', '核对', ...args);
     await start('scratch', '--no-bind');
     await assert.rejects(pointer(), { code: 'ENOENT' });
-    assert.match(await start('primary'), /--task=primary|SITREPD_TASK=primary/);
+    assert.match(await start('primary', '--event-id', 'dispatch'), /--task=primary|SITREPD_TASK=primary/);
     const original = await pointer();
     const pinned = session('primary', client.endpoint);
     const detached = await start('experiment', '--no-bind');
@@ -186,7 +186,7 @@ test('CLI sessions pin parallel reports despite a shared binding changing under 
     assert.equal(current.task_id, 'release');
     const progress = ['progress', '核对通过', '--next', '汇总'];
     const replies = await Promise.all([
-      pinned(...progress, '--subagent', 'links'),
+      pinned(...progress, '--subagent', 'links', '--parent', 'dispatch'),
       session('experiment', client.endpoint)(...progress, '--subtopic', '新阶段'),
       report(...progress),
     ]);
@@ -269,14 +269,35 @@ test('event retries recover the original actor after rebinding even with a pinne
   }
 });
 
+test('missing --parent is advisory and leaves the receipt and stored event intact', async t => {
+  const { report, service, env, dir, dataDir, client } = await trackedWorkspace(t);
+  try {
+    await report('start', 'Review', '--task', 'audit', '--event-id', 'dispatch', '--next', 'Test');
+    const submit = (...args: string[]) => run(executable, ['progress', 'Checked', '--next', 'Verify',
+      '--task', 'audit', '--subagent', 'qa', '--port', String(service.port), '--data-dir', dataDir, ...args],
+      { cwd: dir, env, windowsHide: true, timeout: 15000 });
+    for (const [i, args] of [[], ['--json'], ['--json', '--parent', 'dispatch']].entries()) {
+      const { stdout, stderr } = await submit(...args);
+      assert.partialDeepStrictEqual(JSON.parse(stdout), { task_id: 'audit', seq: i + 2, duplicate: false });
+      if (i < 2) assert.match(stderr, /--subagent.*--parent/);
+      else assert.equal(stderr, '');
+    }
+    const task = await client.get('audit');
+    assert.equal(task.version, 4);
+    assert.deepEqual(task.events.slice(1).map(e => 'parent_id' in e && e.parent_id), [false, false, 'dispatch']);
+  } finally {
+    await service.close();
+  }
+});
+
 test('a branch resolve without an explicit outcome is adopted and no longer active', async t => {
   const { report, service } = await trackedWorkspace(t);
   try {
-    await report('start', '检查链接', '--task', 'links', '--next', '核对');
+    await report('start', '检查链接', '--task', 'links', '--event-id', 'dispatch', '--next', '核对');
     const branch = ['--task', 'links', '--subagent', 'worker'];
-    await report('problem', '链接失效', '--event-id', 'broken', '--next', '修复', ...branch);
+    await report('problem', '链接失效', '--event-id', 'broken', '--parent', 'dispatch', '--next', '修复', ...branch);
     await report('resolve', '链接已恢复', '--event-id', 'fixed', '--ref', 'broken', '--evidence', 'HTTP 200',
-      '--next', '汇总', ...branch);
+      '--parent', 'broken', '--next', '汇总', ...branch);
     const brief = JSON.parse(await report('resume', '--json'));
     assert.partialDeepStrictEqual(brief.adopted, [{ events: [{ event_id: 'fixed', subagent: 'worker' }] }]);
     assert.deepEqual(brief.active_subagents, []);
@@ -326,7 +347,7 @@ test('handoff preserves main phase, next, authors and verification details after
     const binding = await pointer();
     assert.equal(binding.subtopic, '阶段B');
     await report('progress', '检查外链', '--task', 'release', '--actor', 'worker', '--event-id', 'probe',
-      '--subagent', 'links', '--subtopic', '阶段A', '--next', '分支重试');
+      '--subagent', 'links', '--parent', 'review', '--subtopic', '阶段A', '--next', '分支重试');
     assert.deepEqual(await pointer(), binding);
     const main = { actor: 'claude-code', next: '主干验收', subtopic: '阶段B', version: 4 };
     assert.partialDeepStrictEqual(await client.get('release'), main);
