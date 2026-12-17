@@ -14,13 +14,12 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     config::{Endpoint, same_dir},
-    protocol::valid_id,
+    protocol::{DEFAULT_STAGE, stage_name, valid_id},
 };
 
 mod markdown;
 pub use markdown::markdown;
 
-const DEFAULT_STAGE: &str = "默认阶段";
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 
@@ -57,9 +56,6 @@ fn string<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 fn array(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
-}
-fn stage_name(v: &Value) -> Option<&str> {
-    v["subtopic"].as_str().or_else(|| v["session"].as_str())
 }
 fn stage(v: &Value) -> &str {
     stage_name(v).unwrap_or(DEFAULT_STAGE)
