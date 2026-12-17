@@ -4,15 +4,15 @@
 
 **A local-only, self-reported project task map and execution canvas for long-running Claude Code & Codex agents.**
 
-[![Node.js >=22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/download/release/v22.19.0/docs/api/sqlite.html)
-[![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
+[![Rust · Single Binary · Zero Runtime Deps](https://img.shields.io/badge/Rust-Single%20Binary%20%C2%B7%20Zero%20Runtime%20Deps-95452a?style=flat-square&logo=rust)](rust/Cargo.toml)
+[![TypeScript Web Canvas](https://img.shields.io/badge/TypeScript-Web%20Canvas-3178C6?style=flat-square&logo=typescript&logoColor=white)](web/)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](docs/protocol.md)
-[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20built--in-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html#the_wal_file)
+[![SQLite WAL (bundled)](https://img.shields.io/badge/SQLite-WAL%20%28bundled%29-003B57?style=flat-square&logo=sqlite&logoColor=white)](rust/src/store.rs)
 ![Local-Only · Zero Telemetry](https://img.shields.io/badge/local--only-zero%20telemetry-2563EB?style=flat-square)
 
 **English** | [简体中文](docs/zh/README.md)
 
-[Optional Rust backend](docs/rust-migration.md) · [Performance comparison](docs/benchmark.md)
+[Architecture & Rust Cutover Notes](docs/rust-migration.md) · [Performance Benchmark](docs/benchmark.md)
 
 [Project Map (Light)](docs/project-map.png) · [Project Map (Dark)](docs/project-map-dark.png) · [Execution Canvas (Light)](docs/dashboard.png) · [Execution Canvas (Dark)](docs/dashboard-dark.png) · [Host Setup & Skill](docs/hosts.md) · [Event Protocol](docs/protocol.md) · [Step-by-Step Demo](demo/README.md) · [Verification](docs/verification.md)
 
@@ -49,20 +49,21 @@ Long-running coding agents explore dead ends, retry fixes, fan out parallel sub-
 - **Strictly Self-Reported (Zero Scraping)** — Sitrepd stores only structured events explicitly submitted by an agent via CLI or MCP. It never reads chat transcripts, terminals, or tool logs, and never scans Git working trees or OS processes to infer progress (it accesses only the local workspace binding `.sitrepd/current.json`, local Git exclude metadata, and its own managed daemon PID, plus reading and writing the target project instruction files `AGENTS.md` and `CLAUDE.md` when you explicitly run `sitrepd init`, without scanning the working tree to infer progress). It never probes disk paths listed in reports, and never invokes an LLM, installs hooks, or executes references.
 - **L1 Project Task Map & L2 Stage-Grouped Execution Canvas** — Related tasks link into a project tree via `project` and `parent_task`, while untagged or legacy tasks stay under **Standalone**. Inside each task's **Execution Canvas**, **Stage** frames (`subtopic`) group consecutive main-trunk phases only, with headers showing just the stage name and time range and compact SVG dashed borders wrapping nodes tightly. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while preserving their own original `subtopic` without splitting the frame, and non-overlapping branches reuse horizontal lanes.
 - **Dead-Ends, Fan-In Merges & L3 Node Inspector** — Decisions connect directly to their execution outcomes. `dropped` paths terminate cleanly on the spot, while `adopted` paths and `resolve` fixes merge into the next milestone. Click any node to open the **Node Inspector** for its **Summary** (`text`), optional **Description** (`detail`), self-reported `files`, branch duration (`⏱`), and verification evidence.
-- **Local-First, Read-Only & Installable Web UI** — Listens strictly on `127.0.0.1`, enforces Host/Origin/CSP/token guards, renders every report field as plain text, supports `/?project=<name>`, `/?project=<name>&task=<id>`, and legacy `/?task=<id>` deep links (with `task` taking precedence), supports standalone Chrome/Edge app-window installation via a local web manifest (without promising offline caching), and persists atomically to Node's built-in SQLite (`node:sqlite` in WAL + `FULL` sync mode).
+- **Local-First, Read-Only & Installable Web UI** — Listens strictly on `127.0.0.1`, enforces Host/Origin/CSP/token guards, renders every report field as plain text, supports `/?project=<name>`, `/?project=<name>&task=<id>`, and legacy `/?task=<id>` deep links (with `task` taking precedence), supports standalone Chrome/Edge app-window installation via a local web manifest (without promising offline caching), and persists atomically to bundled SQLite (WAL with `FULL` synchronization).
 
 ## Quick Demo
 
-Requires **Node.js 22.19+** and **npm**. Built with TypeScript, the official `@modelcontextprotocol/sdk`, and [Node.js built-in SQLite](https://nodejs.org/download/release/v22.19.0/docs/api/sqlite.html) (Node 22 may print an experimental SQLite API warning). Once dependencies are installed, the demo needs no API keys, host CLIs, or external services.
+### Standalone binary (recommended)
+
+Sitrepd runs from one Rust executable with bundled SQLite and an embedded TypeScript Web canvas. Download the archive for your platform from [Releases](https://github.com/LioEinaudi/Sitrepd/releases) when available, verify it against `SHA256SUMS.txt`, then extract and copy `sitrepd` (`sitrepd.exe` on Windows) to a directory on PATH. You can also copy a locally built binary. Running it requires no Node.js, npm, Python or Rust installation. Git is used to protect local workspace bindings in Git repositories.
 
 ```sh
-npm ci
-npm run demo:en
+sitrepd serve --temp --demo --seed --lang en
 ```
 
 Wait until the terminal prints `Replayed all 24 demo reports. Open docs-move in Help Center Migration to explore 15 nodes across 3 stages.`, then open [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/). **Opening the root URL lands on the `Help Center Migration` L1 Project Task Map by default**, or you can jump directly to `docs-move`'s L2 Execution Canvas at [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move).
 
-`npm run demo:en` is equivalent to `sitrepd serve --temp --demo --seed --lang en` after building. It compiles the project, creates a fresh temporary data directory, and replays all 24 self-reported events from [`demo/project-en.ndjson`](demo/project-en.ndjson) over real MCP stdio across 4 tasks: `docs-move` (15 nodes across 3 stages, `done`) → `docs-index` (`done`) → `docs-localize` (`running`), plus the cancelled experiment `docs-suggest` branching off `docs-move`. To try the Chinese demo project (**帮助中心迁移**, 15 events from [`demo/fusion.ndjson`](demo/fusion.ndjson) plus 9 from [`demo/project-zh.ndjson`](demo/project-zh.ndjson)), run `npm run demo`. Each demo uses its own fresh temporary store so datasets never mix. Sample data language and UI language are independent: the UI defaults to your browser language or saved preference (`sitrepd:lang`) and can be switched anytime with the top-right `EN / 中` button.
+The executable creates a fresh temporary data directory and replays all 24 self-reported events from [`demo/project-en.ndjson`](demo/project-en.ndjson) over real MCP stdio across 4 tasks: `docs-move` (15 nodes across 3 stages, `done`) → `docs-index` (`done`) → `docs-localize` (`running`), plus the cancelled experiment `docs-suggest` branching off `docs-move`. To try the Chinese demo project (**帮助中心迁移**, 15 events from [`demo/fusion.ndjson`](demo/fusion.ndjson) plus 9 from [`demo/project-zh.ndjson`](demo/project-zh.ndjson)), run `sitrepd serve --temp --demo --seed --lang zh`. Each demo uses its own fresh temporary store so datasets never mix. Sample data language and UI language are independent: the UI defaults to your browser language or saved preference (`sitrepd:lang`) and can be switched anytime with the top-right `EN / 中` button.
 
 Follow this 3-step tour through L1, L2, and L3.
 
@@ -70,25 +71,34 @@ Follow this 3-step tour through L1, L2, and L3.
 2. **Inspect troubleshooting options (`#3`)** — Click `#3` (`36 old URLs return 404`) in the **Node Inspector** (L3) to compare options. Matching by title (`#4 → #5`) sent 6 links to wrong pages and stopped as `dropped`. Matching by article ID (`#6 → #7`) fixed all 36 broken links and merged into `#8`.
 3. **Inspect parallel QA fan-in (`#8`) & navigate back** — Click `#8` (`Run checks in parallel`) to compare three parallel QA tracks. `Links` (`#10`, all 862 links work) and `Images` (`#12`, all 518 images match) both fan into `#15` (`240 articles published`), while `Search` (`#14`, 8 wrong top results) stopped as `dropped`. Click the branch toggle pill on `#3` (`2 options`) or `#8` (`3 lanes`) to fold and expand branches, and click the top-left `Help Center Migration` breadcrumb (or press `Esc` up to three times) to return to the Project Task Map.
 
-If port `4317` is in use, run `npm run demo:en -- --port 4318`. Existing browser tabs continue polling, so hard-refresh (`Ctrl+F5`) and confirm the startup URL. Pressing `Ctrl+C` stops the server while keeping the temporary directory intact. To step through incremental replay, silence warnings, and disconnect recovery, see [Step-by-Step Demo](demo/README.md).
+If port `4317` is in use, run `sitrepd serve --temp --demo --seed --lang en --port 4318`. Existing browser tabs continue polling, so hard-refresh (`Ctrl+F5`) and confirm the startup URL. Pressing `Ctrl+C` stops the server while keeping the temporary directory intact. To step through incremental replay, silence warnings, and disconnect recovery, see [Step-by-Step Demo](demo/README.md).
 
-## Daily Usage, Managed Daemon & SSH Tunneling
+### Build from source
 
-Build once with `npm ci` and `npm run build` to produce `dist/src/cli.js` (also exposed as the `sitrepd` bin when installed on `PATH`). You can manage the background local service silently on demand or run it in the foreground.
+Install Rust stable, a native C toolchain for bundled SQLite, and Node.js 22.19+ with npm. Run these commands at the repository root.
 
 ```sh
 npm ci
 npm run build
-node dist/src/cli.js up --open
-node dist/src/cli.js status
-node dist/src/cli.js down
 ```
 
-- **`sitrepd up [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the local service silently on demand or reuses an existing matching instance without opening a browser by default. Records runtime metadata in `daemon.json` and logs in `daemon.log`. Serves `GET /api/health` with `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, `version`, and `build` (a 12-character lowercase hex SHA-256 fingerprint of core build artifacts and package metadata computed at startup without Git, compatible with older services omitting `version` or `build`). `up` displays both version and build fingerprint and prompts you to run `sitrepd restart` with the same port and data directory if either is missing or mismatches.
+This compiles Web assets and tests and produces `rust/target/release/sitrepd` (`.exe` on Windows). Use `npm run build:rust` to omit the test compilation. To install on your Cargo PATH, run `npm run build:web` then `cargo install --path rust --locked`. The source shortcuts `npm run demo:en` and `npm run demo` build and launch the English and Chinese demos respectively.
+
+## Daily Usage, Managed Daemon & SSH Tunneling
+
+Stop the foreground demo with Ctrl+C before reusing its port. Use the installed command below or substitute the path to the built executable.
+
+```sh
+sitrepd up --open
+sitrepd status
+sitrepd down
+```
+
+- **`sitrepd up [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the local service silently on demand or reuses an existing matching instance without opening a browser by default. Records runtime metadata in `daemon.json` and logs in `daemon.log`. Serves `GET /api/health` with `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, `version`, and `build` (a 12-character lowercase hex SHA-256 fingerprint embedded at compile time from the Rust sources, build inputs and Web assets, compatible with older services omitting `version` or `build`). `up` displays both version and build fingerprint and prompts you to run `sitrepd restart` with the same port and data directory if either is missing or mismatches.
 - **`sitrepd restart [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the managed daemon directly when offline. When online, verifies managed instance identity before restarting only that managed daemon. Never stops a foreground `serve` instance.
 - **`sitrepd status`** — Displays online daemon info (including version and build fingerprint), the active workspace task (when bound), and recent tasks. Prompts you to run `sitrepd restart` with the same port and data directory when `/api/health` reports a missing or mismatched `version` or `build`.
 - **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health` before stopping only the managed Sitrepd process.
-- **Foreground modes** — `npm run dev`, `npm start`, `npm run demo`, `npm run demo:en`, `sitrepd serve` (add `--temp --demo --seed` and optional `--lang en` for the 24-report demo), and `sitrepd replay` remain supported.
+- **Foreground mode** — Run `sitrepd serve` for a foreground service. `sitrepd replay` sends events to an existing service.
 
 The server binds exclusively to `127.0.0.1`. Neither `up`, `restart`, nor `start` opens a browser window by default. Pass `--open` to attempt opening the canvas on a desktop host. Inside SSH or a headless session without a desktop, Sitrepd never pops up a browser window and always prints the port-forwarding command below.
 
@@ -111,11 +121,11 @@ Replace `user@host` with your SSH target and visit [`http://127.0.0.1:4317/`](ht
 | `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events automatically on startup. |
 | `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |
 | `--task` | `SITREPD_TASK` | Target task ID for CLI follow-up commands only (`--task` > `SITREPD_TASK` > workspace pointer, while MCP always passes `task_id` in JSON). Explicit `--task` takes precedence, and an invalid `SITREPD_TASK` errors only when that variable is actually used. Pinning a follow-up with `--task` or `SITREPD_TASK` never inherits `port`, `data_dir`, `actor`, or stage from the pointer. `start` always ignores `SITREPD_TASK` (even if invalid), using only an explicit `--task` or generating a new ID otherwise. If `SITREPD_TASK` differs, `start` prints a reminder because subsequent reporting and `resume` still read it unless updated or overridden with `--task` or a positional ID. |
-| `--auto-start` (`dist/src/cli.js mcp`) | `SITREPD_AUTO_START` | Disabled by default. Pass `--auto-start` to `sitrepd mcp` / `node dist/src/cli.js mcp`, or set `SITREPD_AUTO_START=1` when launching `dist/src/mcp.js` directly, to bootstrap the local service only if `report_event` hits connection refused. |
+| `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to start the service on demand when a write encounters a refused connection. |
 
 ### Unified Sitrepd CLI
 
-All CLI reporting commands and MCP adapters communicate uniformly with the single local HTTP service using `write.token`. Direct invocation of `dist/src/main.js`, `dist/src/mcp.js`, and `dist/src/replay.js` remains supported.
+The CLI and MCP adapter submit reports to the same local HTTP service. Both read the credential from `write.token`.
 
 | Command | Purpose |
 |---|---|
@@ -170,7 +180,7 @@ All CLI reporting commands and MCP adapters communicate uniformly with the singl
 tmp=$(mktemp -d) || exit 1
 mkdir "$tmp/ws" || exit 1
 run_cli() {
-  node dist/src/cli.js "$@" --workspace "$tmp/ws" --data-dir "$tmp/data" --port 4318
+  sitrepd "$@" --workspace "$tmp/ws" --data-dir "$tmp/data" --port 4318
 }
 run_cli start "Fix CSV quoting" --task csv-fix --project "CSV Import" --next "Run parser tests" --subtopic "Triage"
 run_cli problem "Quoted commas split fields" --next "Try RFC 4180 parser" --event-id p1
@@ -180,25 +190,26 @@ run_cli resume --compact
 run_cli finish "CSV quoting fixed" --result done --evidence "12/12 tests pass"
 run_cli start "Verify CSV export" --task csv-verify --parent-task csv-fix --next "Run round-trip checks" --subtopic "Checks"
 run_cli finish "Round-trip checks pass" --result done --evidence "20/20 export checks pass"
-node dist/src/cli.js down --data-dir "$tmp/data" --port 4318
+sitrepd down --data-dir "$tmp/data" --port 4318
 printf '%s\n' "$tmp"
 ```
 
 ## Upgrading & Restarting the Daemon
 
-The SQLite database and schema remain at `PRAGMA user_version = 1`. Existing data requires no manual migration.
+Version 0.3.0 reuses the v0.2.0 SQLite database at `~/.local/share/sitrepd/sitrepd.sqlite`, `write.token` and existing `.sitrepd/current.json` bindings in place. The schema stays at `PRAGMA user_version = 1`. Keep a [cold backup](#cold-backup--restore) before upgrading. Stop a foreground service in its terminal. If Windows locks the old executable, run the old `sitrepd down` before replacing it.
+
+Install the new binary and update any MCP host that used a Node entry point to [run the native adapter](docs/hosts.md). For a managed daemon use the same `--port` and `--data-dir` as before if customized.
 
 ```sh
-git pull
-npm ci && npm run build
 sitrepd restart
-sitrepd install-skill
+sitrepd status
+sitrepd install-skill --all
 ```
 
-After restarting, refresh your browser page to load the updated UI. Re-run `sitrepd init` in each project that already has fenced tracking instructions to update the block. When running from the source directory without `sitrepd` on `PATH`, replace `sitrepd` with `node dist/src/cli.js` (running `node dist/src/cli.js restart`, `node dist/src/cli.js install-skill`, and `node dist/src/cli.js init`).
+Run `sitrepd init` in each tracked repository to refresh the instruction block. Restart the host session and refresh the browser to load the new adapter and UI.
 
 - **`sitrepd restart`** — Starts the managed daemon directly when offline. When online, verifies managed daemon identity first and restarts only that managed service. It never stops a foreground `serve` instance and supports `--port`, `--data-dir`, `--stale-seconds`, and `--open` or `--no-open`.
-- **Health version & build checks** — `GET /api/health` includes both `version` and `build` (a 12-character lowercase hex SHA-256 fingerprint of core build artifacts and package metadata computed at startup without Git) while staying compatible with older services that omit either field. `sitrepd up` and `sitrepd status` display both values and prompt you to run `sitrepd restart` with the same port and data directory if either is missing or mismatches.
+- **Health version & build checks** — `GET /api/health` includes both `version` and `build` (a 12-character lowercase hex SHA-256 fingerprint embedded at compile time from the Rust sources, build inputs and Web assets) while staying compatible with older services that omit either field. `sitrepd up` and `sitrepd status` display both values and prompt you to run `sitrepd restart` with the same port and data directory if either is missing or mismatches.
 
 ## Host Integration & Agent Workflow (Claude Code & Codex)
 
@@ -297,7 +308,7 @@ Match the language of the user's current conversation (concise Chinese in Chines
 
 - **Stages & Durations** — Stage frames group consecutive main-trunk phases by `subtopic` (falling back to legacy `session` or the default stage). Each stage header shows only the stage name and time range, with a compact SVG dashed outline wrapping its nodes tightly. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while preserving their own original `subtopic` without splitting the frame, and non-overlapping branches reuse horizontal lanes. Timestamps show server receipt time in the browser's timezone (adding the year when spanning calendar years, down to seconds in the Node Inspector). `⏱` measures elapsed time from a `problem` or dispatch node to its `resolve` or latest branch event (fast replays typically show `<1s`).
 - **Read Cursors & Live Polling** — Marking read commits only the version currently rendered on screen, so in-flight arrivals remain unread. Cursors are scoped per origin, `task_id`, and `started_at` (automatically reconciling if an older backup is restored). Inspecting nodes, switching tasks, or refreshing never advances the read cursor. The UI polls `/api/tasks` every ~2 seconds, fetches incremental events via `after_seq`, keeps the last rendered graph visible while reconnecting after disconnects, and displays a silence banner when a `running` or `waiting` task exceeds `--stale-seconds` without mutating the last self-reported status.
-- **Adding a Custom Read-Only Module** — Follow [`web/decisions.ts`](web/decisions.ts) using `defineModule` (`id`, `title`, `icon`, `select`, `render`), register it in [`web/registry.ts`](web/registry.ts) with default `visible`, render report strings via text nodes only, then run `npm run build` and refresh. Hiding a module never deletes stored history. For the Rust backend, adding a new Web module also requires registering the module name without its extension in `scripts!` inside [`rust/src/assets.rs`](rust/src/assets.rs), running `npm run build:rust`, and restarting the Rust service.
+- **Adding a read-only module** — Follow [`web/decisions.ts`](web/decisions.ts), register the module in [`web/registry.ts`](web/registry.ts) with its default visibility, and render user content with text nodes. Add its filename without the extension to `scripts!` in [`rust/src/assets.rs`](rust/src/assets.rs). Run `npm run build:rust`, replace the executable, restart the service and refresh the browser. Hiding a module leaves its history intact.
 
 ## Protocol, Security & Persistence
 
@@ -334,7 +345,7 @@ backup=$(mktemp -d "$HOME/sitrepd-backup.XXXXXX")
 cp -p "$data"/sitrepd.sqlite* "$backup/"
 restored=$(mktemp -d "$HOME/sitrepd-restore.XXXXXX")
 cp -p "$backup"/sitrepd.sqlite* "$restored/"
-npm start -- --data-dir "$restored" --port 4318
+sitrepd serve --data-dir "$restored" --port 4318
 ```
 
 Starting against a restored directory generates a fresh `write.token`. Verify task versions, latest events, and history on the restore port before pointing host adapters or workspace pointers at the restored directory and port. Read cursors, UI language (`sitrepd:lang`), and module preferences live in browser storage.
@@ -348,4 +359,4 @@ npm run test:browser
 
 The browser suite uses Playwright's Chromium by default, falling back to a local Chrome installation if Playwright Chromium is absent. If neither is installed, run `npx playwright install chromium` (or force Chrome via `SITREPD_BROWSER=chrome`).
 
-Both suites compile TypeScript and run against isolated temporary databases on random loopback ports. See [Verification Record](docs/verification.md) for the recorded test pass and scope boundaries, and [Host Verification Scope](docs/hosts.md#development-verification-scope) for host CLI configuration checks. Automated client integration proves the protocol path, while autonomous model reporting, real human replies, and 30-second human readability require separate live evaluation.
+Both commands build the Rust binary with the compiled Web assets. The suites run against isolated temporary databases on random loopback ports. The Node SDK is a test client only. See [Verification Record](docs/verification.md) for the recorded test pass and scope boundaries, and [Host Verification Scope](docs/hosts.md#development-verification-scope) for host CLI configuration checks. Automated client integration proves the protocol path, while autonomous model reporting, real human replies, and 30-second human readability require separate live evaluation.

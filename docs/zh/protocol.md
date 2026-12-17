@@ -4,6 +4,8 @@
 
 服务只接受 Agent 主动提交的结构化事实。Sitrepd CLI 与 MCP stdio 适配器统一通过本机 HTTP 接口和 `write.token` 通信，共享同一套 v1 校验规则。两个 MCP 工具的参数都是扁平 JSON 对象，成功时读取 `structuredContent`，失败时 `isError=true` 并读取 `structuredContent.error`。`content` 同时携带文本 JSON，便于只支持文本的宿主使用。
 
+HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由有效的 Unicode 标量值组成。非法 UTF-8 或未配对的 UTF-16 代理项转义（例如 `\uD800`）返回 `400 INVALID_JSON`。合法代理对可正常提交，字段长度按两个 UTF-16 码元计算。
+
 ## report_event
 
 ```json
@@ -48,7 +50,7 @@
 
 **分支结局与任务状态分开记录。** 仅标记 `adopted` 或 `dropped` 不会关闭任何问题。每条 `problem` 都需要独立的 `resolve` 和复测依据。舍弃一种方案后可以继续试其他方案，整项任务确定失败时才提交 `finish` 和 `result: "failed"`。
 
-默认中文演示 `npm run demo` 加载中文项目**帮助中心迁移**，包含 [demo/fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [demo/project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条，共 24 条模拟事件和 4 个任务（`docs-move` → `docs-index` → `docs-localize`，另由 `docs-move` 分出取消实验 `docs-suggest`）。其中 `docs-move` 包含 15 个节点和 3 个阶段，展示了任务内分叉与并行。
+默认中文演示 `sitrepd serve --temp --demo --seed` 加载中文项目**帮助中心迁移**，包含 [demo/fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [demo/project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条，共 24 条模拟事件和 4 个任务（`docs-move` → `docs-index` → `docs-localize`，另由 `docs-move` 分出取消实验 `docs-suggest`）。其中 `docs-move` 包含 15 个节点和 3 个阶段，展示了任务内分叉与并行。
 
 - 在**修复失效链接**阶段，`e04` 和 `e06` 的 `parent_id` 都是 `e03`。按标题跳转出错的结果 `e05` 指向 `e04`，结局为 `dropped`。按编号跳转的修复 `e07` 以 `parent_id="e06"` 连接方案，以 `ref="e03"` 关闭原问题。
 - 在**并行验收与发布**阶段，`e08` 派发三项检查，`e09`、`e11`、`e13` 均指向 `e08`。各自的结果 `e10`、`e12`、`e14` 分别指向对应的检查节点。链接检查和图片核验被采纳，共同连入 `e15`。模糊搜索扩展词被舍弃，分支在 `e14` 结束。
@@ -141,7 +143,7 @@
 
 ## 本机 HTTP 接口
 
-- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。`up` 和 `status` 同时展示版本和指纹，发现任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
+- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（编译时根据 Rust 源码、构建输入与 Web 资源生成的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。`up` 和 `status` 同时展示版本和指纹，发现任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
 - `GET /api/tasks` 返回任务列表摘要、服务时间、静默阈值、模拟标记和服务实例 ID。每条摘要含 `task_id`、`goal`、`actor`、`version`、`status`、`started_at`、`updated_at`、可选 `project`、可选 `parent_task`、`next`、`stage_count`、数字 `open_problems`、数字 `closed_problems`，以及仅 `done` 时返回且最多 120 字符的可选 `evidence`。旧版 v1 快照只读兼容，SQLite `user_version` 维持 `1`、无迁移。重启后页面重新读取当前任务历史，避免拼接恢复前的旧记录。
 - `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version`、`stage_count`、`problem_counts`、数组形态的 `open_problems`、可选 `subagent_states` 与增量 `events`）、画布轮询以及 `sitrepd resume`（`resume` 不带 `after_seq`，获取全部历史）。路径参数按 URL 编码，旧快照只读兼容（SQLite `user_version` 维持 `1`、无迁移）。
 - `POST /api/events` 对应 `report_event` 与 CLI 汇报命令。只允许本机非浏览器客户端发送 `application/json`，使用 `Authorization` 的 Bearer 认证，由客户端从本地 `write.token` 读取写入凭据。没有浏览器写入、授权、回调或远程执行接口。CLI 后续上报 ID 优先级为显式 `--task` > 进程 `SITREPD_TASK` > 匹配服务的工作区指针，仅在实际采用无效环境值时报错。显式 `--task` 或 `SITREPD_TASK` 固定任务的后续上报独立选择服务且不继承指针字段，完整 CLI 解析与重试规则见 [README](./README.md) 与[宿主接入说明](./hosts.md)。`start` 永远忽略 `SITREPD_TASK`（即使无效也不阻止），仅显式 `--task` 指定 ID，否则总是新建。若 `SITREPD_TASK` 不同会输出提醒（仅影响后续上报与 `resume`），且绝不根据指针选服务或复用任务 ID。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`。

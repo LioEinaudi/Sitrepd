@@ -1,75 +1,61 @@
-# Rust backend migration
+# Sitrepd single-binary architecture and v0.3.0 cutover
 
-The migration and benchmark baseline was `ad34cd25c54457fdf5007bbd10b157ada69894d9` (#9). The final compatibility run also includes the Sitrepd branding changes from `d602637` (#10). The TypeScript entry points, package defaults, [protocol](protocol.md), [host setup](hosts.md) and Web client remain in place.
-
-## Acceptance matrix
-
-| Area | Observable behavior in the TypeScript reference | Rust verification |
-|---|---|---|
-| Protocol | Eight strict event shapes. JS safe integers, UTF-16 input limits, code-point summaries, two 16 KiB checks. Sub-agent control rejected before field validation. | Negative and boundary requests, cross-language payload comparison |
-| Writes | Authenticate non-browser clients on loopback. Check ID before version, then parent links and state. Commit event and snapshot together. | HTTP tests, cold handovers, rollback and conflict tests |
-| Storage | Exclusive service owner, STRICT v1, WAL, FULL, foreign keys, 1 s busy timeout. Missing phase triggers old-state recovery. Explicit null means no current phase. | Inspect stopped copies, recover old snapshots and compare persisted bytes |
-| #5 tracking | Install skill independently, preflight both instruction files, preserve user text and line endings. Remove only matching local pointer. | CLI tests in temporary projects |
-| #6–8 isolation | Explicit ID precedes environment then matching pointer. Start ignores environment ID. Pinned writes select their own service and author. Only confirmed main-thread switches can sync a still-matching pointer. | Two endpoints, identical IDs, rebind and retry, stale lock, no-bind |
-| Task state | Branches retain their own actor and plan. Issues and versions remain global. A resolve defaults to adopted only in derived state. Visual stages, current phase and handoff groups follow separate rules. | Compare snapshots after each step and replay interleaved branches |
-| #9 handoff | Historical, compact, recent and full briefs. Preserve evidence, pending work, abandoned paths, pinned commands and safe encoded options. | Compare JSON and rendered handoffs, exercise prompt input |
-| Client and MCP | Three transport attempts with the same body. Only CLI automatic writes may rebase twice. Two flat tools with structured and text responses. Only opted-in writes can bootstrap. | Real SDK calls, lost response and invalid receipts |
-| Lifecycle | Bind before opening storage. Check directory, port, PID, start time, instance and token on managed shutdown. Never stop a foreground server. | Process tests, restart, stale owner and wrong-instance checks |
-| Web and replay | Shared index, incremental detail, instance changes and read-only asset routes. Bilingual demos replay via MCP. | Shared Playwright checks with actual server PID, legacy fixture, and split replay |
+Rust is the sole backend in v0.3.0. The CLI, HTTP service, managed daemon, MCP adapter and replay client all run from `sitrepd`. The TypeScript canvas is compiled once and embedded with the static assets, demos and reporting Skill. The local Git tag `v0.2.0-dual-archive` at `7b865fb` preserves the retired TypeScript service, differential tests and [paired benchmark](benchmark.md).
 
 ## Build and run
 
-Install a stable Rust toolchain with a native C compiler and the Node version required by package.json. In a fresh checkout run `npm ci` once. From the repository root, **`npm run build:rust`** runs the existing TypeScript build and then a locked Release build. The resulting executable is `rust/target/release/sitrepd-rust` (add `.exe` on Windows). Keep the shared Web build step when making UI changes.
+For everyday use, put the extracted executable on PATH or use its absolute path. It requires no Node.js, npm, Python or Rust installation. Git is used for exclusion checks inside a Git workspace.
 
 ```sh
-# Run each temporary demo in a separate terminal
-node dist/src/cli.js serve --temp --demo --seed --port 4417
-rust/target/release/sitrepd-rust serve --temp --demo --seed --port 4418
-
-# Stop the Rust demo before reusing its port for a persistent service
-rust/target/release/sitrepd-rust up --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
-
-# When finished, stop the managed service
-rust/target/release/sitrepd-rust down --port 4418 --data-dir "$HOME/.local/share/sitrepd-rust"
+sitrepd serve --temp --demo --seed --lang en --port 4418
 ```
 
-For persistent use choose an absolute, private data directory outside the checkout and use the same endpoint in every session. The [MCP host](hosts.md#configure-the-mcp-adapter) launches the stdio adapter and keeps it running. Put `sitrepd-rust` on its PATH or pass the absolute executable path as `command`. Supply `mcp`, `--port`, `4418`, `--data-dir` and the expanded absolute directory path as separate arguments. `--auto-start` is opt-in. Both adapters retain the MCP server name `sitrepd`.
+To build from source, use Rust stable, a C compiler for bundled SQLite and Node.js 22.19+ with npm. From the checkout run `npm ci` and `npm run build`. The executable is `rust/target/release/sitrepd` (`.exe` on Windows). For an application-only build use `npm run build:rust`. To install with Cargo, run `npm run build:web` followed by `cargo install --path rust --locked`.
 
-The executable embeds the compiled modules, static assets, three NDJSON samples and the original Skill. Its runtime requires no Node, npm or Python. Git is required for pointer privacy checks in a checkout. On a Rust-only host the shared Skill and initialization fence still spell the generic command `sitrepd`. Provide that name in the host's private PATH if using those instructions. Generated Rust handoffs explicitly use `sitrepd-rust`. No aliases or host-wide settings are installed automatically.
+- [Web types](../web/types.ts) describe the v1 wire format without runtime imports. [The asset allow-list](../rust/src/assets.rs) serves the compiled modules and static files from memory. Add new modules to this list.
+- [The build script](../rust/build.rs) embeds a 12-character SHA-256 fingerprint over sorted Rust inputs, build configuration, Web sources and outputs, demos and Skill. Rebuild and restart after changing any embedded file.
+- [The npm launcher](../scripts/sitrepd.mjs) forwards source-checkout commands and stdio to the Release binary. Only development tools and tests use npm packages.
 
-## Ownership and compatibility
+## Upgrade from v0.2.0
 
-1. The CLI, MCP adapter and replay client send reports to one authenticated HTTP endpoint. Replay launches this same executable in MCP mode. The official rmcp SDK handles negotiation and framing. The flat tool descriptors in `rust/src/tools.json` are compared to live TypeScript discovery in the test suite. Handlers receive the complete argument map before validation.
-2. Tokio and Hyper handle connections with Axum request and response types. The service binds IPv4 loopback before initializing credentials and storage. It applies the same browser read-only rules, Host and Origin checks, credential guard and asset allow-list. Local readers can access reports without a token. Continue to use a private machine or a loopback SSH tunnel. Never include secrets in reports.
-3. The server loads the bearer credential at startup. Clients read it on each attempt. The daemon owner record is checked against live health before an instance-bound shutdown. The Rust build ID is the first 12 SHA-256 hex digits over the Rust source tree, build script, manifest, lock, Web inputs and outputs, demos and Skill in sorted path order with a Rust-specific prefix. This distinguishes the two builds even at equal package versions. Changing a build does not restart a resident service.
-4. A serialized blocking section owns the rusqlite connection. The exclusive file lock spans service lifetime. A write uses BEGIN IMMEDIATE, checks the snapshot and duplicate before conflicts, inserts an event and upserts the snapshot before commit. Foreign keys are deferred for the first event. No batching changes commit boundaries. The ordered v1 validator constructs payloads in schema order. Missing keys stay missing, including an implicit branch outcome.
-5. The public snapshot omits the private stage cursor. Old incomplete snapshots recover counts and main-thread fields from historical events in sequence order, cache by version and leave the database untouched. Complete snapshots retain existing counts, including older stage-count conventions. A branch issue still blocks a successful finish. A visual parent does not automatically make an event a sub-agent report.
-6. The pointer stores a task, endpoint and optional defaults. Updates use a lock and a same-directory replacement. Explicit and environment pins select services independently. Confirmed main-thread phase changes recheck the binding inside the lock. A failed bind after a committed start is recoverable with `use`. The CLI retries network uncertainty with identical bytes. Only a confirmed version conflict permits two extra automatic rebases. Explicit base versions and raw MCP writes stay pinned.
+1. Pause writes. Keep a [cold backup](../README.md#cold-backup--restore) of the database with any WAL sidecars. Protect the existing `write.token`. Keep each workspace's `.sitrepd/current.json` in place.
+2. Stop foreground servers in their original terminal. A managed instance can be stopped with the old CLI before replacing a locked executable. Install the new binary and point [MCP hosts](hosts.md#configure-the-mcp-adapter) to `sitrepd` with `mcp` as the first argument. Pass options as separate arguments. Use `--auto-start` only for opt-in startup on writes.
+3. Run `sitrepd restart` and `sitrepd status` with the same port and data directory as before. The new service reuses the v1 database and credential. No schema conversion or re-import is required. Both `status` and `up` suggest a restart if the version or build is missing or different.
+4. Run `sitrepd install-skill --all`, then `sitrepd init` in each tracked repository. Reopen host sessions and refresh the browser. Check the latest task version with `sitrepd resume --compact` before resuming reports.
 
-## Switching safely
+Only one service can own a directory. For a rehearsal, stop the original first and use a cold copy, a different port and a separate temporary workspace. Retain the original backup until verification is complete. Never merge divergent database files.
 
-The two implementations share defaults. Use separate ports **and** directories for concurrent use. For a handover, stop the owner, retain a cold backup with any SQLite sidecars, and open a copy under the other backend. Keep the previous copy until snapshots, latest sequence and a duplicate receipt have been verified. Never merge two divergent copies. The compatibility harness exchanges only synthetic databases after shutdown, generates fresh credentials and does not read user history.
+## Request path and compatibility
+
+| Boundary | Implementation and invariant |
+|---|---|
+| CLI and MCP | The official `rmcp` SDK handles stdio. The two tools expose flat v1 schemas. Replay launches the same executable as a client of the managed or foreground service. Only the HTTP service writes to SQLite. |
+| HTTP and privacy | Tokio and Hyper with Axum request and response types bind IPv4 loopback. Host, Origin, browser and credential guards protect writes. Local reads are visible to other processes on the machine. No telemetry, activity inference or path inspection of reported files. |
+| Event validation | Serde and the Rust validator enforce strict event shapes, safe integers, UTF-16 field limits, byte limits and canonical field order. Invalid UTF-8 or an unpaired surrogate escape yields `400 INVALID_JSON`. Deeply nested JSON and overflowing numeric literals can also fail during decoding. See [protocol v1](protocol.md). |
+| SQLite | One serialized rusqlite connection uses bundled SQLite, STRICT tables, `user_version = 1`, WAL, FULL sync, foreign keys, a one-second busy timeout and exclusive ownership. An immediate transaction commits an event and snapshot together. Unknown schema versions fail closed. |
+| Idempotency | Check event ID and canonical content before base version. Exact retries preserve the original sequence. Conflicting IDs, stale versions, invalid parent links and invalid transitions leave storage unchanged. Transport retries reuse the body. Automatic CLI reporting alone can rebase twice after confirmed conflicts. |
+| Historical reads | Ordered events restore missing stage, problem and branch state. GET does not rewrite old snapshots. Complete historical counts remain authoritative. The next accepted event persists the updated snapshot. |
+| Task isolation | Explicit task IDs take priority over environment pins and matching pointers. `start` ignores inherited task IDs. `--no-bind` preserves existing bindings. Branches cannot ask, answer or finish, or replace trunk actor, plan or phase. Workspace changes use lock recovery and same-directory replacement. |
+| Handoffs | Compact, recent and full output preserve evidence, blockers, abandoned branches, pending questions and command options. Generated commands use `sitrepd`. Historical lookup is read-only. |
+| Lifecycle | The daemon matches directory, port, PID, start time, instance and token before shutdown. Foreground servers cannot be stopped through managed commands. New Unix directories use 0700 and credentials use 0600. Windows relies on directory ACLs. |
+
+## Validation and residual differences
+
+The archived JavaScript decoder could replace malformed UTF-8 with replacement characters and accept unpaired UTF-16 escapes. Sitrepd v0.3.0 returns `400 INVALID_JSON` for these inputs. Excessive nesting and numbers outside the decoder's range can fail before field validation, so the error code can differ from v0.2.0. Field lengths still count UTF-16 code units. These checks apply to new requests and leave stored snapshots unchanged.
 
 ## Verification commands
 
 ```sh
-npm test
-npm run test:browser
-cargo fmt --manifest-path rust/Cargo.toml --check
+npm ci
+npm run build
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
-npm run test:rust
+npm test
+npx playwright install chromium
+npm run test:browser
+node benchmarks/scripts/bench.mjs --smoke
 ```
 
-The Rust target builds Release, runs Cargo tests, then runs the shared process suites, cross-language tests and Playwright. `tests/backend.ts` selects the process with `SITREPD_TEST_RUST`. The default remains the original TypeScript fixture. Browser PID checks compare the actual server PID. On Windows, forced termination of the test-only foreground fixture is followed by a WAL checkpoint on the stopped temporary database before the backup test copies it. Managed handovers use graceful shutdown. The cross-language suites independently compare payload bytes, normalized responses, stage grouping, errors, HTML-facing summaries, handoff text and cold database contents.
+Cargo runs native unit and process tests. Node's test runner drives the executable, exercises Web logic and checks archived synthetic v0.2.0 payloads, snapshots, MCP contracts and handoff outputs. `SITREPD_BIN` selects a test executable built from the same sources. The standalone test copies one executable to a temporary directory and removes external tools from PATH. Playwright uses the same service and embedded assets. See the [test record](verification.md) and [benchmark instructions](../benchmarks/README.md).
 
-## Validation and residual differences
-
-The Windows runs passed 125 TypeScript tests, 28 Rust unit tests, three Rust lifecycle integration tests and 27 browser tests per backend. The Rust black-box run passed all 63 checks, comprising 55 shared process tests, seven cross-language tests and one standalone deployment test. The last test copies only the executable to a temporary directory and limits PATH to that directory. It replayed 24 events across four tasks, installed the Skill and matched the Web assets and Skill byte for byte. Formatting, all-target Clippy with warnings denied and the locked Release build passed. Test inputs were synthetic. The older snapshots were constructed from v1 records and previous field layouts. No production backup was used.
-
-The review covered wrong-service pins, stale locks, parent checks, replay, malformed responses and shutdown. Two Windows-only native calls are isolated and documented. Clearing inheritance on the CLI's standard handles prevents detached daemons from keeping a calling process's pipes open. The health socket disables SYN retransmission on loopback and still requires explicit connection refusal before launching a daemon. If Winsock cannot set the option, its longer fallback deadline applies.
-
-- JavaScript accepts isolated escaped UTF-16 surrogate code units in JSON. Rust strings require Unicode scalar values. Such malformed input or damaged legacy records can fail JSON decoding. Valid supplementary characters, UTF-16 limits, Unicode summaries and JSON escapes are covered. Extremely deep nesting and overflowing JSON number literals can also fail at the Rust parser before schema validation.
-- The Rust binary owns its own help text and tool schema. Keep the discovery and shared black-box suites in the release checklist whenever the v1 contract changes. Optional fields and historical state must remain readable independently of the current write schema.
-- No Linux or macOS execution, real SSH forwarding, global host installation or autonomous model session was part of this run. On Unix a desktop opener is optional. On Windows the executable targets the MSVC runtime. Verify deployment on a clean target system before making it the default.
-
-See [performance measurements and recommendation](benchmark.md).
+[CI](../.github/workflows/ci.yml) defines Ubuntu, macOS and Windows checks. The [release workflow](../.github/workflows/release.yml) builds Linux x86-64, Apple Silicon and Windows x86-64 archives, verifies the extracted files and combines SHA-256 checksums. Manual runs produce artifacts. Only a pushed `v*` tag publishes a GitHub Release.

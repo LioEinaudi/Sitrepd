@@ -2,7 +2,13 @@
 
 # Sitrepd · 项目任务树与执行画布
 
-默认后端仍为 TypeScript。另见[可选 Rust 后端的构建与兼容性说明](../rust-migration.md)和[双端性能对比](../benchmark.md)。
+[![Rust · Single Binary · Zero Runtime Deps](https://img.shields.io/badge/Rust-Single%20Binary%20%C2%B7%20Zero%20Runtime%20Deps-95452a?style=flat-square&logo=rust)](../../rust/Cargo.toml)
+[![TypeScript Web Canvas](https://img.shields.io/badge/TypeScript-Web%20Canvas-3178C6?style=flat-square&logo=typescript&logoColor=white)](../../web/)
+[![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](./protocol.md)
+[![SQLite WAL (bundled)](https://img.shields.io/badge/SQLite-WAL%20%28bundled%29-003B57?style=flat-square&logo=sqlite&logoColor=white)](../../rust/src/store.rs)
+![Local-Only · Zero Telemetry](https://img.shields.io/badge/local--only-zero%20telemetry-2563EB?style=flat-square)
+
+[架构与 Rust 切换说明](../rust-migration.md) · [性能基准](../benchmark.md)
 
 用三层视图追踪 Claude Code 和 Codex 的长任务。L1 **项目任务树**串联同项目的多个任务，L2 **任务执行画布**按**阶段**展开单个任务的执行过程，L3 **节点详情**展示完整上下文。阶段标题只显示名称和时间，SVG 虚线按节点紧致包边，只按主干连续阶段分组。分支子节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，非重叠分支复用横向泳道。决策连到执行结果，舍弃的路径就此结束，采纳的路径汇入下一步。点击节点可在节点详情中查看总结、可选详细描述（`detail`）、自报 `files` 列表、分支耗时与验证依据。
 
@@ -12,16 +18,17 @@
 
 ## 先看演示
 
-需要 Node.js 22.19+ 和 npm。项目使用 TypeScript、标准 MCP SDK 和 [Node 内置 SQLite](https://nodejs.org/download/release/v22.19.0/docs/api/sqlite.html)。Node 22 可能打印 SQLite 实验性 API 提示。安装依赖后，演示无需模型密钥、宿主 CLI 或外部服务。
+### 推荐使用独立可执行文件
+
+Sitrepd 将 SQLite 和 TypeScript Web 画布内嵌在一个 Rust 可执行文件中。可从 [Releases](https://github.com/LioEinaudi/Sitrepd/releases) 下载已发布的对应平台压缩包，用 `SHA256SUMS.txt` 核验后解压，将 `sitrepd`（Windows 为 `sitrepd.exe`）放到 PATH 下，也可直接复制本机构建的文件。运行时无需安装 Node.js、npm、Python 或 Rust。在 Git 仓库绑定工作区时，需用 Git 验证本地指针已被忽略。
 
 ```sh
-npm ci
-npm run demo
+sitrepd serve --temp --demo --seed
 ```
 
 等终端显示 `已回放全部 24 条模拟简报。在「帮助中心迁移」项目树中打开 docs-move，查看 3 个阶段和 15 个节点。`，打开[本机项目树](http://127.0.0.1:4317/)。**打开根地址默认进入「帮助中心迁移」L1 项目任务树**，也可以通过 [`http://127.0.0.1:4317/?task=docs-move`](http://127.0.0.1:4317/?task=docs-move) 直达 `docs-move` 的 L2 任务执行画布。
 
-默认演示每次都会编译项目，创建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条共 24 条简报，包含 4 个任务：`docs-move`（3 个阶段、15 个节点，首次打开未读数为 15）→ `docs-index` → `docs-localize`，以及由 `docs-move` 分出的取消实验 `docs-suggest`。如需体验独立英文样例 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `npm run demo:en`（等价 `serve --temp --demo --seed --lang en`）。两套演示分别使用新的临时库，避免混合。样例语言与界面语言分开，界面默认跟随浏览器语言或已保存设置（`sitrepd:lang`），可通过右上角 `EN / 中` 切换。
+程序每次创建独立临时库，通过 MCP 回放 [fusion.ndjson](../../demo/fusion.ndjson) 的 15 条和 [project-zh.ndjson](../../demo/project-zh.ndjson) 的 9 条共 24 条简报，包含 4 个任务：`docs-move`（3 个阶段、15 个节点，首次打开未读数为 15）→ `docs-index` → `docs-localize`，以及由 `docs-move` 分出的取消实验 `docs-suggest`。如需体验独立英文样例 **Help Center Migration**（[project-en.ndjson](../../demo/project-en.ndjson) 共 24 条），运行 `sitrepd serve --temp --demo --seed --lang en`。两套演示分别使用新的临时库，避免混合。样例语言与界面语言分开，界面默认跟随浏览器语言或已保存设置（`sitrepd:lang`），可通过右上角 `EN / 中` 切换。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="project-map-dark.png">
@@ -47,25 +54,34 @@ npm run demo
 2. **查看排障方案（`#3`）** — 点 `#3`（`36 条旧链接失效`）在 L3 **节点详情**查看“排障方案对比”。按标题匹配时 6 条同名链接跳错页面，路径止于 `#5`（`dropped`）。改按文章编号重建跳转表后，`#7` 修复全部 36 条失效链接并汇入 `#8`。
 3. **查看并行合流（`#8`）并返回项目树** — 点 `#8` 查看“并行路径对比”。`链接检查` `#10`（862 处站内引用可达）和 `图片核验` `#12`（518 张图片校验一致）共同汇入发布节点 `#15`，`搜索测试` `#14`（8 个关键词误匹配）止于 `dropped`。点 `#3` 的“2 个方案”或 `#8` 的“3 条路径”可收起或展开分支，点左上角“帮助中心迁移”面包屑或连续按 `Esc` 返回项目任务树。
 
-端口占用时可用 `npm run demo -- --port 4318`。旧标签页会继续轮询数据，请用 Ctrl+F5 刷新并核对启动地址。按 Ctrl+C 停服，临时目录会保留。若要观察逐批更新、静默和重连，参见[分批演练](./demo.md)。
+端口占用时可用 `sitrepd serve --temp --demo --seed --port 4318`。旧标签页会继续轮询数据，请用 Ctrl+F5 刷新并核对启动地址。按 Ctrl+C 停服，临时目录会保留。若要观察逐批更新、静默和重连，参见[分批演练](./demo.md)。
 
-## 日常启动、托管守护与 SSH 隧道
+### 从源码构建
 
-执行 `npm ci` 和 `npm run build` 后会生成 `dist/src/cli.js`（包 bin 在 PATH 中时直接用 `sitrepd`）。支持按需静默拉起本地托管服务，也保留前台模式。
+准备 Rust 稳定版、编译内嵌 SQLite 所需的 C 工具链和带 npm 的 Node.js 22.19+，在仓库根目录执行以下命令。
 
 ```sh
 npm ci
 npm run build
-node dist/src/cli.js up --open
-node dist/src/cli.js status
-node dist/src/cli.js down
 ```
 
-- **`sitrepd up [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 按需静默启动或复用匹配的本地实例（默认不弹窗），在数据目录维护 `daemon.json` 与 `daemon.log`。`GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`up` 同时展示版本和构建指纹，任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
+构建会编译 Web 资源和测试，生成 `rust/target/release/sitrepd`（Windows 加 `.exe`）。仅构建应用可用 `npm run build:rust`。也可先执行 `npm run build:web`，再用 `cargo install --path rust --locked` 安装到 Cargo 的可执行目录。源码快捷命令 `npm run demo` 和 `npm run demo:en` 分别构建并启动中文和英文演示。
+
+## 日常启动、托管守护与 SSH 隧道
+
+复用端口前，先按 Ctrl+C 停止前台演示。下面的 `sitrepd` 可以替换为已构建文件的完整路径。
+
+```sh
+sitrepd up --open
+sitrepd status
+sitrepd down
+```
+
+- **`sitrepd up [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 按需静默启动或复用匹配的本地实例（默认不弹窗），在数据目录维护 `daemon.json` 与 `daemon.log`。`GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（编译时根据 Rust 源码、构建输入与 Web 资源生成的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`up` 同时展示版本和构建指纹，任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
 - **`sitrepd restart [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 离线时直接启动托管服务。在线时先核验身份，只重启对应的托管服务，不停止前台 `serve` 进程。
 - **`sitrepd status`** — 显示在线服务信息（含版本和构建指纹）、当前工作区绑定任务以及近期任务。发现 `/api/health` 的 `version` 或 `build` 缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
 - **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 Sitrepd 实例。
-- **前台运行** — 原有的 `npm run dev`、`npm start`、`npm run demo`、`npm run demo:en`、`sitrepd serve`（加 `--temp --demo --seed` 及可选 `--lang en` 启动 24 条演示）和 `sitrepd replay` 均继续保留。
+- **前台运行** — `sitrepd serve` 启动前台服务，`sitrepd replay` 向已启动的服务回放事件。
 
 服务固定监听 `127.0.0.1`。`up`、`restart` 与 `start` 默认不弹窗，显式加 `--open` 才尝试在桌面环境打开画布。在 SSH 或无桌面环境中始终不弹窗，并始终打印下面的端口转发命令。
 
@@ -86,11 +102,11 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 | `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报 |
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关 |
 | `--task` | `SITREPD_TASK` | 仅用于 CLI 后续命令的目标任务 ID，优先级依次为 `--task`、`SITREPD_TASK` 和工作区指针，MCP 则直接在参数中传 `task_id`。显式 `--task` 优先，仅在实际采用无效 `SITREPD_TASK` 时才报错。后续上报用 `--task` 或 `SITREPD_TASK` 固定任务时绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`start` 永远忽略 `SITREPD_TASK`（即使值无效也不阻止），仅显式 `--task` 指定 ID，否则总是新建。若 `SITREPD_TASK` 不同，`start` 会输出提醒，说明它仅影响后续上报与 `resume`，后续仍须更新 `SITREPD_TASK` 或显式传 `--task` 或位置 ID |
-| `--auto-start`（`dist/src/cli.js mcp`） | `SITREPD_AUTO_START` | 默认关闭。使用 `sitrepd mcp` / `node dist/src/cli.js mcp` 时传 `--auto-start`，直接启动 `dist/src/mcp.js` 入口时设 `SITREPD_AUTO_START=1`，仅在 `report_event` 遇到连接拒绝时自举本地服务 |
+| `--auto-start`（`sitrepd mcp`） | `SITREPD_AUTO_START` | 默认关闭。传入该选项或将环境变量设为 `1`，可在写入遇到连接拒绝时按需启动服务。 |
 
 ### 统一 CLI
 
-CLI 汇报命令和 MCP 适配器统一经由本机 HTTP 接口和 `write.token` 通信。直接调用原来的 `dist/src/main.js`、`dist/src/mcp.js` 和 `dist/src/replay.js` 仍然有效。
+CLI 和 MCP 适配器通过同一个本地 HTTP 服务上报，写入凭据都从 `write.token` 读取。
 
 | 命令 | 用途 |
 |---|---|
@@ -145,7 +161,7 @@ CLI 汇报命令和 MCP 适配器统一经由本机 HTTP 接口和 `write.token`
 tmp=$(mktemp -d) || exit 1
 mkdir "$tmp/ws" || exit 1
 run_cli() {
-  node dist/src/cli.js "$@" --workspace "$tmp/ws" --data-dir "$tmp/data" --port 4318
+  sitrepd "$@" --workspace "$tmp/ws" --data-dir "$tmp/data" --port 4318
 }
 run_cli start "修复 CSV 引号解析" --task csv-fix --project "CSV 导入" --next "运行解析测试" --subtopic "排查"
 run_cli problem "引号内逗号被错误拆列" --next "改用 RFC 4180 解析" --event-id p1
@@ -155,25 +171,26 @@ run_cli resume --compact
 run_cli finish "CSV 引号解析已修复并验收" --result done --evidence "12/12 项解析测试通过"
 run_cli start "核验 CSV 导出回环" --task csv-verify --parent-task csv-fix --next "运行往返导出测试" --subtopic "验收"
 run_cli finish "CSV 导出往返校验通过" --result done --evidence "20/20 项导出测试通过"
-node dist/src/cli.js down --data-dir "$tmp/data" --port 4318
+sitrepd down --data-dir "$tmp/data" --port 4318
 printf '%s\n' "$tmp"
 ```
 
 ## 升级与重启后台服务
 
-数据库与表结构保持 `PRAGMA user_version = 1`，旧数据无需手动迁移。
+v0.3.0 原地复用 v0.2.0 的 `~/.local/share/sitrepd/sitrepd.sqlite`、`write.token` 和工作区 `.sitrepd/current.json`，保持 `PRAGMA user_version = 1`。升级前请保留[停机备份](#停机备份与恢复)。前台服务须先在原终端停止。若 Windows 锁定旧程序，先用原来的 `sitrepd down` 停服再替换。
+
+安装新版后，将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`。
 
 ```sh
-git pull
-npm ci && npm run build
 sitrepd restart
-sitrepd install-skill
+sitrepd status
+sitrepd install-skill --all
 ```
 
-重启完成后刷新浏览器页面，加载最新的画布资源。已有围栏追踪指令的项目须重新运行 `sitrepd init` 更新围栏内容。在源码目录操作且未将 `sitrepd` 加入 `PATH` 时，用 `node dist/src/cli.js` 替代 `sitrepd`，依次执行 `node dist/src/cli.js restart`、`node dist/src/cli.js install-skill` 与 `node dist/src/cli.js init`。
+在每个已追踪仓库里运行 `sitrepd init` 更新指令围栏，重启宿主会话并刷新浏览器。
 
 - **`sitrepd restart`** — 离线时直接启动托管服务。在线时先核验托管实例身份，只重启对应的托管服务，不停止前台 `serve` 进程。支持 `--port`、`--data-dir`、`--stale-seconds` 以及 `--open` 或 `--no-open`。
-- **健康检查版本与指纹校验** — `GET /api/health` 同时包含 `version` 和 `build`（启动时对核心编译产物和包元数据计算的 12 位小写 hex SHA-256 指纹，无 Git 依赖），兼容省略任一字段的旧服务。`sitrepd up` 和 `sitrepd status` 会同时展示版本和指纹，发现任一缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
+- **健康检查版本与指纹校验** — `GET /api/health` 同时包含 `version` 和 `build`（编译时根据 Rust 源码、构建输入与 Web 资源生成的 12 位小写 hex SHA-256 指纹，无 Git 依赖），兼容省略任一字段的旧服务。`sitrepd up` 和 `sitrepd status` 会同时展示版本和指纹，发现任一缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
 
 ## 接入主 Agent 与子 Agent
 
@@ -276,7 +293,7 @@ sitrepd untrack
 
 页面约每 2 秒轮询列表，按 `after_seq` 补齐当前任务。断线保留最后画面并尝试重连。进行中或待答任务超过静默阈值时提示“状态未知”，保留最后自报状态。
 
-**新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，用 `defineModule` 声明 `id`、`title`、`icon`、`select` 和 `render`，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性 `visible`。使用文本节点渲染简报，执行 `npm run build` 并刷新。隐藏模块不删除历史。针对 Rust 后端新增 Web 模块时，还需在 [`rust/src/assets.rs`](../../rust/src/assets.rs) 的 `scripts!` 中注册不含扩展名的模块名，运行 `npm run build:rust`，并重启 Rust 服务。
+**新增只读模块**　参照 [decisions.ts](../../web/decisions.ts)，在 [registry.ts](../../web/registry.ts) 中注册并配置默认可见性，用文本节点渲染简报。在 [rust/src/assets.rs](../../rust/src/assets.rs) 的 `scripts!` 中登记不带扩展名的模块名，执行 `npm run build:rust`，替换程序、重启服务并刷新。隐藏模块不删除历史。
 
 ## 接口与故障处理
 
@@ -308,7 +325,7 @@ backup=$(mktemp -d "$HOME/sitrepd-backup.XXXXXX")
 cp -p "$data"/sitrepd.sqlite* "$backup/"
 restored=$(mktemp -d "$HOME/sitrepd-restore.XXXXXX")
 cp -p "$backup"/sitrepd.sqlite* "$restored/"
-npm start -- --data-dir "$restored" --port 4318
+sitrepd serve --data-dir "$restored" --port 4318
 ```
 
 新目录会重建写入凭据。先在恢复端口核对任务版本、最后一条简报和关联历史，再把宿主适配器或工作区指针指向恢复目录与端口。已读位置、界面语言（`sitrepd:lang`）和模块偏好留在浏览器中。
@@ -322,4 +339,4 @@ npm run test:browser
 
 浏览器测试优先使用 Playwright 的 Chromium，若缺少其可执行文件则尝试本机 Chrome。两者都未安装时可用 `npx playwright install chromium`，也可显式指定 `SITREPD_BROWSER=chrome`。
 
-两套测试均先编译 TypeScript，在独立临时库和本机随机端口上运行。已记录的测试结果与覆盖边界见[开发自测记录](./verification.md)，宿主 CLI 的配置与连接验证范围见[宿主自测记录](./hosts.md#开发自测范围)。真实客户端联调只证明协议链路，模型自主汇报、真人答复和真人 30 秒阅读效果需单独验证。
+两条命令均先构建内嵌 Web 资源的 Rust 程序，在独立临时库和本机随机端口上运行测试。Node SDK 仅用于测试客户端。已记录的测试结果与覆盖边界见[开发自测记录](./verification.md)，宿主 CLI 的配置与连接验证范围见[宿主自测记录](./hosts.md#开发自测范围)。真实客户端联调只证明协议链路，模型自主汇报、真人答复和真人 30 秒阅读效果需单独验证。
