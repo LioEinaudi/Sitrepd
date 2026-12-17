@@ -24,7 +24,7 @@ sitrepd down
 - **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health` before stopping only the managed Sitrepd process.
 - **Foreground mode** — Run `sitrepd serve` for an attached foreground service, or `sitrepd replay <file.ndjson> [--from N] [--to M]` to send NDJSON events to an existing service.
 
-The server listens on `127.0.0.1` only. `up`, `restart`, and `start` open the canvas only with `--open`. If `SSH_TTY`, `SSH_CLIENT`, or `SSH_CONNECTION` is set, Sitrepd prints a tunnel hint and skips opening the browser. Outside Windows and macOS it does the same when neither `DISPLAY` nor `WAYLAND_DISPLAY` has a value. Run the tunnel on your local machine.
+The server listens on `127.0.0.1` only. `up`, `restart`, and `start` open the canvas only with `--open`. If `SSH_TTY`, `SSH_CLIENT`, or `SSH_CONNECTION` is set, Sitrepd prints a tunnel hint and skips opening the browser. Outside Windows and macOS it does the same when neither `DISPLAY` nor `WAYLAND_DISPLAY` has a value. Run the tunnel on your local machine. `begin --open` also skips opening the browser in these environments. Its output stays JSON-only, without a tunnel hint.
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host

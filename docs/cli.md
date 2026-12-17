@@ -65,7 +65,7 @@ A legacy pointer works with `begin` without creating a config. A `follow-up` aga
 | `--data-dir` | `SITREPD_DATA_DIR` | `~/.local/share/sitrepd` (dedicated local persistent directory). |
 | `--temp` | — | Creates a fresh temp directory for `serve` (mutually exclusive with `--data-dir`). The directory persists after exit. Pass the printed path to replay or adapters. |
 | `--stale-seconds` | — | Defaults to `1800` (integer from 1 to 2⁵³ − 1). Sets the silence threshold when `serve`, `up`, or `restart` launches a service. Reusing a service keeps its threshold. |
-| `--open` / `--no-open` | — | Mutually exclusive on `up`, `restart`, and `start`. The default is off. `--open` attempts to open the canvas unless [SSH or headless detection](operations.md#managed-daemon--ssh-tunneling) suppresses it. |
+| `--open` / `--no-open` | — | Mutually exclusive on `up`, `restart`, `start`, and `begin`. The default is off. `--open` attempts to open the canvas unless [SSH or headless detection](operations.md#managed-daemon--ssh-tunneling) suppresses it. |
 | `--demo` | — | Marks the canvas with a simulated-data badge (`Demo` / `模拟数据`). Use a separate demo directory for manual replays. |
 | `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events automatically on startup. |
 | `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |

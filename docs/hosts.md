@@ -30,7 +30,7 @@ Keep the existing data directory, `sitrepd.sqlite` (schema v1), `write.token` an
 
 ### Desktop and SSH access
 
-`up`, `restart` and `start` leave the browser closed by default. Use `--open` on a desktop. When Sitrepd detects SSH or a headless Linux session, it prints a tunnel command instead. Run it on your **local machine**, replacing `user@host` with your development host.
+`up`, `restart` and `start` leave the browser closed by default. Use `--open` on a desktop. When Sitrepd detects SSH or a headless Linux session, it prints a tunnel command instead. Run it on your **local machine**, replacing `user@host` with your development host. `begin --open` also skips opening the browser in these environments. Its output stays JSON-only, without a tunnel hint.
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host

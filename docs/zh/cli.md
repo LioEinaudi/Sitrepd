@@ -65,7 +65,7 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 | `--data-dir` | `SITREPD_DATA_DIR` | `~/.local/share/sitrepd`，使用专属本机持久目录。 |
 | `--temp` | — | 为 `serve` 新建临时目录，与 `--data-dir` 互斥。退出后目录仍会保留。回放和适配器要使用打印出的实际路径。 |
 | `--stale-seconds` | — | 默认 `1800`，取值为 1 到 2⁵³ − 1 的整数。仅在 `serve`、`up`、`restart` 启动服务时设置静默阈值，复用服务时保持原值。 |
-| `--open` / `--no-open` | — | 用于 `up`、`restart` 和 `start`，两者互斥，默认不弹窗。传入 `--open` 才尝试打开画布，[检测到 SSH 或无桌面环境](./operations.md#托管守护进程与-ssh-隧道)时仍不弹窗。 |
+| `--open` / `--no-open` | — | 用于 `up`、`restart`、`start` 和 `begin`，两者互斥，默认不弹窗。传入 `--open` 才尝试打开画布，[检测到 SSH 或无桌面环境](./operations.md#托管守护进程与-ssh-隧道)时仍不弹窗。 |
 | `--demo` | — | 给本次画布加“模拟数据”标记，手动回放时使用单独的演示目录。 |
 | `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报。 |
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关。 |

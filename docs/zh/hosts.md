@@ -30,7 +30,7 @@ Linux 和 macOS 使用原生可执行文件 `sitrepd`，Windows 使用 `sitrepd.
 
 ### 桌面和 SSH 访问
 
-`up`、`restart` 与 `start` 默认不打开浏览器。在桌面环境可加 `--open`。检测到 SSH 会话或 Linux 无桌面环境时，Sitrepd 会打印端口转发命令。请在**本地电脑**上执行，并将 `user@host` 换成开发机的登录地址。
+`up`、`restart` 与 `start` 默认不打开浏览器。在桌面环境可加 `--open`。检测到 SSH 会话或 Linux 无桌面环境时，Sitrepd 会打印端口转发命令。请在**本地电脑**上执行，并将 `user@host` 换成开发机的登录地址。`begin --open` 同样遵循此限制，标准输出仅返回 JSON，不打印隧道提示。
 
 ```sh
 ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
