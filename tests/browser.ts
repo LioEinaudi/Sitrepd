@@ -1216,6 +1216,7 @@ test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且�
   ];
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    await page.locator(`#canvas-stage[data-layout="${width <= 560 ? 'compact' : 'desktop'}"]`).waitFor();
     await settled(page);
     const frames = page.locator('.stage-frame');
     const labels = groups.map(([n]) => interleaved[n - 1].subtopic);
