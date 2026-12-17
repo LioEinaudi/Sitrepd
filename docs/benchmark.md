@@ -1,5 +1,7 @@
 # Sitrepd backend comparison
 
+> **Historical v0.2.0 measurements.** The local tag `v0.2.0-dual-archive` preserves the paired TypeScript and Rust campaign and its tools. The recommendation and build sizes below describe that experiment. [Sitrepd v0.3.0](rust-migration.md) uses only Rust for the backend. For new measurements use the [single-binary benchmark](../benchmarks/README.md).
+
 **Recommendation B. Keep TypeScript as the default and offer Rust for frequent CLI calls, memory-constrained hosts and single-file distribution.** The Rust build halved the wait for daemon readiness on this Windows host and used about a fifth of the idle memory. TypeScript had higher median durable write throughput across every tested client count. Changing the default would also require cross-platform validation and a plan for keeping two implementations of the protocol and CLI in sync.
 
 ## Results
