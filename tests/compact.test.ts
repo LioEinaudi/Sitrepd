@@ -7,6 +7,8 @@ import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import type { ReportEvent } from '../web/types.js';
 import { cliName, executable, startService, TestClient } from './backend.js';
+import { mcpFixture, readTask } from './mcp-fixture.js';
+import { noiseEvents } from './noise.js';
 
 const run = promisify(execFile);
 const goal = '迁移帮助中心并验证旧链接';
@@ -70,7 +72,7 @@ test('compact bounds 100 and 200 detailed progress reports while retaining every
     assert.ok(full.includes(milestone(1).detail));
     assert.ok(!compact.includes(milestone(1).detail));
     for (const text of [goal, url, '按标题跳转会误匹配', '重定向循环', '锚点失效', '图片组', '抽查缩略图',
-      '链接组', '重试短链', '抽检组', `省略较早 ${i - 5} 条进展`, cliName + ' resume release --full']) {
+      '链接组', '重试短链', '抽检组', `省略 ${i - 5} 条进展`, cliName + ' resume release --full']) {
       assert.ok(compact.includes(text), text);
     }
     assert.ok(compact.endsWith(next));
@@ -104,6 +106,70 @@ test('compact bounds 100 and 200 detailed progress reports while retaining every
         assert.ok(compact.includes(text), text);
       }
     }
+  }
+});
+
+test('50 events retain early decisions, linked fixes and risks through a tail of branch syncs and CI polls', async t => {
+  const { dataDir, port, clients: [mcp] } = await mcpFixture(t, 1);
+  const client = new TestClient({ dataDir, port });
+  const task = 'tracking-rollout';
+  const rows = noiseEvents(task);
+  assert.equal(rows.length, 50);
+  for (const event of rows) await client.report(event);
+  const cli = async (...args: string[]) => {
+    const { stdout, stderr } = await run(executable, args, {
+      cwd: dataDir, windowsHide: true, timeout: 15000,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dataDir, USERPROFILE: dataDir,
+        SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir },
+    });
+    assert.equal(stderr, '');
+    return stdout;
+  };
+  await cli('use', task);
+  const compact = JSON.parse(await cli('resume', '--compact', '--json'));
+  const markdown = await cli('resume', '--compact');
+  const ids = (entries: { seq: number }[]) => entries.map(e => e.seq);
+  assert.deepEqual(ids(compact.key_decisions), [2, 7]);
+  assert.deepEqual(ids(compact.resolved_problems), [6, 9, 11]);
+  assert.deepEqual(ids(compact.open_problems), [12]);
+  assert.deepEqual(ids(compact.dropped), [4]);
+  assert.deepEqual(ids(compact.recent), [15, 16, 18, 34, 35]);
+  assert.partialDeepStrictEqual(compact, {
+    version: 50, status: 'running', subtopic: 'Review', goal: rows[0].text,
+    omitted_adopted: 38, omitted_decisions: 0, omitted_resolved: 0, omitted_dropped: 0,
+  });
+  for (const item of [...compact.key_decisions, ...compact.resolved_problems, ...compact.open_problems]) {
+    const row = rows[item.seq - 1];
+    assert.equal(item.text, row.text);
+    assert.equal(item.event_id, row.event_id);
+    assert.equal(item.detail, row.detail);
+    assert.deepEqual(item.files, row.files);
+    assert.ok(markdown.includes(row.text));
+    if (row.type === 'resolve') {
+      const problem = rows.find(p => p.event_id === row.ref)!;
+      assert.equal(item.reference.text, problem.text);
+      assert.equal(item.ref, row.ref);
+      assert.equal(item.evidence, row.evidence);
+      assert.ok(markdown.includes(problem.text) && markdown.includes(row.evidence));
+    }
+  }
+  assert.ok(markdown.indexOf(rows[11].text) < markdown.indexOf(rows[1].text));
+  assert.equal(markdown.match(/^```/gm)?.length, 2);
+  const begun = JSON.parse(await cli('begin', 'Continue', '--actor', 'lead', '--next', 'Verify', '--json'));
+  assert.equal(begun.action, 'resumed');
+  assert.ok(markdown.includes(begun.reporting_hint));
+  for (const key of ['key_decisions', 'resolved_problems', 'open_problems', 'recent']) {
+    assert.deepEqual(begun.handoff[key], compact[key]);
+  }
+  const full = JSON.parse(await cli('resume', '--full', '--json'));
+  const stored = (await client.get(task)).events;
+  assert.equal(stored.length, 50);
+  assert.deepEqual(full.events, stored);
+  assert.deepEqual((await readTask(mcp, task)).events, stored);
+  const expanded = await cli('resume', '--full');
+  for (const row of rows) {
+    assert.partialDeepStrictEqual(stored[row.base_version], row);
+    assert.ok(expanded.includes(row.text), row.event_id);
   }
 });
 

@@ -1,6 +1,5 @@
-// Canonical outputs captured from the v0.2.0-dual-archive reference.
-// Cover all fields and Markdown formatting, including special keys, emoji
-// truncation and command quoting. Only paths, times and ports vary per run.
+// Keep v0.2.0-dual-archive JSON fingerprints for all existing fields.
+// Markdown snapshots include the signal sections and full event index.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -13,16 +12,16 @@ import { executable, startService, TestClient } from '../../dist/tests/backend.j
 
 const run = promisify(execFile);
 const expected = {
-  'running resume --compact': '28847e852c1575c13e7713baea2f1d966aaa5dcdb34c94d2655d2fd6beb750d7',
+  'running resume --compact': '72e6ef27fbd144d023d5c771e79d283e5837e18ee1a07402078673ae26f2f8cb',
   'running brief --recent=3 --json': '576d73a655c7e40798fb94331ebdb3ea35f2415a04578261f17eec08bc42b23a',
   'running resume --json': 'acb9ebc8efb607b6114c09056da0dce1748a7530e3665f08a41601393427dab4',
-  'running resume --full': '38cb38d5d30817a4ec055c5b42434d1e65ca94b19e564616ddf44de553ee7901',
-  'waiting resume --compact': 'b3ab56bf905191d8d318797dc6b4987d5bb2246920bc9bf39e0df36b9f66882b',
+  'running resume --full': '303877e92513257be2feddcd9b44c195d1a706f6f85cfc457f877fe14e48b60e',
+  'waiting resume --compact': '423788ff20f5ebd38c81fddd2be34d07834d5906ff7878af1636027082fbed5d',
   'waiting resume --compact --json': '3edeca7f88c22910aacacac5b9a44fc541df3b908196c2fa30e28f3ebe2833fa',
-  'done brief --compact': 'b009400439c7a97144348db5c1ee3780f310cbc600f20c41924652778b5c31fc',
+  'done brief --compact': '8f7233994758248e6cc67147837ae7bee81db32a27154353f53362c18eb8716f',
   'done resume --json --full': '4fb8ee6034ab34adbdeb7e9be923205f0a80d9abdebcb6998ca998756224c573',
   'done resume --compact --json': '5dcd175b688dbc5d7ea4ed759ae81ea9ef96f2714be24041880785386c843b63',
-  'done resume --compact -- -task:1': 'f4bea11807b92d711215f4faa38d5198ff196c1a12f4de09b681191ec716e19e',
+  'done resume --compact -- -task:1': '77b98e07d87618704b07b4e65a93c18ebccf81f8df55bea69577f0ee64d179ff',
 };
 
 function fingerprint(raw, asJson, port, dataDir, workspace) {
@@ -31,7 +30,13 @@ function fingerprint(raw, asJson, port, dataDir, workspace) {
     .replaceAll('--port ' + port, '--port 5180')
     .replaceAll(Buffer.from(dataDir).toString('base64url'), '<DATA>')
     .replaceAll(Buffer.from(workspace).toString('base64url'), '<WORKSPACE>');
-  const canonical = asJson ? JSON.stringify(JSON.parse(normalized), (_, value) =>
+  const legacy = asJson && JSON.parse(normalized);
+  if (asJson) {
+    for (const key of ['key_decisions', 'resolved_problems', 'omitted_decisions', 'omitted_resolved', 'events']) {
+      delete legacy[key];
+    }
+  }
+  const canonical = asJson ? JSON.stringify(legacy, (_, value) =>
     value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value) : normalized;
   return createHash('sha256').update(canonical).digest('hex');
@@ -88,9 +93,15 @@ test('resume and brief preserve JSON and Markdown contracts for live, waiting an
         status === 'done' ? ['2', '9'] : ['2', '9', '__proto__']);
       assert.equal(brief.recent.length, args.includes('--recent=3') ? 3 : 5);
       if (brief.mode === 'compact') {
+        assert.deepEqual(brief.key_decisions, []); // Only dropped descendants.
+        assert.deepEqual(brief.resolved_problems.map(e => e.event_id), status === 'done' ? ['solved'] : []);
+        assert.equal(brief.omitted_decisions, 0);
+        assert.equal(brief.omitted_resolved, 0);
         assert.equal(brief.omitted_dropped, 2);
         assert.match(brief.full_command, /^sitrepd resume --full .* -- -task:1$/);
       }
+      if (args.includes('--full')) assert.deepEqual(brief.events, (await client.get(id)).events);
+      else assert.ok(!('events' in brief));
       if (status === 'done') {
         assert.equal(brief.handoff_command, null);
         assert.match(brief.follow_up_hint.command, /^sitrepd start .* --parent-task="-task:1" /);

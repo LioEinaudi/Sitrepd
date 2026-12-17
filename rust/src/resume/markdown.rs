@@ -1,5 +1,6 @@
-use super::{array, clean, string};
+use super::{REPORTING_HINT, array, clean, stage, string};
 use serde_json::Value;
+use std::collections::HashSet;
 
 // Report text is untrusted. Preserve the data in JSON, escape it for the
 // terminal and pasted Markdown without changing the command arguments.
@@ -75,10 +76,7 @@ fn action(lines: &mut Vec<String>, brief: &Value) {
             Some("用户的真实答复"),
         )
     } else {
-        (
-            "有实际进展时，记录本阶段的成果和验证结果。",
-            Some("阶段进展"),
-        )
+        (REPORTING_HINT, Some("阶段进展"))
     };
     lines.push(String::new());
     lines.push(message.into());
@@ -128,13 +126,53 @@ fn template(lines: &mut Vec<String>, brief: &Value) {
 fn omitted(lines: &mut Vec<String>, brief: &Value, key: &str, kind: &str) {
     if let Some(n @ 1..) = brief[key].as_u64() {
         lines.push(format!(
-            "（已省略较早 {n} 条{kind}，需要完整记录请运行 `{}`）",
+            "（已省略 {n} 条{kind}，需要完整记录请运行 `{}`）",
             string(brief, "full_command")
         ));
     }
 }
 
 fn compact_history(lines: &mut Vec<String>, brief: &Value) {
+    let recent = array(&brief["recent"]);
+    let mut featured = HashSet::new();
+    for (key, title, count, kind) in [
+        (
+            "key_decisions",
+            "关键决策（Key Decisions）",
+            "omitted_decisions",
+            "决策",
+        ),
+        (
+            "resolved_problems",
+            "已闭环问题与修复（Resolved Problems）",
+            "omitted_resolved",
+            "闭环记录",
+        ),
+    ] {
+        let entries = array(&brief[key]);
+        if entries.is_empty() {
+            continue;
+        }
+        lines.push(format!("\n## {title}"));
+        for entry in entries {
+            // Show the complete recent detail once, at the more prominent location.
+            let id = string(entry, "event_id");
+            featured.insert(id);
+            let item = recent.iter().find(|e| e["event_id"] == id).unwrap_or(entry);
+            let outcome = if item["outcome"] == "dropped" {
+                "【路线已舍弃】"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "- {} · {outcome}{}",
+                field(item, "subtopic"),
+                line(item)
+            ));
+        }
+        omitted(lines, brief, count, kind);
+    }
+    dropped(lines, brief);
     lines.push("\n## 各阶段概览（Stage Rollup）".into());
     for stage in array(&brief["stage_summary"]) {
         let latest = field(stage, "latest");
@@ -151,13 +189,74 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
         ));
     }
     lines.push("\n## 最近进展详情（Recent Milestones）".into());
-    for item in array(&brief["recent"]) {
-        lines.push(format!("- {} · {}", field(item, "subtopic"), line(item)));
+    for item in recent {
+        let description = if featured.contains(string(item, "event_id")) {
+            format!("{} · 详见上文", byline(item))
+        } else {
+            line(item)
+        };
+        lines.push(format!("- {} · {description}", field(item, "subtopic")));
     }
-    if array(&brief["recent"]).is_empty() {
+    if recent.is_empty() {
         lines.push("暂无".into());
     }
     omitted(lines, brief, "omitted_adopted", "进展");
+}
+
+fn dropped(lines: &mut Vec<String>, brief: &Value) {
+    lines.push("\n## ⚠️ 已试错排除的死胡同（Dropped Dead-Ends）".into());
+    let dropped = array(&brief["dropped"]);
+    lines.push(
+        if dropped.is_empty() {
+            "无"
+        } else {
+            "切勿重复尝试已被证伪的路线。"
+        }
+        .into(),
+    );
+    for item in dropped {
+        let context: String = array(&item["context"]).iter().map(step).collect();
+        lines.push(format!(
+            "- {} · {context}{}",
+            field(item, "subtopic"),
+            line(item)
+        ));
+    }
+    omitted(lines, brief, "omitted_dropped", "失败路线");
+}
+
+fn full_history(lines: &mut Vec<String>, brief: &Value) {
+    let events = array(&brief["events"]);
+    if events.is_empty() {
+        return;
+    }
+    let detailed: HashSet<_> = array(&brief["adopted"])
+        .iter()
+        .flat_map(|group| array(&group["events"]))
+        .chain(array(&brief["dropped"]))
+        .chain(array(&brief["open_problems"]))
+        .chain([&brief["pending_ask"]])
+        .map(|item| string(item, "event_id"))
+        .collect();
+    lines.push("\n## 完整事件顺序（Full History）".into());
+    lines.push("上文已展开的节点仅列摘要。原始字段见 `--full --json`。".into());
+    for event in events {
+        let mut label = field(event, "type");
+        for key in ["parent_id", "ref", "outcome", "result"] {
+            if let Some(value) = event[key].as_str() {
+                label.push_str(&format!(" · {key}={}", plain(value)));
+            }
+        }
+        let description = if detailed.contains(string(event, "event_id")) {
+            format!("{} {}", byline(event), field(event, "text"))
+        } else {
+            line(event)
+        };
+        lines.push(format!(
+            "- {} · {label} · {description}",
+            plain(stage(event))
+        ));
+    }
 }
 
 pub fn markdown(brief: &Value) -> String {
@@ -198,9 +297,7 @@ pub fn markdown(brief: &Value) -> String {
         field(brief, "updated_at"),
         string(brief, "url")
     ));
-    if compact {
-        compact_history(&mut lines, brief);
-    } else {
+    if !compact {
         lines.push("\n## 阶段进展与已采纳结论（Adopted）".into());
         for group in array(&brief["adopted"]) {
             lines.push(format!("### {}", field(group, "subtopic")));
@@ -211,26 +308,8 @@ pub fn markdown(brief: &Value) -> String {
         if array(&brief["adopted"]).is_empty() {
             lines.push("暂无".into());
         }
+        dropped(&mut lines, brief);
     }
-    lines.push("\n## ⚠️ 已试错排除的死胡同（Dropped Dead-Ends）".into());
-    let dropped = array(&brief["dropped"]);
-    lines.push(
-        if dropped.is_empty() {
-            "无"
-        } else {
-            "切勿重复尝试已被证伪的路线。"
-        }
-        .into(),
-    );
-    for item in dropped {
-        let context: String = array(&item["context"]).iter().map(step).collect();
-        lines.push(format!(
-            "- {} · {context}{}",
-            field(item, "subtopic"),
-            line(item)
-        ));
-    }
-    omitted(&mut lines, brief, "omitted_dropped", "失败路线");
     lines.push("\n## 🔴 未解决问题（Open Problems）".into());
     let open = array(&brief["open_problems"]);
     if open.is_empty() {
@@ -247,6 +326,11 @@ pub fn markdown(brief: &Value) -> String {
             line(ask),
             field(ask, "event_id")
         ));
+    }
+    if compact {
+        compact_history(&mut lines, brief);
+    } else {
+        full_history(&mut lines, brief);
     }
     let branches = array(&brief["active_subagents"]);
     if !branches.is_empty() {

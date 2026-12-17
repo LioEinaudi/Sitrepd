@@ -596,7 +596,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         },
     };
     ensure!(valid_id(&id), "无效的 task_id。");
-    let task = client.get(&id, None).await?;
+    let mut task = client.get(&id, None).await?;
     let url = client.dashboard(&id);
     if rebind {
         bind(
@@ -620,7 +620,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         .or_else(|| (compact && from_binding).then_some("."))
         .map(|p| absolute(Path::new(p)))
         .transpose()?;
-    let brief = resume::build(
+    let mut brief = resume::build(
         &task,
         &url,
         from_binding,
@@ -628,6 +628,10 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         workspace.as_deref(),
         mode,
     )?;
+    if mode == Mode::Full {
+        // Transfer the complete stream without cloning its payloads again.
+        brief["events"] = task["events"].take();
+    }
     if as_json {
         println!("{brief}");
     } else {
