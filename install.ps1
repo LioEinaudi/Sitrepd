@@ -92,12 +92,20 @@ try {
     throw "SHA-256 entry for '$archive' not found in SHA256SUMS.txt."
   }
 
-  $actualSha = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($archivePath)
+  try {
+    $actualSha = ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+    $sha.Dispose()
+  }
   if ($actualSha -ne $expectedSha) {
     throw "SHA-256 checksum mismatch for '$archive' (expected $expectedSha, got $actualSha)."
   }
 
-  Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $extractDir)
   $extracted = Join-Path $extractDir "$prefix\sitrepd.exe"
   if (-not (Test-Path -LiteralPath $extracted -PathType Leaf)) {
     throw 'Extracted sitrepd.exe was not found in archive.'

@@ -46,7 +46,7 @@ test('install script verifies SHA-256 checksums, installs runnable sitrepd, and 
   if (isWin) {
     execFileSync('powershell', [
       '-NoProfile', '-Command',
-      `Compress-Archive -LiteralPath '${stage}' -DestinationPath '${archivePath}'`,
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${join(work, 'stage')}', '${archivePath}')`,
     ], { windowsHide: true });
   } else {
     execFileSync('tar', ['-czf', archivePath, '-C', join(work, 'stage'), prefix]);
