@@ -15,6 +15,8 @@
 
 [项目任务树（亮色）](project-map.png) · [项目任务树（暗夜）](project-map-dark.png) · [执行画布（亮色）](dashboard.png) · [执行画布（暗夜）](dashboard-dark.png) · [宿主配置与 Skill](./hosts.md) · [事件协议](./protocol.md) · [分批回放](./demo.md) · [验证记录](./verification.md)
 
+[报告问题](https://github.com/LioEinaudi/Sitrepd/issues/new?template=bug_report.yml) · [功能建议](https://github.com/LioEinaudi/Sitrepd/issues/new?template=feature_request.yml) · [分享反馈](https://github.com/LioEinaudi/Sitrepd/issues/14) · [参与贡献](CONTRIBUTING.md)
+
 ## 为什么用 Sitrepd？
 
 日志按时间记录发生过的事，待办清单列出还没做的事。Sitrepd 把每个决策和结果连起来。以帮助中心迁移为例，接手的 Agent 可以看到，按标题匹配时有 6 条链接跳错页面，改用文章编号后，36 条失效链接全部修复。
@@ -371,6 +373,15 @@ npm run test:browser
 浏览器测试优先使用 Playwright 的 Chromium，若缺少其可执行文件则尝试本机 Chrome。两者都未安装时可用 `npx playwright install chromium`，也可显式指定 `SITREPD_BROWSER=chrome`。
 
 两条命令均先构建内嵌 Web 资源的 Rust 程序，在独立临时库和本机随机端口上运行测试。Node SDK 仅用于测试客户端。已记录的测试结果与覆盖边界见[开发自测记录](./verification.md)，宿主 CLI 的配置与连接验证范围见[宿主自测记录](./hosts.md#开发自测范围)。真实客户端联调只证明协议链路，模型自主汇报、真人答复和真人 30 秒阅读效果需单独验证。
+
+## 社区与贡献
+
+欢迎通过中文或英文参与贡献、反馈问题或交流使用体验，也欢迎第一次参与开源的开发者。
+
+- 遇到崩溃或异常行为，请通过[问题报告表单](https://github.com/LioEinaudi/Sitrepd/issues/new?template=bug_report.yml)提交。
+- 有工作流改进或新功能想法，请通过[功能建议表单](https://github.com/LioEinaudi/Sitrepd/issues/new?template=feature_request.yml)说明具体场景。
+- 想分享初次体验、交流任务交接经验或问个简单问题，欢迎在 [Issue #14](https://github.com/LioEinaudi/Sitrepd/issues/14) 留言。
+- 本地开发、测试和提交 PR 的步骤见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## License
 
