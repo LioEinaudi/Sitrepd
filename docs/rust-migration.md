@@ -1,6 +1,6 @@
 # Sitrepd single-binary architecture and v0.3.0 cutover
 
-Rust is the sole backend in v0.3.0. The CLI, HTTP service, managed daemon, MCP adapter and replay client all run from `sitrepd`. The TypeScript canvas is compiled once and embedded with the static assets, demos and reporting Skill. The local Git tag `v0.2.0-dual-archive` at `7b865fb` preserves the retired TypeScript service, differential tests and [paired benchmark](benchmark.md).
+Rust became the sole backend in v0.3.0, consolidating Sitrepd into one native executable. That binary bundles the HTTP service, CLI, managed daemon, MCP adapter, replay client, compiled TypeScript canvas, demo data, and reporting Skill. The local Git tag `v0.2.0-dual-archive` preserves the retired TypeScript service, differential tests and [paired benchmark](benchmark.md).
 
 ## Build and run
 
@@ -18,8 +18,8 @@ To build from source, use Rust stable, a C compiler for bundled SQLite and Node.
 
 ## Upgrade from v0.2.0
 
-1. Pause writes. Keep a [cold backup](../README.md#cold-backup--restore) of the database with any WAL sidecars. Protect the existing `write.token`. Keep each workspace's `.sitrepd/current.json` in place.
-2. Stop foreground servers in their original terminal. A managed instance can be stopped with the old CLI before replacing a locked executable. Install the new binary and point [MCP hosts](hosts.md#configure-the-mcp-adapter) to `sitrepd` with `mcp` as the first argument. Pass options as separate arguments. Use `--auto-start` only for opt-in startup on writes.
+1. Pause writes. Stop the old managed service with `sitrepd down` or press `Ctrl+C` in the foreground terminal. Keep a [cold backup](operations.md#cold-backup--restore) of the database with any WAL sidecars. Protect the existing `write.token`. Keep each workspace's `.sitrepd/current.json` in place.
+2. Install the new binary and point [MCP hosts](hosts.md#configure-the-mcp-adapter) to `sitrepd` with `mcp` as the first argument. Pass options as separate arguments. Use `--auto-start` only for opt-in startup on writes.
 3. Run `sitrepd restart` and `sitrepd status` with the same port and data directory as before. The new service reuses the v1 database and credential. No schema conversion or re-import is required. Both `status` and `up` suggest a restart if the version or build is missing or different.
 4. Run `sitrepd install-skill --all`, then `sitrepd init` in each tracked repository. Reopen host sessions and refresh the browser. Check the latest task version with `sitrepd resume --compact` before resuming reports.
 
@@ -58,4 +58,4 @@ node benchmarks/scripts/bench.mjs --smoke
 
 Cargo runs native unit and process tests. Node's test runner drives the executable, exercises Web logic and checks archived synthetic v0.2.0 payloads, snapshots, MCP contracts and handoff outputs. `SITREPD_BIN` selects a test executable built from the same sources. The standalone test copies one executable to a temporary directory and removes external tools from PATH. Playwright uses the same service and embedded assets. See the [test record](verification.md) and [benchmark instructions](../benchmarks/README.md).
 
-[CI](../.github/workflows/ci.yml) defines Ubuntu, macOS and Windows checks. The [release workflow](../.github/workflows/release.yml) builds Linux x86-64, Apple Silicon and Windows x86-64 archives, verifies the extracted files and combines SHA-256 checksums. Manual runs produce artifacts. Only a pushed `v*` tag publishes a GitHub Release.
+[CI](../.github/workflows/ci.yml) defines Ubuntu, macOS and Windows checks. The [release workflow](../.github/workflows/release.yml) builds Linux and macOS archives for both x86-64 and ARM64, plus a Windows x86-64 archive, verifies the extracted files and combines SHA-256 checksums. Manual runs produce artifacts. Only a pushed `v*` tag publishes a GitHub Release.

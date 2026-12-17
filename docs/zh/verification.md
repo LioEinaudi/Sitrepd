@@ -2,6 +2,10 @@
 
 # Sitrepd 画布与服务验证记录
 
+## Sitrepd v0.3.1 验证
+
+2026-12-17 在 Windows x64 本机验证 v0.3.1 时，`npm test` 通过了 40 项 Rust 单元测试、3 项生命周期测试和 140 项 Node 测试，`npm run test:browser` 通过了全部 27 项浏览器测试。下文保留的[v0.3.0](#sitrepd-v030-验证) 和 Phase 3 数据仅作历史记录。
+
 ## [Sitrepd v0.3.0 验证](../rust-migration.md#verification-commands)
 
 2026-12-17 在 Windows x64 本机执行，使用临时数据目录和非默认回环端口，无跳过。
@@ -11,7 +15,7 @@
 | `npm run build` | 成功生成内嵌 Web 模块、演示和 Skill 的 Rust Release 程序 |
 | `cargo fmt` 与全目标 Clippy | 通过，警告视为错误 |
 | `npm test` | 34 项原生单测、3 项生命周期测试、130 项 Node 测试全部通过 |
-| `npm run test:browser` | 27 项 Playwright 测试通过，使用程序内嵌的画布 |
+| `npm run test:browser` | 27 项 Playwright 测试通过，使用程序内嵌的画布（优先 Playwright Chromium，缺失时回退本机 Chrome，可用 `SITREPD_BROWSER=chrome` 指定） |
 | `node benchmarks/scripts/bench.mjs --smoke` | 通过，包含共享任务与独立任务的写入回读 |
 
 [兼容性测试](../../rust/tests/compat.test.mjs)使用 v0.2.0 合成样本，验证停机副本接管、旧快照恢复、幂等、事件载荷字节和错误契约。[独立运行测试](../../rust/tests/standalone.test.mjs)只复制可执行文件，将 PATH 限制为临时目录，逐字节比对 Web 资源和已安装的 Skill。并发启动回归测试连续 30 轮通过。[CI 矩阵](../../.github/workflows/ci.yml)配置了三个系统，此处结果仅覆盖本机 Windows。
@@ -50,15 +54,15 @@
 - [交接测试](../../tests/handoff.test.ts)覆盖 Git worktree 忽略规则、Markdown 与 JSON 交接单（`resume`），以及死胡同路径。
 - [MCP 测试](../../tests/mcp.test.ts)覆盖可选自举与默认不自举行为，并验证协议校验。
 - [项目布局测试](../../tests/project-layout.test.ts)覆盖 L1 项目任务树布局。
-- [演示与文档测试](../../tests/demo-docs.test.ts)覆盖两套独立 4 任务 24 条报告演示样例与文档一致性检查。
+- [演示与文档测试](../../tests/demo-docs.test.ts)核对包信息、两份协议示例与各自的首条演示事件、中英文 README 的亮暗截图及尺寸。[CLI 测试](../../tests/cli.test.ts)核验每套演示的 4 个任务和 24 条简报。
 - [布局测试](../../tests/layout.test.ts)检查并列起点对齐、同一路径内水平相连、汇总节点在所有结果右侧、两个箭头分开落点。另测交错汇报、跨阶段、嵌套、多路折叠、尚无胜出结果和 16,000 层单子链。深链仅验证算法。
-- [交错布局测试](../../tests/interleaved.ts)验证脱敏 25 条四路交错样例，共 8 个阶段框，7 个单行框在 1440px / 390px 视口宽度下分别为 230px / 176px（缩放前），单节点高度小于多行框的三分之一，零节点重叠。
+- [浏览器测试](../../tests/browser.ts)验证[脱敏的 25 条四路交错样例](../../tests/interleaved.ts)，共 8 个阶段框，7 个单行框在 1440px / 390px 视口宽度下分别为 230px / 176px（缩放前），单节点高度小于多行框的三分之一，零节点重叠。
 - [浏览器测试](../../tests/browser.ts)覆盖 L1 读取任务摘要零详情请求、任务预览、项目与任务抽屉、搜索、项目面包屑、两次 `Esc`、独立任务深链与迟到的响应。按实际节点包围盒和 SVG 端点核对连线，宽度覆盖 320、390、461、540、560、561、639、640、768、1024、1440 px，节点无重叠。验证第 14 条续播至第 15 条、阶段跳转、折叠与恢复、节点详情方案及结果跳转、四向键盘漫游、拖拽、触控、滚轮缩放、聚焦滤镜和 56 个节点的小地图。Playwright 还覆盖滚轮、拖动、两端箭头、语言切换与持久化、选中与折叠和镜头保留，以及 Summary 与可选 Description。Web 用例覆盖 XSS 防护、详情展示、深链接、健康检查、manifest 和图标。Chrome 安装资格检查无错误，未执行实际安装。
-- 浏览器模拟跨年回执检查时间与[分支耗时](../../tests/timing.test.ts)。切换系统和手动主题后核对配色与持久化。复制测试截获页面的 Clipboard API 参数并核对证据原文，不写系统剪贴板。含 HTML 和文件路径的字段按纯文本展示。
+- [时间测试](../../tests/timing.test.ts)检查跨年时间和分支耗时。[浏览器测试](../../tests/browser.ts)还核对主题切换与持久化，截获 Clipboard API 调用以核对复制的证据原文，并验证 HTML 和文件路径按纯文本展示。
 - 暂缓版本 9 的详情响应，在第 8 条画面点击已读，确认第 9 条仍未读。另测不同浏览器隔离、冷备恢复与相同序号的新分支，区分服务断线和 Agent 静默，终态不报静默。
 - [CLI](../../tests/cli.test.ts)核对默认完整回放和分批续播。[MCP 集成](../../tests/integration.test.ts)逐条核对回执、扩展字段、重启、冲突、幂等与最终验收。[旧版样例](../../tests/fixtures/legacy.ndjson)保留不传扩展字段的提问与答复流程。
 - [并发测试](../../tests/load.test.ts)使用两个客户端交叉写入 10 项任务，每项 100 条。成功 1,000 次，失败 0 次，额外 POST 0 次。逐任务读回并核对连续序号。[HTTP](../../tests/http.test.ts)和[存储测试](../../tests/store.test.ts)覆盖严格字段校验、`start` 的 `project`/`parent_task` 校验（跨项目或缺失父任务返回 `409 INVALID_PARENT_TASK`）、未迁移 `user_version=1` 旧快照、无效父节点、失败和取消、丢回执、回滚、锁等待与冷备恢复。
 
-## 未纳入本轮记录的范围
+## 本地验证范围
 
-本轮未实测 Linux 与 macOS 运行环境、实际 SSH 连接、Edge 浏览器和实际安装过程。本轮也未实测真实模型自主执行、真人答复或 30 秒阅读效果。宿主配置与连接记录见[接入说明](./hosts.md#开发自测范围)。
+本地未实测 Linux 与 macOS 运行环境、实际 SSH 连接、Edge 浏览器和实际安装过程。本地也未实测真实模型自主执行、真人答复或 30 秒阅读效果。宿主配置与连接记录见[接入说明](./hosts.md#开发自测范围)。

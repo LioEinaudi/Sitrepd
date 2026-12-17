@@ -1,0 +1,37 @@
+English | [简体中文](zh/canvas.md)
+
+# Canvas Guide & Extensibility
+
+The embedded web UI provides a read-only browser view organized into three levels. **L1 Project Task Map** shows relationships across tasks, **L2 Execution Canvas** displays stages, branches, and merges, and **L3 Node Inspector** shows a selected event along with its evidence when present.
+
+## Controls & Navigation
+
+| Surface | Interaction |
+|---|---|
+| **Project Task Map (L1)** | Click any task card to enter its **Execution Canvas** (L2). Click the eye button or right-click a card to preview its goal, parent task, stage and node counts, issue counts, next step, or evidence. |
+| **Execution Canvas (L2)** | Drag blank space to pan, scroll wheel zooms around cursor, and two-finger pinch zooms on touchscreens (`22%–220%`). Double-click blank space to fit the full graph. |
+| **Nodes & Node Inspector (L3)** | Click a node to inspect **Summary** (`text`), optional **Description** (`detail`), self-reported `files` (rendered as plain text), duration, and `next`, or copy verification `evidence`. Inside a branching node's comparison list, click an option or sub-agent title to jump to its start or click its result to jump to the endpoint. |
+| **Deep Links & Standalone Window** | Use `/?project=<name>` for a Project Task Map, `/?project=<name>&task=<id>` for a task canvas, or legacy `/?task=<id>` (`task` always takes precedence, and tasks without a project belong to **Standalone**). A local web manifest lets Chrome and Edge install the app as a standalone desktop window without promising offline caching. |
+| **Keyboard** | With the **Node Inspector** open, press `←` / `→` to step sequentially by report sequence and `↑` / `↓` to jump across adjacent parallel lanes. `Esc` dismisses an open popover, drawer, or inspector first. With these closed, press `Esc` to fit the graph and again to return to L1 when the project breadcrumb is available. |
+| **Top-Left HUD** | Click the menu button or press `Ctrl+B` / `⌘B` to toggle the **Projects & tasks** drawer (expand or collapse by project, click a project title for its task map, click a task row directly for its canvas, with legacy and ungrouped tasks under **Standalone**). In L2, click the project breadcrumb to return to the Project Task Map. Click the title for overview details, and click the unread badge (`+N new ✓`) to mark rendered nodes read. |
+| **Top-Right HUD** | Click `EN / 中` to switch UI language (follows browser language on first open, persists in `sitrepd:lang`, never translates agent text). In L2, open **Problems** or **Decisions** and click any row to locate its node. Click the gear icon to reorder or toggle modules or enable **Q&A**. Light/dark theme follows the OS by default and remembers manual toggles per browser. |
+| **Bottom-Left HUD** | Click Sitrepd to open the built-in shortcut guide. |
+| **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight troubleshooting & decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
+| **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
+
+## Stages, Durations & Live Polling
+
+- **Stages & Durations** — Stage frames group consecutive main events by `subtopic`, falling back to legacy `session`, then the default stage (`默认阶段`). An unnamed stage and an adjacent explicit `默认阶段` share a frame. Branches stay in their parent's frame, even after the main task moves on. Parentless `subagent` reports join the current frame. Both keep their own `subtopic`. Each dashed frame shows a name and time range. Non-overlapping branches reuse lanes. The browser shows server receipt times in local time, including years across calendar boundaries and seconds in the Node Inspector. `⏱` measures time from a `problem` or dispatch node to its `resolve` or latest branch event.
+- **Read Cursors** — Marking read commits only the version currently rendered on screen, so in-flight arrivals remain unread. Cursors are scoped per origin, `task_id`, and `started_at` (automatically reconciling if an older backup is restored). Inspecting nodes, switching tasks, or refreshing never advances the read cursor.
+- **Live Polling & Disconnects** — The UI polls `/api/tasks` about 2 seconds after each completed poll, fetches incremental events via `after_seq`, keeps the last rendered graph visible while reconnecting after disconnects, and displays a silence banner when a `running` or `waiting` task exceeds `--stale-seconds` without mutating the last self-reported status.
+
+## Adding a Read-Only Module
+
+To add a custom read-only HUD module:
+
+1. Follow [`web/decisions.ts`](../web/decisions.ts) as a template and render all user-supplied fields via DOM text nodes (never raw HTML).
+2. Register the module and its default visibility in [`web/registry.ts`](../web/registry.ts).
+3. Add the compiled module filename without extension to `scripts!` in [`rust/src/assets.rs`](../rust/src/assets.rs).
+4. Run `npm run build:rust`, replace the executable, restart the service, and refresh the browser.
+
+Hiding a module in the UI never deletes its underlying event history.
