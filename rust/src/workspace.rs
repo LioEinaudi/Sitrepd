@@ -207,7 +207,7 @@ fn exclude_pointer(root: &Path) -> Result<()> {
 }
 
 const INVALID: &str =
-    "工作区 .sitrepd/current.json 无效，请用 sitrepd-rust use <task_id> 重新绑定。";
+    "工作区 .sitrepd/current.json 无效，请用 sitrepd use <task_id> 重新绑定。";
 
 pub fn pointer(root: &Path) -> Result<Option<Pointer>> {
     let dir = root.join(".sitrepd");

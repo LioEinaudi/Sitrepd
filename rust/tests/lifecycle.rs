@@ -35,7 +35,7 @@ impl Fixture {
     }
 
     fn command(&self, action: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sitrepd-rust"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sitrepd"));
         let dir = self.dir.path();
         cmd.current_dir(dir).env_clear();
         for key in ["PATH", "SystemRoot", "WINDIR"] {

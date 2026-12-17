@@ -50,7 +50,7 @@ pub async fn run(argv: &[String]) -> Result<()> {
     let to = args.get("to").map(positive).transpose()?;
     ensure!(
         args.pos.len() == 1 && to.is_none_or(|t| from <= t),
-        "用法 sitrepd-rust replay demo/fusion.ndjson [--from 1 --to 15] [--port 4317 --data-dir 目录]"
+        "用法 sitrepd replay demo/fusion.ndjson [--from 1 --to 15] [--port 4317 --data-dir 目录]"
     );
     let ep = Endpoint::resolve(args.get("port"), args.get("data-dir"), None)?;
     let file =

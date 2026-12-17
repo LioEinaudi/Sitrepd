@@ -102,7 +102,7 @@ pub fn init(args: &[String]) -> Result<()> {
     let options = Args::parse(args, &["workspace"], &["agents", "claude", "dry-run"])?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd-rust init [--workspace 目录] [--agents] [--claude] [--dry-run]"
+        "用法 sitrepd init [--workspace 目录] [--agents] [--claude] [--dry-run]"
     );
     let root = workspace::tracking_root(options.get("workspace"))?;
     let mut plans = Vec::new();
@@ -146,7 +146,7 @@ pub fn untrack(args: &[String]) -> Result<()> {
     let options = Args::parse(args, &["workspace", "port", "data-dir"], &[])?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd-rust untrack [--workspace 目录] [--port 4317] [--data-dir 目录]"
+        "用法 sitrepd untrack [--workspace 目录] [--port 4317] [--data-dir 目录]"
     );
     let error = "请指定有效的 --port 和 --data-dir。";
     let port = options

@@ -163,9 +163,9 @@ pub fn service_hint(endpoint: &Endpoint) -> Option<String> {
 
 fn follow_up(task: &Value, options: &str, compact: bool) -> Value {
     let mut command = if compact {
-        "sitrepd-rust start --prompt"
+        "sitrepd start --prompt"
     } else {
-        "sitrepd-rust start \"<新目标>\""
+        "sitrepd start \"<新目标>\""
     }
     .to_owned();
     if let Some(name) = task["project"].as_str() {
@@ -177,7 +177,7 @@ fn follow_up(task: &Value, options: &str, compact: bool) -> Value {
     }
     command.push_str(options);
     json!({"parent_task":task["task_id"],"project":task["project"],"command":command,
-        "untrack_command":format!("sitrepd-rust untrack{options}")})
+        "untrack_command":format!("sitrepd untrack{options}")})
 }
 
 fn handoff(task: &Value, options: &str, compact: bool) -> Result<String> {
@@ -206,7 +206,7 @@ fn handoff(task: &Value, options: &str, compact: bool) -> Result<String> {
         "--actor \"<your-agent>\" --next \"<下一步>\""
     };
     Ok(format!(
-        "sitrepd-rust {action} --task={id} {suffix}{options}"
+        "sitrepd {action} --task={id} {suffix}{options}"
     ))
 }
 
@@ -438,7 +438,7 @@ impl<'a> History<'a> {
         }
         if !full && self.events.len() > 30 {
             brief["notice"] =
-                "事件较多，跨 Agent 接力推荐使用 `sitrepd-rust resume --compact` 降低上下文占用。"
+                "事件较多，跨 Agent 接力推荐使用 `sitrepd resume --compact` 降低上下文占用。"
                     .into();
         }
         brief["adopted"] = groups
@@ -460,9 +460,9 @@ impl<'a> History<'a> {
     fn compact(&self, brief: &mut Value, limit: usize, options: &str) {
         let id = string(brief, "task_id");
         let full = if id.starts_with('-') {
-            format!("sitrepd-rust resume --full{options} -- {id}")
+            format!("sitrepd resume --full{options} -- {id}")
         } else {
-            format!("sitrepd-rust resume {id} --full{options}")
+            format!("sitrepd resume {id} --full{options}")
         };
         let mut groups = Map::new();
         let mut milestones = Vec::new();

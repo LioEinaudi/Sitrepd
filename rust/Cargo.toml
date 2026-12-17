@@ -1,6 +1,6 @@
 [package]
-name = "sitrepd-rust"
-version = "0.2.0"
+name = "sitrepd"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -36,3 +36,6 @@ nix = { version = "0.30", features = ["signal"] }
 
 [build-dependencies]
 sha2 = "0.10"
+
+[profile.release]
+strip = "symbols"
