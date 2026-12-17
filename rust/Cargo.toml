@@ -1,6 +1,7 @@
 [package]
 name = "sitrepd"
 version = "0.3.0"
+license = "MIT"
 edition = "2024"
 publish = false
 
