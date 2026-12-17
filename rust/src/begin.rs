@@ -244,14 +244,9 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     let id = task_id(root, opts.get("request-id"));
     event["task_id"] = json!(id);
     let event = parse_event(&event)?;
-    let receipt = client.report(&event).await?;
-    let duplicate = receipt["duplicate"] == true;
-    let previous = pointer.as_ref().map(|p| p.task_id.as_str());
-    // A delayed retry must never overwrite a later unrelated binding.
-    let bind = intent != "parallel" && (!duplicate || previous == Some(&id));
     let flags = resume::location(&client.endpoint, Some(root), true);
-    let accepted = |error: &str, recovery: &str| {
-        let mut result = response("reported");
+    let recover = |action: &str, error: &str, recovery: &str| {
+        let mut result = response(action);
         result["diagnostic"] = error.into();
         result["task_id"] = json!(id);
         result["commands"] = json!([
@@ -260,6 +255,27 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
         ]);
         result
     };
+    let receipt = match client.report(&event).await {
+        Ok(receipt) => receipt,
+        Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
+            // The write may have committed. Keep the original identity even
+            // for a generated UUID, without claiming success or rebinding.
+            let mut out = recover(
+                "error",
+                "Start delivery unconfirmed. Check this task ID before retrying to avoid a duplicate.",
+                "resume --compact",
+            );
+            out["code"] = err.code.into();
+            out["event_id"] = event["event_id"].clone();
+            out["base_version"] = event["base_version"].clone();
+            return Ok(out);
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let duplicate = receipt["duplicate"] == true;
+    let previous = pointer.as_ref().map(|p| p.task_id.as_str());
+    // A delayed retry must never overwrite a later unrelated binding.
+    let bind = intent != "parallel" && (!duplicate || previous == Some(&id));
     if bind && !duplicate {
         let pointer = Pointer {
             task_id: id.clone(),
@@ -270,7 +286,8 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
             subtopic: event["subtopic"].as_str().map(str::to_owned),
         };
         if lock.save_pointer(&pointer).is_err() {
-            return Ok(accepted(
+            return Ok(recover(
+                "reported",
                 "Task created but binding failed. Verify the workspace before retrying with use.",
                 "use",
             ));
@@ -279,7 +296,8 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     let Ok(task) = client.get(&id, None).await else {
         // An acknowledged write needs only a read. Rebinding here would
         // displace unrelated work for parallel starts or delayed retries.
-        let mut out = accepted(
+        let mut out = recover(
+            "reported",
             "Report accepted. Check the service and resume by ID.",
             "resume --compact",
         );

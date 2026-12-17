@@ -53,6 +53,8 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 When retrying explicit `new` or `parallel` calls, pass the same workspace, service, `--request-id`, and payload so Sitrepd deduplicates via the start event.
 
+If `action` is `error` and `code` is `DELIVERY_UNCONFIRMED`, the service may have created the task. The response preserves `task_id`, `event_id`, and `base_version`. Run the suggested `doctor` and `resume --compact` commands to check that ID before retrying. Without a `--request-id`, a fresh start can create a duplicate.
+
 `sitrepd doctor` and `sitrepd status` inspect settings, pointer, task, daemon version and build, instructions, installed hook configuration, and suggested commands without starting the service. If `continue` or `follow-up` has no binding, or if a pointer is invalid, a task is missing, or endpoints mismatch, run `sitrepd doctor`, then bind a verified task ID with `sitrepd use` or clear the stale pointer with `sitrepd untrack`. Never infer ownership from the service list.
 
 A legacy pointer works with `begin` without creating a config. A `follow-up` against a running task returns `requires_terminal`. For a `duplicate` retry, check `bound`. A late retry leaves newer bindings intact. If `reported` signals a successful write followed by a binding or read failure, verify the task with `diagnostic` and `commands`. An `error` indicates an operation failed.

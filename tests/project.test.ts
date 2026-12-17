@@ -186,39 +186,71 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
   assert.equal((await begin('follow-up')).handoff.parent_task, next.task_id);
 });
 
-test('failed read after an accepted parallel start never suggests replacing the waiting binding', async t => {
-  const { client, pointer, begin, enable, cli } = await fixture(t);
-  await enable();
-  const main = await begin();
-  await cli('ask', 'Proceed?', '--next', 'Wait', '--event-id', 'confirm');
+async function unreliableService(t: TestContext, client: TestClient, drop: (path: string) => boolean) {
   const port = await freePort();
   const relay = createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url?.startsWith('/api/tasks/') && req.url !== '/api/tasks/' + main.task_id) {
-      res.writeHead(503).end('{}');
-      return;
-    }
     const response = await fetch(client.url.slice(0, -1) + req.url, req.method === 'POST' ? {
       method: 'POST', body: await text(req),
       headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
     } : {});
     const body = await response.json();
     if (req.url === '/api/health') body.port = port;
-    res.writeHead(response.status).end(JSON.stringify(body));
+    if (drop(req.url!)) res.writeHead(503).end('{}');
+    else res.writeHead(response.status).end(JSON.stringify(body));
   }).listen(port, '127.0.0.1');
   await once(relay, 'listening');
-  try {
-    writeFileSync(pointer, JSON.stringify({ ...json(pointer), port }));
-    const saved = read(pointer);
-    const result = await begin('parallel', 'Codex', '--port', String(port));
-    assert.equal(result.action, 'reported');
-    assert.equal(result.bound, false);
-    assert.equal((await client.get(result.task_id)).status, 'running');
-    assert.equal(read(pointer), saved);
-    assert.ok(result.commands.every((c: string) => /^sitrepd (doctor|resume --compact) /.test(c)));
-    assert.ok(result.commands[1].endsWith(' -- ' + result.task_id));
-  } finally {
-    relay.close();
-  }
+  t.after(() => { relay.close(); });
+  return port;
+}
+
+test('begin preserves the start identity for read-only recovery when every receipt is lost', async t => {
+  const { client, pointer, begin, enable, cli, endpoint, dataDir } = await fixture(t);
+  await enable();
+  await cli('up', '--no-open', ...endpoint);
+  let receipts = 0;
+  const port = await unreliableService(t, client, path => {
+    if (path !== '/api/events') return false;
+    receipts++;
+    return true;
+  });
+  const result = await begin('auto', 'Codex', '--port', String(port));
+  assert.equal(receipts, 3);
+  const tasks = await client.list();
+  assert.equal(tasks.length, 1);
+  assert.equal(result.task_id, tasks[0].task_id);
+  assert.equal(result.action, 'error');
+  assert.equal(result.code, 'DELIVERY_UNCONFIRMED');
+  assert.equal(result.event_id, 'begin');
+  assert.equal(result.base_version, 0);
+  assert.equal(result.bound, false);
+  assert.equal(result.status, null);
+  assert.equal(existsSync(pointer), false);
+  assert.match(result.commands[0], /^sitrepd doctor --json /);
+  assert.ok(result.commands[1].startsWith('sitrepd resume --compact --port ' + port + ' '));
+  assert.ok(result.commands[1].endsWith(' -- ' + result.task_id));
+  const brief = JSON.parse(await cli('resume', '--compact', '--json', '--port', String(port),
+    '--data-dir', dataDir, '--', result.task_id));
+  assert.equal(brief.task_id, result.task_id);
+  assert.equal(brief.base_version, 1);
+  assert.equal(existsSync(pointer), false);
+});
+
+test('failed read after an accepted parallel start never suggests replacing the waiting binding', async t => {
+  const { client, pointer, begin, enable, cli } = await fixture(t);
+  await enable();
+  const main = await begin();
+  await cli('ask', 'Proceed?', '--next', 'Wait', '--event-id', 'confirm');
+  const port = await unreliableService(t, client,
+    path => path.startsWith('/api/tasks/') && path !== '/api/tasks/' + main.task_id);
+  writeFileSync(pointer, JSON.stringify({ ...json(pointer), port }));
+  const saved = read(pointer);
+  const result = await begin('parallel', 'Codex', '--port', String(port));
+  assert.equal(result.action, 'reported');
+  assert.equal(result.bound, false);
+  assert.equal((await client.get(result.task_id)).status, 'running');
+  assert.equal(read(pointer), saved);
+  assert.ok(result.commands.every((c: string) => /^sitrepd (doctor|resume --compact) /.test(c)));
+  assert.ok(result.commands[1].endsWith(' -- ' + result.task_id));
 });
 
 test('legacy bindings, invalid pointers and a shared service never imply ownership', async t => {

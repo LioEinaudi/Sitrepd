@@ -53,6 +53,8 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 重试显式 `new` 或 `parallel` 时，只要工作区、服务、`--request-id` 与载荷一致，就会通过 start 事件去重。
 
+如果 `action` 为 `error` 且 `code` 为 `DELIVERY_UNCONFIRMED`，服务端可能已经建单。返回结果会保留 `task_id`、`event_id` 和 `base_version`。重试前，请先按提示执行 `doctor` 和 `resume --compact`，核实该任务是否存在。未指定 `--request-id` 时，直接重试可能重复建单。
+
 `sitrepd doctor` 与 `sitrepd status` 检查配置、指针、任务、守护进程版本与构建信息、指令文件、已安装的 Hook 配置和建议命令，不启动服务。若遇到 `continue` 或 `follow-up` 缺少绑定、指针损坏、任务不存在或端点不匹配，先执行 `sitrepd doctor`，再通过 `sitrepd use` 绑定已确认的任务 ID，或用 `sitrepd untrack` 清理失效绑定，不要根据服务列表猜测任务归属。
 
 仅有旧指针时，`begin` 可继续交接，不会自动创建配置。`follow-up` 遇到运行中的任务返回 `requires_terminal`。重试返回 `duplicate` 时核对 `bound`，旧请求不会覆盖较新的绑定。`reported` 表示已收到建单回执，但绑定或读取失败，请按 `diagnostic` 和 `commands` 核实任务。`error` 表示操作失败。
