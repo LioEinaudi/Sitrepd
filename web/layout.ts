@@ -76,7 +76,7 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
     const parent = node.parent && tracks.get(node.parent);
     if (node.parent && (!parent || folded.has(node.parent.event.event_id))) continue;
     const tile = { node, x: 0, y: 0, width, height };
-    if (collapsed) tile.height = narrow ? 72 : 92;
+    if (collapsed) tile.height = narrow ? 108 : 132;
     const stage: Stage = parent?.stage ?? { tracks: [], index: stages.length, right: 0 };
     if (!parent) stages.push(stage);
     const track = { tile, parent, stage, lanes: 0, cursor: 0 };
