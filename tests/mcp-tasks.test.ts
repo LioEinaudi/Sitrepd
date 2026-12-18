@@ -39,20 +39,17 @@ async function fixture(t: TestContext, count = 1) {
   return { clients, workspace, cli, call, start, http: new TestClient({ dataDir, port }) };
 }
 
-test('tools/list preserves the archived first page and exposes task tools on the next page', async t => {
+test('tools/list returns all five tools in one response', async t => {
   const { clients: [client] } = await mcpFixture(t, 1);
-  const first = await client.listTools();
-  assert.deepEqual(first.tools, JSON.parse(await readFile('tests/fixtures/v0.2.0-tools.json', 'utf8')));
-  assert.ok(first.nextCursor);
-  const second = await client.listTools({ cursor: first.nextCursor });
-  assert.equal(second.nextCursor, undefined);
-  await assert.rejects(client.listTools({ cursor: 'invalid-cursor' }), { code: -32602 });
-  assert.deepEqual(second.tools.map(tool => tool.name).sort(), ['begin_task', 'get_handoff', 'report_update']);
-  for (const tool of second.tools) assert.equal(tool.inputSchema.additionalProperties, false);
-  const update = second.tools.find(tool => tool.name === 'report_update')!.inputSchema;
+  const result = await client.listTools();
+  assert.ok(!('nextCursor' in result));
+  const { tools } = result;
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['begin_task', 'get_handoff', 'get_task', 'report_event', 'report_update']);
+  for (const tool of tools) assert.equal(tool.inputSchema.additionalProperties, false);
+  const update = tools.find(tool => tool.name === 'report_update')!.inputSchema;
   assert.ok(update.required?.includes('actor'));
   assert.ok(!update.required?.includes('base_version') && !update.required?.includes('event_id'));
-  assert.equal(second.tools.find(tool => tool.name === 'get_handoff')!.annotations?.readOnlyHint, true);
+  assert.equal(tools.find(tool => tool.name === 'get_handoff')!.annotations?.readOnlyHint, true);
 });
 
 test('begin_task serializes competing goals and honors explicit intent and opt-out', async t => {
