@@ -25,7 +25,7 @@ use crate::{
 pub(crate) fn decode_options(args: &mut [String]) -> Result<()> {
     for arg in args.iter_mut().take_while(|arg| arg.as_str() != "--") {
         if let Some((name, token)) = arg.split_once("-b64=")
-            && matches!(name, "--data-dir" | "--workspace" | "--project")
+            && matches!(name, "--data-dir" | "--workspace" | "--project" | "--actor")
             && !token.is_empty()
         {
             let value = String::from_utf8(URL_SAFE_NO_PAD.decode(token)?)?;
@@ -216,18 +216,28 @@ async fn submit(
     unreachable!()
 }
 
-pub(crate) fn prompt(command: &str) -> Result<(String, String, String)> {
+pub(crate) fn prompt(command: &str, actor: Option<&str>) -> Result<(String, String, String)> {
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
+    let mut first = true;
     let mut read = |label: &str| -> Result<String> {
         if stdin.is_terminal() {
             eprint!("{label} > ");
         }
-        lines
+        let mut value = lines
             .next()
             .transpose()?
-            .filter(|s| valid_text(s, usize::MAX))
-            .with_context(|| format!("--prompt 缺少{label}，未提交。"))
+            .with_context(|| format!("--prompt 缺少{label}，未提交。"))?;
+        // PowerShell may prefix the input stream with a UTF-8 signature.
+        if first && value.starts_with('\u{feff}') {
+            value.remove(0);
+        }
+        first = false;
+        ensure!(
+            valid_text(&value, usize::MAX),
+            "--prompt 缺少{label}，未提交。"
+        );
+        Ok(value)
     };
     let content = match command {
         "answer" => "用户的真实答复",
@@ -235,7 +245,10 @@ pub(crate) fn prompt(command: &str) -> Result<(String, String, String)> {
         _ => "阶段进展",
     };
     Ok((
-        read("上报者")?,
+        match actor {
+            Some(name) => name.to_owned(),
+            None => read("上报者")?,
+        },
         read(content)?,
         read(if command == "start" {
             "第一步"
@@ -279,8 +292,8 @@ fn report_options(command: &str, args: &[String]) -> Result<Args> {
     let opts = Args::parse(args, &strings, &flags)?;
     if opts.has("prompt") {
         ensure!(
-            opts.pos.is_empty() && !opts.has("actor") && !opts.has("next"),
-            "--prompt 不能同时指定文本、--actor 或 --next。"
+            opts.pos.is_empty() && !opts.has("next"),
+            "--prompt 不能同时指定文本或 --next。"
         );
     }
     ensure!(
@@ -305,7 +318,10 @@ fn base_version(start: bool, value: Option<&str>) -> Result<Option<u64>> {
 async fn report(command: &str, args: &[String]) -> Result<()> {
     let start = command == "start";
     let opts = report_options(command, args)?;
-    let prompted = opts.has("prompt").then(|| prompt(command)).transpose()?;
+    let prompted = opts
+        .has("prompt")
+        .then(|| prompt(command, opts.get("actor")))
+        .transpose()?;
     let fixed = base_version(start, opts.get("base-version"))?;
     let target = pinned(opts.get("task"), start)?;
     if let Some(agent) = opts.get("subagent") {
@@ -570,9 +586,13 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
             && if rebind {
                 !opts.pos.is_empty() && !as_json && mode == Mode::Default
             } else {
-                !opts.has("actor") && !opts.has("subtopic")
+                (!opts.has("actor") || compact) && !opts.has("subtopic")
             },
-        "用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--compact [--recent N] | --full] [--json]"
+        "用法 sitrepd use <task_id> 或 sitrepd resume [task_id] [--compact [--recent N] [--actor 名称] | --full] [--json]"
+    );
+    ensure!(
+        opts.get("actor").is_none_or(|name| valid_text(name, 64)),
+        "无效的 --actor。"
     );
     let ws = opts.get("workspace");
     let target = pinned(opts.pos.first().map(String::as_str), false)?;
@@ -634,6 +654,9 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         workspace.as_deref(),
         mode,
     )?;
+    if let Some(actor) = opts.get("actor") {
+        resume::pin_actor(&mut brief, actor);
+    }
     if mode == Mode::Full {
         // Transfer the complete stream without cloning its payloads again.
         brief["events"] = task["events"].take();

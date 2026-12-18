@@ -16,7 +16,7 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--no-bind] [--open]` | 按需拉起服务，永远忽略 `SITREPD_TASK`，仅显式传 `--task` 时指定 ID，否则总是新建，可选归入项目或关联前置任务，并绑定 `.sitrepd/current.json`。并行任务传 `--no-bind` 与新 `--task` 保留主绑定 |
 | `sitrepd use <task_id> [--actor <名>] [--subtopic <阶段>]` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
-| `sitrepd resume [task_id] [--compact\|--full] [--recent <1-20>] [--json]`（别名 `brief`） | 只读输出阶段简报，不创建任务。用 `--compact` 获取按重要性筛选的交接摘要与唯一命令块，用 `--full` 按顺序查看全部事件 |
+| `sitrepd resume [task_id] [--compact [--recent <1-20>] [--actor <name>]\|--full] [--json]`（别名 `brief`） | 只读输出阶段简报，不创建任务。用 `--compact` 获取按重要性筛选的交接摘要与唯一命令块，用 `--full` 按顺序查看全部事件 |
 | `sitrepd progress\|problem\|decision\|ask <文本> --next <步骤>` | 提交阶段成果、关键问题、关键决策或人工提问（`--subagent` 仅允许用于 `progress`/`problem`/`decision`/`resolve`） |
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
@@ -31,27 +31,30 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 ```text
 sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--hooks] [--dry-run]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
-sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--open|--no-open] --json
-sitrepd hook session-start [--workspace <dir>] [--managed-v1]
+sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
+sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
 sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 ```
 
-`sitrepd enable` 写入 `.sitrepd/config.json` 并更新 `AGENTS.md` 与 `CLAUDE.md` 中的围栏规则（默认同时更新，可用 `--agents` 或 `--claude` 筛选），不创建任务也不启动服务。用 `sitrepd enable --dry-run` 预览改动。加 `--hooks` 可安装只读的 `SessionStart` 提醒。若只需刷新过期指令，先用 `sitrepd init --dry-run` 预览，再执行 `sitrepd init`。
+`sitrepd enable` 写入 `.sitrepd/config.json` 并更新 `AGENTS.md` 与 `CLAUDE.md` 中的围栏规则（默认同时更新，可用 `--agents` 或 `--claude` 筛选），不创建任务也不启动服务。用 `sitrepd enable --dry-run` 预览改动。加 `--hooks` 可安装或升级只读的 [SessionStart 与 Stop Hook](./hosts.md#项目配置与生命周期-hook)。用 `sitrepd doctor --json` 的 `hook_checkpoints` 核对各项配置。若只需刷新过期指令，先用 `sitrepd init --dry-run` 预览，再执行 `sitrepd init`。
 
-`sitrepd disable` 会检查显式传入的端点，将 `enabled` 设为 `false`，移除 `.sitrepd/current.json` 并使 Hook 保持静默，同时保留规则、服务与 SQLite 历史。只有再次执行 `sitrepd enable` 才会重新开启追踪。手动 `start` 和 `use` 仍可绑定任务，但不会开启项目追踪，`untrack` 仅移除绑定。
+`sitrepd disable` 会检查显式传入的端点，将 `enabled` 设为 `false`，移除 `.sitrepd/current.json` 并使 Hook 保持静默，同时保留规则、服务与 SQLite 历史。加 `--remove-hooks` 可一并移除托管的 Hook。只有再次执行 `sitrepd enable` 才会重新开启追踪。手动 `start` 和 `use` 仍可绑定任务，但不会开启项目追踪，`untrack` 仅移除绑定。
 
-`sitrepd begin` 也支持通过 `--prompt` 传入三行内容（依次为 actor、目标与下一步）。默认 `--intent` 为 `auto`，仅在需要创建任务或校验绑定时按需启动服务，从检查绑定到写入指针，全程持有工作区独占锁。`begin`、`status` 与 `doctor` 按选项逐项解析端点，优先级为 CLI 参数 > `.sitrepd/config.json` > 环境变量 > `.sitrepd/current.json` 绑定 > 默认值。
+`sitrepd begin --prompt` 始终按顺序读取执行者、目标与下一步三行内容，不能同时传入目标文本、`--actor` 或 `--next`。`begin` 默认采用 `--intent auto`，仅在需要创建任务或校验绑定时按需启动服务，从检查绑定到写入指针，全程持有工作区独占锁。`begin`、`status` 与 `doctor` 按选项逐项解析端点，优先级为 CLI 参数 > `.sitrepd/config.json` > 环境变量 > `.sitrepd/current.json` 绑定 > 默认值。
 
-`begin` 返回 JSON，`v` 固定为 `1`，包含 `action`、`task_id`、`status`、`bound`、`handoff`、`commands` 与 `diagnostic`。上报前先检查 `action`。有交接信息时，`handoff` 内嵌精简摘要。任务处于 `running` 且操作不是 `requires_terminal` 时，顶层另有 `reporting_hint` 提示如何上报。
+`begin` 返回 JSON，`v` 固定为 `1`，包含 `action`、`task_id`、`status`、`bound`、`handoff`、`commands` 与 `diagnostic`。上报前先检查 `action`。有交接信息时，`handoff` 内嵌精简摘要。对于 `running` 任务，除 `requires_terminal` 和 `needs_intent` 外，顶层另有 `reporting_hint` 提示如何上报。
 
 - `disabled` 或 `not_enabled` 不产生任何副作用，即使在显式 `enabled` 为 `false` 时仍存在旧指针文件也是如此。
 - 已启用且未绑定时，`auto` 或 `new` 会按项目默认值创建任务（`action` 为 `created`）。
-- 存在 `running` 任务时，`auto` 或 `continue` 返回 `resumed`、精简交接信息与固定 `--task` 的上报命令。
+- 当前任务为 `running` 时，`auto` 按空白分词，区分大小写与标点。目标一致才返回 `resumed`，即使另一个会话刚建立绑定也遵守此规则。确认要续接原任务时可显式选 `continue`。续接成功后会返回精简交接信息，并在上报命令中固定 `--task` 与调用方的 `--actor`。
+- 当前任务为 `running` 且目标不一致时，`auto` 返回 `action: needs_intent`、`reason: goal_mismatch` 及已绑定任务的 `task_id`、`goal`、`status`、`updated_at`。此时不写事件、不改指针，`handoff` 为 `null`。确认是同一任务选 `continue`，要切换绑定并让旧任务保持运行选 `new`，同目录并行处理独立任务选 `parallel`。
 - 处于 `waiting` 状态时，连 `new` 也会被拦截，直到主 Agent 收到用户在原会话中的答复并通过 `answer --ref` 如实上报。
 - 处于终态（`done`、`failed`、`cancelled`）时，`auto` 或 `continue` 返回 `needs_intent` 及两条建议。`follow-up` 仅适用于终态任务并通过 `parent_task` 关联，`new` 创建独立任务，切换时会返回 `previous_task_id`。
 - `parallel` 在 `waiting` 状态下也不会改动当前绑定，并返回固定任务命令。
 
-重试显式 `new` 或 `parallel` 时，只要工作区、服务、`--request-id` 与载荷一致，就会通过 start 事件去重。
+请保留建议的 `begin --prompt` 命令中的服务参数、工作区和 `--expect-task`。在已启用追踪的工作区，若绑定已切换到其他任务或被移除，旧命令会返回 `binding_changed`。请用 `begin --intent auto` 重新核对。
+
+重试显式 `new` 或 `parallel` 时，保持工作区、服务、`--request-id` 与载荷一致。CLI 会先核对 `--expect-task`（如有），再通过 `start` 事件去重。
 
 如果 `action` 为 `error` 且 `code` 为 `DELIVERY_UNCONFIRMED`，服务端可能已经建单。返回结果会保留 `task_id`、`event_id` 和 `base_version`。重试前，请先按提示执行 `doctor` 和 `resume --compact`，核实该任务是否存在。未指定 `--request-id` 时，直接重试可能重复建单。
 
@@ -96,7 +99,7 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 - **服务选择** — `up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报（`--task` 或 `SITREPD_TASK`）以及固定目标的 `resume`/`brief`（位置 ID 或 `SITREPD_TASK`）均独立选择服务，绝不从指针继承 `port` 或 `data_dir`。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。`use` 以及未固定任务的续报和交接简报按命令行、环境变量、指针、系统默认值的顺序逐项选择端口和数据目录。
 - **项目沿用** — `start` 确定目标服务后，若指针的端口与数据目录完全匹配，会沿用其中的 `project`（显式 `--project` 优先）。`--parent-task` 从不自动沿用。
 - **任务 ID 优先级** — CLI 后续上报按 `显式 --task` > `SITREPD_TASK` > `同服务工作区指针` 解析。显式 `--task` 优先，仅在实际采用 `SITREPD_TASK` 且值无效时才报错。`start` 永远忽略 `SITREPD_TASK`。
-- **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。`SITREPD_TASK` 仅对 CLI 生效，MCP 始终在 JSON 参数中传 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。
+- **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。固定目标后上报新事件时，如未指定执行者则默认使用 `agent`。`SITREPD_TASK` 仅对 CLI 生效，MCP 始终在 JSON 参数中传 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。
 - **子代理必填目标** — CLI 命令携带 `--subagent` 时必须显式提供 `--task` 或 `SITREPD_TASK`，不得从共享指针推断任务 ID。
 
 ### 交接简报（`resume`）与命令模板
@@ -107,18 +110,19 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 - **`sitrepd resume --recent N`** — 指定精简模式展示的近期已采纳里程碑数量（`1–20`，默认 `5`）。单用 `--recent` 隐含 `--compact`，两者均与 `--full` 互斥。
 - **`sitrepd resume --full`** — 完整展开已采纳阶段与放弃路线的详情，并按顺序列出所有事件。`--full --json` 包含完整的 `events` 数组，与不传 `after_seq` 的 MCP `get_task` 一致。
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 与未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。
-- **`--compact --json`** — `key_decisions` 与 `resolved_problems` 各保留最多 8 条，不受 `--recent` 影响。`recent` 优先选取决策、修复、结案和带有佐证的里程碑，再补入常规进展。各字段上限和省略计数见[精简交接字段](./protocol.md#精简交接字段)。
+- **`--compact --json`** — `key_decisions` 与 `resolved_problems` 各保留最多 8 条，不受 `--recent` 影响。`recent` 优先选取决策、修复、结案和带有佐证的里程碑，再补入常规进展。待答期间，`recent` 也会优先保留当前 `ask` 之后收到的已采纳分支成果。各字段上限和省略计数见[精简交接字段](./protocol.md#精简交接字段)。
 - **`follow_up_hint` 字段结构** — 结构为 `{ parent_task, project, command, untrack_command }`（独立任务时 `project` 为 `null`），仅在任务已结束、未传位置 ID 且与同服务指针绑定的任务一致时返回，包括 `SITREPD_TASK` 命中该任务的情况。其余情况为 `null`。
 - **单一命令块** — 运行中的 `progress --prompt` 是上报阶段成果的示例。上报 `decision`、`problem` 或 `resolve` 时，保留任务和服务参数，去掉 `--prompt`，显式传入正文、`--actor`、`--next` 及该类型的必填选项。待答时收到真实答复后再用 `answer --ref`。已结案且有续单提示时，`follow_up_hint.command` 给出 `start --parent-task`，其他已结案任务只给出只读的 `sitrepd resume --full`。
-- **`--prompt` 与脚本用法** — 精简模式生成的 `progress` 和 `answer` 固定 `--task`，续单的 `start` 固定 `--parent-task` 并生成新任务 ID。三者均用 `--prompt` 从标准输入逐行读取执行者、正文和下一步，三行都不能为空。脚本中请去掉 `--prompt`，改用显式的 `--actor`、正文与 `--next`。
-- **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`，路径和项目名含 shell 特殊字符时会使用 `-b64` 编码参数，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
+- **`--prompt` 与执行者** — `begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者身份。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文和下一步两行。否则先读执行者，共三行。每行都不能为空，CLI 仅在输入流开头去除 UTF-8 BOM。脚本中请去掉 `--prompt`，显式传入正文、自身身份与 `--next`。
+- **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`，路径、项目名和执行者名称含 shell 特殊字符时会使用 `-b64` 编码参数，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
 
 ### 事件参数、子代理规则与自动版本管理
 
 - **支持的参数** — 上报命令按 v1 事件类型规则支持 `--parent`、`--subagent`、`--outcome adopted|dropped`、`--detail`、`--files a,b`、`--event-id`、`--base-version`、`--task`、`--actor` 与 `--subtopic`。`start` 之后的上报命令也接受 `--json`，在标准输出中返回原有 JSON 回执。
 - **阶段与方案** — 用 `--subtopic` 划分阶段，用 `--detail` 写 2–4 句背景和实测结果。不同方案从同一 `--parent <problem_id>` 分叉，标记 `--outcome dropped` 时写明放弃原因。用 `resolve --parent <attempt_id> --ref <problem_id> --evidence <retest>` 把修复挂到成功方案下并关闭原问题。
-- **并行工作** — 先在主干记录派发，再固定任务。子代理同时传 `--subagent <name>` 与 `--parent <dispatch_event_id>`，将后续结果挂到该分支并标记 `--outcome adopted` 或 `--outcome dropped`，最后由主 Agent 在主干汇总。带 `--subagent` 的上报若省略 `--parent`，CLI 在写入成功后向 stderr 输出提示。
+- **并行工作** — 先在主干记录派发，保留 `--task`、服务参数和自己的 `--actor`。子代理同时传 `--subagent <name>` 与 `--parent <dispatch_event_id>`，将后续结果挂到该分支并标记 `--outcome adopted` 或 `--outcome dropped`，最后由主 Agent 在主干汇总。带 `--subagent` 的上报若省略 `--parent`，CLI 在写入成功后向 stderr 输出提示。
 - **子代理权限边界** — `subagent` 仅允许用于 `progress`、`problem`、`decision` 和 `resolve`。CLI 在本地校验。HTTP 对带该字段的 `ask`、`answer` 和 `finish` 返回 `403 SUBAGENT_FORBIDDEN`，MCP 通过工具结果报告错误。这项检查只校验声明的字段，无法认证身份。
+- **等待答复** — 确需用户决策时，主 Agent 先提交 `ask` 再等待。只在原会话收到真实答复后才提交 `answer --ref <ask_id>`。`waiting` 期间，上述四类事件仍可带 `--subagent` 写入分支，不带该参数则返回 `409 WAITING_FOR_ANSWER`。分支上报保持 `waiting` 与 `pending_ask` 不变。
 - **主干隔离与快照** — 待答与结案只由主 Agent 负责，子代理分支先上报进展再由主 Agent 汇总。子代理事件不改变主干 `actor`、`next` 与 `subtopic`，但照常推进 `version`、`last_event`/`updated_at` 与问题状态（分支留下的未解问题同样阻止 `done`），并按分支名更新快照可选字段 `subagent_states`（含 `event_id`、`seq`、`actor`、`text`、`next`、可选 `outcome` 与 `updated_at`）。子代理 `resolve` 没写 `outcome` 时默认已采纳，不会在活跃分支中重复出现。
 - **自动版本管理与显式 `--event-id` 重试** — CLI 默认生成唯一事件 ID、跟踪当前版本并在 `VERSION_CONFLICT` 时最多重试两次，显式传入 `--base-version` 则固定非负安全整数版本（`start` 只能用 `0`）且不自动换版本。显式传 `--event-id` 重试非 `start` 事件时，未提供 `actor`、阶段或基准版本会沿用原事件值，换成不同的合法载荷会报 `409 EVENT_ID_CONFLICT`。
 

@@ -1120,6 +1120,34 @@ test('基础 v1 使用默认阶段，ask/answer 单独展示于可选问答模�
   assert.equal(await legacyPanel.locator('.description, .files').count(), 0);
 });
 
+test('主任务待答时，画布增量显示子代理的已采纳成果并保留原提问', async t => {
+  const { newPage, submit } = await setup(t);
+  const common = { v: 1 as const, task_id: 'waiting', actor: 'lead', subtopic: '发布' };
+  await submit(
+    { ...common, type: 'start', event_id: 'dispatch', base_version: 0, text: '检查发布包', next: '确认发布时间' },
+    { ...common, type: 'ask', event_id: 'when', base_version: 1, text: '何时发布？', next: '等待答复' });
+  const page = await newPage();
+  await unread(page, 2);
+  await page.locator('#task-summary').click();
+  const pending = page.locator('#task-popover .pending');
+  assert.match(await pending.innerText(), /何时发布/);
+  await submit({ ...common, type: 'progress', event_id: 'verified', base_version: 2, actor: 'qa',
+    subagent: '验证组', parent_id: 'dispatch', outcome: 'adopted', subtopic: '校验',
+    text: '安装包校验通过', next: '提交校验清单' });
+  await unread(page, 3);
+  assert.match(await pending.innerText(), /何时发布/);
+  assert.ok(await page.locator('#task-popover .waiting').isVisible());
+  await escape(page);
+  const result = node(page, 'verified');
+  assert.equal(await result.getAttribute('data-subagent'), '验证组');
+  assert.equal(await result.getAttribute('data-outcome'), 'adopted');
+  assert.equal(await edge(page, 'dispatch', 'verified').count(), 1);
+  assert.equal(await page.locator('.stage-frame').count(), 1);
+  await result.click();
+  const panel = await inspector(page, 'verified');
+  assert.equal(await panel.locator('.summary .original').innerText(), '安装包校验通过');
+});
+
 test('嵌套方案按父节点分叉，跨层修复按原问题闭环，设置同步后仍保留选择', async t => {
   const { newPage, submit } = await setup(t);
   const variant = sample.slice(0, 8).map((event, i): ReportEvent => {

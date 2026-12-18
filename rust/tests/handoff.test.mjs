@@ -12,7 +12,7 @@ import { executable, startService, TestClient } from '../../dist/tests/backend.j
 
 const run = promisify(execFile);
 const expected = {
-  'running resume --compact': '72e6ef27fbd144d023d5c771e79d283e5837e18ee1a07402078673ae26f2f8cb',
+  'running resume --compact': '37237637d0c3071fc22453e6e85674a094706fdcdee42d6f2cafe16e83aceb9b',
   'running brief --recent=3 --json': '576d73a655c7e40798fb94331ebdb3ea35f2415a04578261f17eec08bc42b23a',
   'running resume --json': 'acb9ebc8efb607b6114c09056da0dce1748a7530e3665f08a41601393427dab4',
   'running resume --full': '303877e92513257be2feddcd9b44c195d1a706f6f85cfc457f877fe14e48b60e',
@@ -113,6 +113,7 @@ test('resume and brief preserve JSON and Markdown contracts for live, waiting an
       }
     } else {
       assert.ok(raw.includes(state.updated_at));
+      if (status === 'running' && args.includes('--compact')) assert.match(raw, /--task.*--actor.*sitrepd ask/);
       assert.doesNotMatch(raw, /\x1b|\[链接\]\(test\)/);
       if (args.includes('--')) assert.doesNotMatch(raw, /sitrepd start|sitrepd untrack/);
     }

@@ -121,9 +121,9 @@ sitrepd enable --project my-app
 sitrepd doctor
 ```
 
-`install-skill` 默认给两个宿主安装 Skill。`enable` 写入本地 `.sitrepd/config.json`，在 Git 的 `info/exclude` 排除 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 的围栏，不启动服务或建单。加 `--hooks` 可安装只读的 `SessionStart` 提醒。
+`install-skill` 默认给两个宿主安装 Skill。`enable` 写入本地 `.sitrepd/config.json`，在 Git 的 `info/exclude` 排除 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 的围栏，不启动服务或建单。加 `--hooks` 可安装只读的 `SessionStart` 和 `Stop` 提醒。
 
-核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时用 `sitrepd begin` 创建或续接任务，普通问答和闲聊跳过上报。`sitrepd disable` 关闭追踪并保留历史。
+核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时调用 `sitrepd begin`，普通问答和闲聊跳过上报。`begin` 在自动续接前核对目标，并在生成的上报命令中固定任务与执行者。`sitrepd disable` 关闭追踪并保留历史。
 
 完整的 `.mcp.json` / `.codex/config.toml` 配置、自定义端口、子代理上报与独立排障演练见[宿主接入说明](./hosts.md)。
 

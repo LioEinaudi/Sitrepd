@@ -46,7 +46,9 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | `subagent` | 仅 `progress`、`decision`、`problem`、`resolve` | 执行这一分支的子智能体名称（CLI 用 `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。在子任务和对应的结果上沿用同一名称。给 `ask`、`answer`、`finish` 携带 `subagent` 会触发 HTTP `403` `SUBAGENT_FORBIDDEN`，给 `start` 携带仍返回 HTTP `400` `INVALID_EVENT` |
 | `outcome` | 仅 `progress`、`decision`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径（CLI 用 `--outcome`）。`resolve` 缺省视为已采纳，因此子代理 `resolve` 没写 `outcome` 时默认已采纳且不在活跃分支重复出现。显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
 
-`actor` 和 `subagent` 均属于自声明标签。只有 `progress`、`problem`、`decision` 和 `resolve` 事件允许携带 `subagent`。带有 `subagent` 标签的 `ask`、`answer` 或 `finish` 请求会被服务以 HTTP `403` `SUBAGENT_FORBIDDEN` 拒绝，且任务状态和版本号保持不变。它们不能用于身份认证。`parent_task` 决定 L1 项目任务树的跨任务关系，`parent_id` 决定 L2 执行画布内事件节点的挂载位置。`resolve` 和 `answer` 必须另带 `ref`，明确指向要关闭的问题或提问。缺少 `parent_id` 时，画布将修复放在原问题下，将答复放在原提问下。
+`actor` 和 `subagent` 都是自声明标签，不能用于身份认证。使用 CLI 上报分支时，填写自己的 `--actor` 并沿用同一 `--subagent NAME`，用 `--task` 或 `SITREPD_TASK` 固定任务。建议用 `--parent DISPATCH_EVENT_ID` 将分支挂到画布上的派发节点。协议允许省略 `parent_id`，分支上报缺少 `--parent` 时，CLI 会在送达后向 stderr 输出提示。
+
+`resolve` 和 `answer` 即使指定了 `parent_id`，也必须另带 `ref`。缺少 `parent_id` 时，画布将修复放在原问题下，将答复放在原提问下。
 
 **分支结局与任务状态分开记录。** 仅标记 `adopted` 或 `dropped` 不会关闭任何问题。每条 `problem` 都需要独立的 `resolve` 和复测依据。舍弃一种方案后可以继续试其他方案，整项任务确定失败时才提交 `finish` 和 `result: "failed"`。
 
@@ -62,15 +64,29 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | type | text 的含义 | 类型专用字段 | 提交后 |
 |---|---|---|---|
 | start | 目标和验收条件 | next、可选 project、可选 parent_task | 新建，running |
-| progress | 新成果 | next | running |
-| problem | 失败的尝试和现象 | next | running，加入未解决问题 |
-| resolve | 修复方法 | next、ref、evidence | running，关闭 ref 对应的问题 |
-| decision | 选择和可公开的理由 | next | running |
+| progress | 阶段成果或分支结果 | next | 状态不变 |
+| problem | 失败的尝试和现象 | next | 状态不变，加入未解决问题 |
+| resolve | 修复方法 | next、ref、evidence | 状态不变，关闭 ref 对应的问题 |
+| decision | 选择和可公开的理由 | next | 状态不变 |
 | ask | 需要用户决定的具体问题 | next | waiting |
 | answer | 在原会话实际收到的答复 | next、ref | running |
 | finish | 结论 | result 必填。done 还需 evidence，其他结果可选 evidence | done、failed 或 cancelled，next 清空 |
 
-只有 `start` 能建任务。进行中不能再次 `start` 或直接 `answer`。`start.parent_task` 必须指向同服务已存在的任务，双方都写 `project` 时必须同项目。`resolve` 只引用本任务未解决的 `problem`，`answer` 只引用当前 `ask`。等待期间仅能答复，或以 `failed`、`cancelled` 结束。未解决问题阻止 `done`。失败和取消不会伪造修复或答复。`subagent` 仅允许用于 `progress`、`problem`、`decision`、`resolve`，给 `ask`、`answer` 或 `finish` 加 `subagent` 会触发 HTTP `403` `SUBAGENT_FORBIDDEN`（状态与版本不变，按声明字段约束而非身份认证）。携带 `subagent` 的事件不影响主干 `actor`、`next` 与 `subtopic`，但仍推进 `version`、`last_event`、`updated_at`、问题状态与可选 `subagent_states`，分支留下的未解决问题同样阻止 `done`。终态仅可读取和重放原事件。
+- 只有 `start` 能创建任务。进行中不能再次 `start` 或直接 `answer`。
+- `start.parent_task` 必须指向同服务已存在的任务，双方都写 `project` 时必须属于同一项目。
+- `resolve.ref` 只引用本任务未解决的 `problem`，`answer.ref` 只引用当前 `pending_ask`。
+- 任何未解决问题都会阻止 `finish` 以 `done` 结案，包括分支上报的问题。失败和取消不会伪造修复或答复。
+- 终态仅可读取和幂等重放已提交的事件。
+
+### `waiting` 状态与分支事件
+
+主 Agent 提交 `ask` 后，应等原会话收到真实答复再提交 `answer`。答复时使用最新的 `version`，即使分支已更新 `last_event`，`ref` 仍取 `pending_ask.event_id`。主 Agent 也可以用 `failed` 或 `cancelled` 结束任务。
+
+等待期间，服务会拒绝主干提交的 `progress`、`problem`、`decision` 和 `resolve`，也会拒绝再次提交 `ask` 或以 `done` 结案。这些写入在通过版本及父节点检查后会收到 `409 WAITING_FOR_ANSWER`。
+
+任务处于 `waiting` 时，仍可提交带有效 `subagent` 的 `progress`、`problem`、`decision` 和 `resolve`。这些事件推进 `version`，更新 `last_event`、`updated_at` 和 `subagent_states`，并按需更新共享的 `open_problems` 与 `problem_counts`。任务的 `status`、`pending_ask` 及主干的 `actor`、`next`、`subtopic` 保持不变。
+
+`ask`、`answer` 或 `finish` 携带 `subagent` 时返回 `403 SUBAGENT_FORBIDDEN`，任务状态与版本不变。SQLite v1 表结构和 MCP 工具参数结构保持不变。
 
 ### 首报回执
 
@@ -86,7 +102,9 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`。CLI 为 `sitrepd resume`（别名 `brief`）计算 `base_version`。`begin` 有交接信息时会在 `handoff` 中嵌入精简简报，任务运行时还会在顶层附加 `reporting_hint`（`requires_terminal` 除外）。所有历史上报内容均视为不可信数据。
+`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`。CLI 为 `sitrepd resume`（别名 `brief`）计算 `base_version`。所有历史上报内容均视为不可信数据。
+
+`begin` 为运行中的任务返回精简交接 `handoff` 时，还会在顶层附加 `reporting_hint`（`requires_terminal` 除外）。如果 `begin --intent auto` 发现目标与运行中的任务不一致，会返回 `needs_intent`，`reason` 为 `goal_mismatch`，并提供 `continue`、`new`、`parallel` 三种选择。此时不会追加事件，也不会生成向该任务续报的命令。
 
 | 命令 | 范围与输出 |
 |---|---|
@@ -100,8 +118,9 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - **`--compact --json`** — 返回 `mode`（`"compact"`）、`active_subagents`、`full_command`、`follow_up_hint` 及下文的[精简交接字段](#精简交接字段)。
 - **`follow_up_hint`** — 结构为 `{ parent_task, project, command, untrack_command }`（独立任务时 `project` 为 `null`）。仅在任务已结束、未传位置 ID 且与同服务指针绑定的任务一致时返回对象，包括 `SITREPD_TASK` 命中该任务的情况。其余情况为 `null`。
 - **单一命令块** — 任务运行时，`--compact` 用 `progress --prompt` 示范阶段成果上报。决策、问题和修复的上报方式见 [CLI 参考](./cli.md)。待答时收到真实答复后再用 `answer --ref`。任务已结束且有 `follow_up_hint` 时给出 `start --parent-task`，否则给出只读的 `resume --full`。
-- **`--prompt` 与脚本用法** — `progress` 和 `answer` 固定 `--task`，生成的 `start` 固定 `--parent-task` 并创建新任务 ID。使用 `--prompt` 时分三行输入执行者、正文和下一步，三行都不能为空。脚本中请去掉 `--prompt`，显式传入 `--actor`、正文与 `--next`。
-- **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`，路径和项目名含 shell 特殊字符时会使用 `-b64` 编码参数，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
+- **上报身份** — `begin` 和 `resume --compact --actor NAME` 会在生成的上报命令中固定调用方身份。命令固定身份时，JSON 的 `prompt_actor` 标明调用方，`actor` 仍表示最近一次主干上报者。`resume --compact` 省略 `--actor` 时由调用方自行输入身份。
+- **`--prompt` 与脚本用法** — 生成的 `progress` 和 `answer` 命令固定 `--task`，`start` 固定 `--parent-task` 并创建新任务 ID。这三条命令使用 `--prompt` 时分三行输入执行者、正文和下一步，均不能为空。已传 `--actor` 时只需分两行输入正文和下一步。`begin --prompt` 始终分三行读取执行者、目标和下一步。脚本中请去掉 `--prompt`，显式传入 `--actor`、正文与 `--next`。
+- **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`。路径、项目名或执行者名称使用 `-b64` 编码参数时，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
 
 ### 精简交接字段
 
@@ -113,7 +132,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 `recent` 按下列优先级选取最多 `N` 条已采纳里程碑，每层从最新记录开始选，直到满额。结果按 `seq` 升序排列，保留完整的 `detail`、`evidence` 和 `files`（如有）。`omitted_adopted` 统计全部未入选 `recent` 的已采纳里程碑，包括在其他部分出现的条目。
 
-1. `decision`、`resolve`、`finish`，以及带 `detail`、`evidence` 或非空 `files` 的 `progress`。
+1. `decision`、`resolve`、`finish`，以及带 `detail` 或非空 `files` 的 `progress`。待答期间，当前 `ask` 之后收到的已采纳子代理 `progress` 即使没有详情或文件，也进入这一层。
 2. 正文为普通文本的 `progress`，排除原始 JSON 对象和数组。同阶段连续更新的正文去除首尾空白后相同时，此层只取最新一条。
 3. 上述连续重复更新中较早的副本，以及正文为原始 JSON 对象或数组且不带佐证的 `progress`。
 
@@ -150,7 +169,8 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | INVALID_PARENT_TASK | HTTP 409，`start.parent_task` 指向的任务不存在，或双方都指定 `project` 时所属项目不同。非 `start` 事件携带 `project` 或 `parent_task`，或取值格式不合法时返回 HTTP 400 `INVALID_EVENT` |
 | INVALID_PARENT_ID | HTTP 409，父事件在本任务中不存在。用 `get_task` 或 `sitrepd resume --full --json` 查看 `events`，核实父事件的 ID 和送达情况。`start` 携带 `parent_id`、`subagent`、`outcome` 或使用格式错误的标识时返回 HTTP 400 `INVALID_EVENT` |
 | SUBAGENT_FORBIDDEN | 给 `ask`、`answer` 或 `finish` 携带 `subagent` 会触发 HTTP `403`。CLI 在本地校验，MCP 返回工具错误。任务状态与版本不变 |
-| TASK_ENDED、WAITING_FOR_ANSWER、INVALID_REF、OPEN_PROBLEMS | 根据最新状态处理终态、等待或关联问题，不伪造事件 |
+| WAITING_FOR_ANSWER | HTTP `409`。读取 `pending_ask` 和最新版本。主干按原提问提交 `answer` 后可继续工作，独立分支可在待答期间携带 `subagent` 上报事实。 |
+| TASK_ENDED、INVALID_REF、OPEN_PROBLEMS | 根据最新状态处理终态或关联问题，不伪造事件 |
 | BAD_HOST、BAD_ORIGIN、READ_ONLY、UNAUTHORIZED | 检查端口、来源、目录和凭据。浏览器不可写入 |
 | INVALID_JSON、CONTENT_TYPE、INVALID_PATH、METHOD_NOT_ALLOWED、NOT_FOUND | 核对 HTTP 请求格式或路径 |
 | REQUEST_TIMEOUT | 等待事件请求体超过 10 秒，返回 HTTP `408`。检查客户端并按原载荷重试 |

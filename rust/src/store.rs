@@ -513,6 +513,64 @@ mod tests {
     }
 
     #[test]
+    fn branch_reports_while_waiting_preserve_the_main_question() {
+        let mut store = memory();
+        let mut events = fixture();
+        let task = "docs-legacy";
+        store.report(&events[0]).unwrap();
+        events[5]["base_version"] = 1.into();
+        events[5]["subtopic"] = "ordering".into();
+        store.report(&events[5]).unwrap();
+        let waiting = store.get(task, 2).unwrap();
+
+        for (i, event) in events[1..5].iter_mut().enumerate() {
+            let base = i + 2;
+            event["base_version"] = base.into();
+            event["actor"] = "reviewer".into();
+            event["subtopic"] = "links".into();
+            event["parent_id"] = "e01".into();
+            reject(&mut store, event, "WAITING_FOR_ANSWER");
+            event["subagent"] = "qa".into();
+            assert_eq!(store.report(event).unwrap()["seq"], base + 1);
+            let state = store.get(task, base as u64).unwrap();
+            for key in [
+                "status",
+                "pending_ask",
+                "actor",
+                "next",
+                "subtopic",
+                "stage_count",
+            ] {
+                assert_eq!(state[key], waiting[key], "{key} after {}", event["type"]);
+            }
+            assert_eq!(state["version"], base + 1);
+            assert_eq!(state["last_event"], state["events"][0]);
+            assert_eq!(state["updated_at"], state["last_event"]["received_at"]);
+            assert_eq!(
+                state["subagent_states"]["qa"],
+                branch_state(&state["last_event"])
+            );
+            assert_eq!(
+                state["problem_counts"]["open"],
+                usize::from(i == 1 || i == 2)
+            );
+            assert_eq!(state["problem_counts"]["closed"], usize::from(i == 3));
+        }
+        assert_eq!(store.report(&events[4]).unwrap()["duplicate"], true);
+        let pending = store.get(task, 6).unwrap();
+        assert_eq!(pending["subagent_states"]["qa"]["outcome"], "adopted");
+        assert_eq!(pending["open_problems"], json!([]));
+        let mut wrong = events[6].clone();
+        wrong["ref"] = "e05".into();
+        reject(&mut store, &wrong, "INVALID_REF");
+        store.report(&events[6]).unwrap();
+        let answered = store.get(task, 7).unwrap();
+        assert_eq!(answered["status"], "running");
+        assert!(answered["pending_ask"].is_null());
+        store.report(&events[7]).unwrap();
+    }
+
+    #[test]
     fn branch_outcome_and_main_state_are_independent() {
         let mut store = memory();
         let mut events = fixture();

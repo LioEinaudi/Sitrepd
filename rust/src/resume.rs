@@ -23,7 +23,7 @@ pub use markdown::markdown;
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
-pub(crate) const REPORTING_HINT: &str = "`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，并行分叉同时用 `--subagent` 和 `--parent`。";
+pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -107,16 +107,16 @@ fn option(key: &str, value: &str) -> String {
 fn safe_option(key: &str, value: &str, placeholder: &str, compact: bool) -> String {
     static SAFE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N} ._:+/\\-]+$").unwrap());
-    let project = key == "project";
+    let path = matches!(key, "workspace" | "data-dir");
     let mut quoted = value.to_owned();
-    if !project && cfg!(windows) && quoted.ends_with('\\') {
+    if path && cfg!(windows) && quoted.ends_with('\\') {
         quoted.pop();
         quoted.push('/');
     }
     if SAFE.is_match(&quoted)
         && !quoted.ends_with('\\')
         && !quoted.contains("\\\\")
-        && !(project && quoted.contains('\\'))
+        && (path || !quoted.contains('\\'))
     {
         option(key, &quoted)
     } else if compact {
@@ -128,6 +128,20 @@ fn safe_option(key: &str, value: &str, placeholder: &str, compact: bool) -> Stri
 
 pub(crate) fn workspace_option(root: &Path) -> String {
     safe_option("workspace", &root.to_string_lossy(), "", true)
+}
+
+/// Only pin the caller's declared identity, never a previous author's name
+/// from the snapshot or from a shared workspace pointer.
+pub(crate) fn pin_actor(brief: &mut Value, actor: &str) {
+    let command = if brief["ended"] == true {
+        brief.pointer_mut("/follow_up_hint/command")
+    } else {
+        brief.get_mut("handoff_command")
+    };
+    if let Some(Value::String(command)) = command {
+        command.push_str(&safe_option("actor", actor, "", true));
+        brief["prompt_actor"] = actor.into();
+    }
 }
 
 pub(crate) fn location(endpoint: &Endpoint, workspace: Option<&Path>, compact: bool) -> String {
@@ -230,13 +244,18 @@ fn summary(event: &Value) -> Value {
 
 // Select newest first within each tier, then return the selected indices in
 // execution order. Keep only the newest copy of each run at ordinary priority.
-fn recent_indices(milestones: &[&Value], limit: usize) -> Vec<usize> {
+fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>) -> Vec<usize> {
     let mut signals = Vec::new();
     let mut ordinary = Vec::new();
     let mut noise = Vec::new();
     let mut newer = None;
     for (i, &event) in milestones.iter().enumerate().rev() {
+        // Completed branches leave active_subagents. Keep their adopted results
+        // ahead of older detailed reports while the main agent awaits a reply.
+        let arrived_while_waiting = event["subagent"].is_string()
+            && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq));
         if event["type"] != "progress"
+            || arrived_while_waiting
             || event["detail"].is_string()
             || event["evidence"].is_string()
             || !array(&event["files"]).is_empty()
@@ -535,7 +554,7 @@ impl<'a> History<'a> {
                 }
             }
         }
-        let selected = recent_indices(&milestones, limit);
+        let selected = recent_indices(&milestones, limit, brief["pending_ask"]["seq"].as_u64());
         let omitted = milestones.len() - selected.len();
         let omitted_dropped = self.dropped.len().saturating_sub(DEAD_ENDS);
         brief["mode"] = "compact".into();
@@ -681,12 +700,13 @@ mod tests {
             json!({"type":"progress","text":"[{\"status\":\"pending\"}]"}),
         ];
         let items: Vec<_> = events.iter().collect();
-        assert_eq!(recent_indices(&items, 1), [5]);
-        assert_eq!(recent_indices(&items, 3), [0, 2, 5]);
-        assert_eq!(recent_indices(&items, 4), [0, 2, 4, 5]);
-        assert_eq!(recent_indices(&items, 5), [0, 1, 2, 4, 5]);
-        assert_eq!(recent_indices(&items, 6), [0, 1, 2, 4, 5, 7]);
-        assert_eq!(recent_indices(&items, 20), [0, 1, 2, 3, 4, 5, 6, 7]);
+        let recent = |limit| recent_indices(&items, limit, None);
+        assert_eq!(recent(1), [5]);
+        assert_eq!(recent(3), [0, 2, 5]);
+        assert_eq!(recent(4), [0, 2, 4, 5]);
+        assert_eq!(recent(5), [0, 1, 2, 4, 5]);
+        assert_eq!(recent(6), [0, 1, 2, 4, 5, 7]);
+        assert_eq!(recent(20), [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]

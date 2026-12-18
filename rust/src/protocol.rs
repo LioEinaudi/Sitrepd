@@ -302,6 +302,8 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
     assert_main_control(&event)?;
     let kind = event["type"].as_str().ok_or_else(|| invalid("type"))?;
     let field = |key: &str| event[key].as_str().map(str::to_owned);
+    // The v1 parser only permits subagent on progress, problem, decision and resolve.
+    let subagent = field("subagent");
     let mut state = match previous {
         None if kind == "start" => Snapshot {
             task_id: field("task_id").unwrap_or_default(),
@@ -330,6 +332,7 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
         }
         Some(s)
             if s.status == "waiting"
+                && subagent.is_none()
                 && kind != "answer"
                 && (kind != "finish" || event["result"] == "done") =>
         {
@@ -373,9 +376,16 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
         }
         _ => {}
     }
-    if let Some(agent) = field("subagent") {
+    if let Some(agent) = subagent {
         state.subagent_states.insert(agent, branch_state(&event));
     } else {
+        // A branch can change the shared problem list, never the pending question.
+        state.status = match kind {
+            "finish" => field("result").unwrap_or_default(),
+            "ask" => "waiting".into(),
+            _ => "running".into(),
+        };
+        state.pending_ask = (kind == "ask").then(|| event.clone());
         state.actor = field("actor").unwrap_or_default();
         state.next = field("next");
         // Handoffs remember the last named main phase even if an unnamed
@@ -386,12 +396,6 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
             state.subtopic.get_or_insert(None);
         }
     }
-    state.status = match kind {
-        "finish" => field("result").unwrap_or_default(),
-        "ask" => "waiting".into(),
-        _ => "running".into(),
-    };
-    state.pending_ask = (kind == "ask").then(|| event.clone());
     state.version = event["seq"].as_u64().ok_or_else(AppError::internal)?;
     state.updated_at = field("received_at").unwrap_or_default();
     state.tally(&event);

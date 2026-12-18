@@ -50,6 +50,7 @@ impl Request {
                 "next",
                 "subtopic",
                 "intent",
+                "expect-task",
                 "request-id",
             ],
             &["open", "no-open", "json", "prompt"],
@@ -70,12 +71,16 @@ impl Request {
             options.get("request-id").is_none_or(valid_id),
             "Invalid --request-id"
         );
+        ensure!(
+            options.get("expect-task").is_none_or(valid_id),
+            "Invalid --expect-task"
+        );
         let (actor, goal, next) = if options.has("prompt") {
             ensure!(
                 options.pos.is_empty() && !options.has("actor") && !options.has("next"),
                 "Use --prompt alone for actor, goal and next step"
             );
-            commands::prompt("start")?
+            commands::prompt("start", None)?
         } else {
             ensure!(options.pos.len() == 1, "Supply one goal");
             (
@@ -113,9 +118,28 @@ fn task_id(root: &Path, request: Option<&str>) -> String {
     }
 }
 
-fn handoff(action: &str, client: &Client, root: &Path, task: &Value, bound: bool) -> Result<Value> {
+fn intent_commands(client: &Client, root: &Path, id: &str, intents: &[&str]) -> Value {
+    let flags = resume::location(&client.endpoint, Some(root), true);
+    intents
+        .iter()
+        .map(|intent| {
+            Value::String(format!(
+                "sitrepd begin --intent {intent} --prompt --json{flags} --expect-task={id}"
+            ))
+        })
+        .collect()
+}
+
+fn handoff(
+    action: &str,
+    client: &Client,
+    root: &Path,
+    task: &Value,
+    bound: bool,
+    actor: &str,
+) -> Result<Value> {
     let id = task["task_id"].as_str().context("Invalid task ID")?;
-    let brief = resume::build(
+    let mut brief = resume::build(
         task,
         &client.dashboard(id),
         false,
@@ -123,6 +147,7 @@ fn handoff(action: &str, client: &Client, root: &Path, task: &Value, bound: bool
         Some(root),
         Mode::Compact(5),
     )?;
+    resume::pin_actor(&mut brief, actor);
     let mut out = response(action);
     out["task_id"] = id.into();
     out["bound"] = bound.into();
@@ -133,25 +158,34 @@ fn handoff(action: &str, client: &Client, root: &Path, task: &Value, bound: bool
     if let Some(command) = brief["handoff_command"].as_str() {
         out["commands"] = json!([command]);
     } else if bound {
-        let flags = resume::location(&client.endpoint, Some(root), true);
-        out["commands"] = json!([
-            format!("sitrepd begin --intent follow-up --prompt --json{flags}"),
-            format!("sitrepd begin --intent new --prompt --json{flags}")
-        ]);
+        out["commands"] = intent_commands(client, root, id, &["follow-up", "new"]);
     }
     out["handoff"] = brief;
     Ok(out)
 }
 
-fn decision(status: &str, intent: &str) -> Option<&'static str> {
-    match (status, intent) {
-        (_, "parallel") => None,
-        ("waiting", _) => Some("waiting"),
-        (_, "new") => None,
-        ("running", "follow-up") => Some("requires_terminal"),
-        ("running", _) => Some("resumed"),
-        (_, "follow-up") => None,
-        _ => Some("needs_intent"),
+enum Decision {
+    Create,
+    Handoff(&'static str),
+    GoalMismatch,
+}
+
+fn decision(task: &Value, intent: &str, goal: &str) -> Decision {
+    use Decision::*;
+    // A fresh binding may belong to a concurrent run. Neither its age,
+    // version nor actor proves that two requests share a goal.
+    let same_goal = task["goal"]
+        .as_str()
+        .is_some_and(|bound| bound.split_whitespace().eq(goal.split_whitespace()));
+    match (task["status"].as_str().unwrap_or_default(), intent) {
+        (_, "parallel") => Create,
+        ("waiting", _) => Handoff("waiting"),
+        (_, "new") => Create,
+        ("running", "follow-up") => Handoff("requires_terminal"),
+        ("running", "auto") if !same_goal => GoalMismatch,
+        ("running", _) => Handoff("resumed"),
+        (_, "follow-up") => Create,
+        _ => Handoff("needs_intent"),
     }
 }
 
@@ -186,6 +220,16 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     }
     let opts = &req.options;
     let intent = req.intent.as_str();
+    let previous = pointer.as_ref().map(|p| p.task_id.as_str());
+    if let Some(expected) = opts.get("expect-task")
+        && previous != Some(expected)
+    {
+        return Ok(problem(
+            "binding_changed",
+            "The workspace binding changed. Check the current task before choosing an intent.",
+            root,
+        ));
+    }
     let endpoint = project::endpoint(opts, config.as_ref(), pointer.as_ref())?;
     if let Some(p) = &pointer {
         if !p.matches(&endpoint) {
@@ -229,8 +273,32 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
             }
             Err(e) => return Err(e.into()),
         };
-        if let Some(action) = decision(current["status"].as_str().unwrap_or(""), intent) {
-            return handoff(action, &client, root, &current, true);
+        let goal = event["text"].as_str().context("Invalid goal")?;
+        match decision(&current, intent, goal) {
+            Decision::GoalMismatch => {
+                // Do not offer a report command until ownership is confirmed.
+                let mut out = response("needs_intent");
+                out["reason"] = "goal_mismatch".into();
+                out["diagnostic"] = "For non-interactive use, replace --prompt in the chosen command with the original goal, --actor and --next. Use --intent parallel for independent concurrent work.".into();
+                out["bound"] = true.into();
+                for key in ["task_id", "goal", "status", "updated_at"] {
+                    out[key] = current[key].clone();
+                }
+                out["commands"] =
+                    intent_commands(&client, root, &p.task_id, &["continue", "new", "parallel"]);
+                return Ok(out);
+            }
+            Decision::Handoff(action) => {
+                return handoff(
+                    action,
+                    &client,
+                    root,
+                    &current,
+                    true,
+                    event["actor"].as_str().context("Missing actor")?,
+                );
+            }
+            Decision::Create => {}
         }
         if intent == "follow-up" {
             event["parent_task"] = json!(p.task_id);
@@ -276,7 +344,6 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
         Err(err) => return Err(err.into()),
     };
     let duplicate = receipt["duplicate"] == true;
-    let previous = pointer.as_ref().map(|p| p.task_id.as_str());
     // A delayed retry must never overwrite a later unrelated binding.
     let bind = intent != "parallel" && (!duplicate || previous == Some(&id));
     if bind && !duplicate {
@@ -316,7 +383,14 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
             _ => "created",
         }
     };
-    let mut out = handoff(action, &client, root, &task, bind)?;
+    let mut out = handoff(
+        action,
+        &client,
+        root,
+        &task,
+        bind,
+        event["actor"].as_str().context("Missing actor")?,
+    )?;
     if previous != Some(&id) {
         out["previous_task_id"] = json!(previous);
     }
