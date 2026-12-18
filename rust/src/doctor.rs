@@ -100,7 +100,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     }
     let agents = tracking::instruction_status(&root.join("AGENTS.md"));
     let claude = tracking::instruction_status(&root.join("CLAUDE.md"));
-    let hooks = hooks::statuses(&root);
+    let (hooks, hook_checkpoints) = hooks::statuses(&root);
     if [agents, claude].contains(&"outdated") {
         tips.push("Preview the outdated instructions, then run sitrepd init without --dry-run to update only the fence. Use sitrepd enable to also enable project tracking.");
     }
@@ -133,7 +133,8 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             "service":{"state":service,"port":ep.port,"data_dir":ep.data_dir,
                 "version":health.map(|h|&h["version"]),"build":health.map(|h|&h["build"]),
                 "version_matches":version,"build_matches":build},
-            "instructions":{"agents":agents,"claude":claude},"hooks":hooks,"diagnostics":tips,"commands":repairs});
+            "instructions":{"agents":agents,"claude":claude},"hooks":hooks,"hook_checkpoints":hook_checkpoints,
+            "diagnostics":tips,"commands":repairs});
         println!("{report}");
         return Ok(());
     }
@@ -161,7 +162,9 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         status.unwrap_or("-"),
         pointer_path.display()
     );
-    println!("AGENTS.md {agents} · CLAUDE.md {claude}\nSessionStart {hooks}");
+    println!(
+        "AGENTS.md {agents} · CLAUDE.md {claude}\nSessionStart / Stop {hooks}\n{hook_checkpoints}"
+    );
     for tip in tips {
         println!("{tip}");
     }

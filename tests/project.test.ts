@@ -457,7 +457,7 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   const original = read(claude);
   await enable('--hooks');
   assert.equal(read(claude), original);
-  assert.equal(json(claude).hooks.SessionStart.length, 2);
+  assert.equal(json(claude).hooks.SessionStart.length, 4);
   assert.deepEqual(json(codex).hooks.SessionStart[1].hooks[0],
     { type: 'command', command: 'sitrepd hook session-start --managed-v1', timeout: 3 });
   assert.equal((await doctor()).hooks.codex, 'installed');

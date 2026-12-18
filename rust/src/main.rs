@@ -32,7 +32,7 @@ async fn run() -> anyhow::Result<()> {
     };
     match command {
         "hook" => {
-            hooks::session_start(args);
+            hooks::run(args);
             Ok(())
         }
         "enable" | "disable" => project::configure(command == "enable", args),
