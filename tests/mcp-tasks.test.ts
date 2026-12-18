@@ -150,6 +150,13 @@ test('detailed CI polls leave room for real milestones in both compact handoffs'
   assert.equal(compact.key_decisions[0].event_id, 'plan');
   assert.equal(compact.resolved_problems[0].evidence, 'HTTP 200');
   assert.partialDeepStrictEqual(await call('get_handoff', { task_id, recent: 1 }), { recent: [{ event_id: 'tested' }] });
+
+  for (const n of [50, 75]) {
+    await update({ type: 'progress', text: JSON.stringify({ tests_passed: n }), detail: `Verified batch ${n}` });
+  }
+  const results = JSON.parse(await cli('resume', task_id, '--recent=2', '--json'));
+  assert.deepEqual(await call('get_handoff', { task_id, recent: 2 }), results);
+  assert.deepEqual(results.recent.map((e: { text: string }) => JSON.parse(e.text).tests_passed), [50, 75]);
 });
 
 test('dense handoffs share one UTF-16 budget while full reads preserve every event', async t => {

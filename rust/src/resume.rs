@@ -243,7 +243,22 @@ fn summary(event: &Value) -> Value {
     entry
 }
 
+// Require an explicit poll field or waiting state before treating numbers
+// in structured reports as counters. They may be independent measurements.
+fn json_poll(text: &str) -> bool {
+    static POLL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"(?i)"(?:poll|polling)"\s*:|"(?:status|state|ci|状态)"\s*:\s*"#,
+            r#""(?:pending|running|queued|waiting|in[ _-]?progress|等待|排队|运行中|检查中|进行中)""#,
+        )).unwrap()
+    });
+    POLL.is_match(text)
+}
+
 fn polling_title(text: &str) -> bool {
+    if raw_json(text) {
+        return json_poll(text);
+    }
     static POLL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)\b(wait(ing)?|poll(ing)?|pending|queued|in[ _-]?progress)\b",
@@ -252,7 +267,7 @@ fn polling_title(text: &str) -> bool {
         ))
         .unwrap()
     });
-    POLL.is_match(text) || raw_json(text)
+    POLL.is_match(text)
 }
 
 fn raw_json(text: &str) -> bool {
@@ -306,7 +321,9 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
         let event = milestones[i];
         let text = string(event, "text").trim();
         let json = raw_json(text);
-        if protected(event) || (run.len() == 1 && event["detail"].is_string() && !json) {
+        if protected(event)
+            || (run.len() == 1 && event["detail"].is_string() && !(json && json_poll(text)))
+        {
             signals.push(i);
             if signals.len() == limit {
                 break;
@@ -796,6 +813,27 @@ mod tests {
                 event.as_object_mut().unwrap().remove("detail");
             }
             check(&events);
+        }
+    }
+
+    #[test]
+    fn json_measurements_keep_their_values_and_distinct_details() {
+        for title in [r#"{"tests_passed":N}"#, "[50,N]", r#"{"pending":N}"#] {
+            let mut events = [50, 75].map(|n| {
+                json!({
+                    "type":"progress", "text":title.replace('N', &n.to_string()),
+                })
+            });
+            assert_eq!(
+                recent_indices(&events.iter().collect::<Vec<_>>(), 5, None),
+                [1, 0]
+            );
+            events[0]["detail"] = "Unit tests".into();
+            events[1]["detail"] = "Integration tests".into();
+            assert_eq!(
+                recent_indices(&events.iter().collect::<Vec<_>>(), 5, None),
+                [1, 0]
+            );
         }
     }
 
