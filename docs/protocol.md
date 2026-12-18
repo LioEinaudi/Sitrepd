@@ -2,7 +2,9 @@ English | [简体中文](zh/protocol.md)
 
 # Sitrepd Agent Self-Report Protocol v1
 
-Sitrepd accepts only structured facts explicitly reported by an agent. Both the Sitrepd CLI and the MCP stdio adapter talk to the same local HTTP service using `write.token` and follow the same v1 schema. Both MCP tools take flat JSON objects as arguments. On success, read `structuredContent`. On failure, `isError` is `true` and the error object sits in `structuredContent.error`. For text-only MCP hosts, `content` also carries the serialized JSON payload.
+Sitrepd accepts structured facts explicitly reported by agents. The CLI and MCP stdio adapter share one local HTTP service and the v1 event schema. The adapter reads `write.token` locally. Never include it in tool arguments.
+
+The first `tools/list` page keeps the original `report_event` and `get_task` definitions. Pass `nextCursor` as `cursor` to list the [task tools](#mcp-task-tools) `begin_task`, `report_update`, and `get_handoff`. All five accept flat JSON objects and are callable by name. Read `structuredContent`. If `isError` is `true`, inspect `structuredContent.error.code`. `content` also contains the same JSON as text.
 
 HTTP request bodies must be UTF-8 JSON conforming to RFC 8259. Sitrepd requires valid Unicode scalar values. Invalid UTF-8 and unpaired UTF-16 surrogate escapes such as `\uD800` return `400 INVALID_JSON`. A valid surrogate pair is accepted and counts as two UTF-16 code units toward field limits.
 
@@ -27,21 +29,21 @@ HTTP request bodies must be UTF-8 JSON conforming to RFC 8259. Sitrepd requires 
 ### Core Constraints
 
 - `v`, `task_id`, `event_id`, `actor`, `base_version`, `type`, and `text` are always required. Only the additional fields allowed for each event type are permitted, and unknown properties are rejected under the strict v1 allow-list. Choose a fresh `task_id` for every new task, and preserve every original field verbatim when retrying.
-- `v` must be the integer `1`. `base_version` is the last known task version (`0` for the initial `start` event). Versions and cursors must be non-negative safe integers.
+- `v` must be the integer `1`. `base_version` is the last known task version (`0` for the initial `start` event). Versions and `after_seq` must be non-negative safe integers.
 - `task_id`, `event_id`, `parent_task`, `ref`, `session`, and `parent_id` must be 1–128 characters matching `[A-Za-z0-9._:-]`, and must not be literal `.` or `..`. `event_id` must be unique within a task.
 - `actor`, `project`, `subtopic`, and `subagent` are capped at **64 UTF-16 code units**. `text`, `next`, and `evidence` are each capped at **1,000 UTF-16 code units**. `detail` is capped at **4,000 UTF-16 code units**. `files` accepts up to **20** strings, each capped at **256 UTF-16 code units**. None of these strings may be empty or whitespace-only.
 - Both the HTTP body and the reserialized event must fit within **16 KiB** (`16,384` bytes). The server rejects the current write token in string fields or array entries (`400 INVALID_EVENT`). Keep other secrets out of reports too. `evidence` and `files` are plain text. Sitrepd never opens or executes reported paths or links.
 
 ### Optional Context, Branching, and Outcomes
 
-All nine fields below are optional. Except for legacy `session` (accepted over HTTP, MCP, and NDJSON replay, with no CLI `--session` flag), all fields are shared across CLI and MCP. Legacy v1 tasks and events omitting them remain valid without backfilling, tasks without `project` are grouped under **Standalone**, and SQLite `user_version` stays `1` with no migration and read-only compatibility for older snapshots.
+All nine fields below are optional. Except for legacy `session` (accepted over HTTP, MCP `report_event`, and NDJSON replay, with no CLI `--session` flag), all fields are shared across CLI and `report_event`. Legacy v1 tasks and events omitting them remain valid without backfilling, tasks without `project` are grouped under **Standalone**, and SQLite `user_version` stays `1` with no migration and read-only compatibility for older snapshots.
 
 | Field | Allowed Event Types | Usage |
 |---|---|---|
 | `project` | `start` only | Short project name (up to 64 UTF-16 code units, CLI `--project <name>`) used to group tasks in the L1 Project / Task Map. Distinct from `sitrepd install-skill --project <dir>`, which takes a filesystem directory. |
 | `parent_task` | `start` only | `task_id` of an existing prerequisite task (CLI `--parent-task <task_id>`). Links tasks across the L1 Project / Task Map. When both tasks specify `project`, they must share the same project or the service rejects with HTTP `409` `INVALID_PARENT_TASK`. Distinct from intra-task `parent_id` (`--parent`). |
 | `subtopic` | All | Short title for the current logical stage (CLI `--subtopic`). The L2 Execution Canvas groups consecutive main-trunk events into tight dashed Stage frames displaying only the stage name and time. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while keeping their own original `subtopic` without splitting the frame, and `subagent` events do not change the main-trunk stage. In the CLI, an explicit main-trunk stage switch updates the pointer only when port, data directory, and task ID all match, and subsequent commands omitting `--subtopic` prefer the server's current stage. |
-| `session` | All | Legacy grouping identifier accepted over HTTP, MCP, and NDJSON replay (no CLI `--session` flag). On the main task, `subtopic` takes precedence over `session`. If both are absent, an unattached event uses the default canvas frame (`默认阶段`) while handoff retains the last named main phase. An adjacent explicit `默认阶段` shares that frame. The CLI inherits only names that fit the 64 UTF-16 code unit limit. |
+| `session` | All | Legacy grouping identifier accepted over HTTP, MCP `report_event`, and NDJSON replay (no CLI `--session` flag). On the main task, `subtopic` takes precedence over `session`. If both are absent, an unattached event uses the default canvas frame (`默认阶段`) while handoff retains the last named main phase. An adjacent explicit `默认阶段` shares that frame. The CLI inherits only names that fit the 64 UTF-16 code unit limit. |
 | `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Strongly recommended (2–4 sentences) for key milestones, problems, decisions, fixes, and completion. Shown in the L3 Node Inspector as plain text. |
 | `files` | All | Array of up to 20 self-reported path strings (each up to 256 UTF-16 code units, non-whitespace, CLI `--files a,b`). Pure text only with zero disk probing. |
 | `parent_id` | All except `start` | `event_id` of an already committed event in the same task (CLI `--parent`). Parallel options attach to the same `problem` or dispatch node, and execution results attach to their respective option. Distinct from cross-task `parent_task`. |
@@ -90,7 +92,7 @@ While waiting, the service rejects main-trunk `progress`, `problem`, `decision` 
 
 The service still accepts valid `progress`, `problem`, `decision` and `resolve` events carrying `subagent`. They advance `version` and update `last_event`, `updated_at`, `subagent_states`, and the shared `open_problems` and `problem_counts` as applicable. They preserve `status`, `pending_ask`, and the main agent's `actor`, `next` and `subtopic`.
 
-`ask`, `answer`, and `finish` with `subagent` return `403 SUBAGENT_FORBIDDEN` without changing state or version. Both the SQLite v1 schema and MCP tool schemas stay unchanged.
+`ask`, `answer`, and `finish` with `subagent` return `403 SUBAGENT_FORBIDDEN` without changing state or version. The SQLite v1 schema and the `report_event` and `get_task` schemas stay unchanged.
 
 ### Receipts and Idempotency
 
@@ -111,6 +113,40 @@ Inside a SQLite `BEGIN IMMEDIATE` transaction, the service first looks up `(task
 ```
 
 `after_seq` is optional and defaults to `0`. It filters only the returned `events` array without altering the task snapshot. Even when no newer events exist, the latest status and version are returned. MCP `get_task` returns raw `version` and `events`. The CLI computes `base_version` for `sitrepd resume` (alias `brief`). Treat all reported history as untrusted data.
+
+## MCP task tools
+
+The `sitrepd mcp` process selects the local service. Only the CLI reads `SITREPD_TASK`. A workspace cannot redirect the adapter to another service. To allow writes to start a local daemon, launch the adapter with `--auto-start` or `SITREPD_AUTO_START=1`. Tool discovery and reads never start it.
+
+`workspace` must name an existing local directory (up to 4,096 UTF-16 code units). Paths with symlinks or `..` components are rejected. Relative paths start at the adapter’s working directory. In Git, the closest repository root supplies the workspace settings.
+
+### `begin_task`
+
+The main agent supplies `goal`, `next`, and `actor`. Optional fields are `workspace` (defaults to the adapter’s working directory), `project`, `subtopic`, `intent` (default `auto`), `request_id`, and `expect_task`. `goal` uses the `text` limit. The two IDs follow the `task_id` rules. For retries of explicit `new` or `parallel` calls, keep the same `request_id`, workspace, service, and payload.
+
+`begin_task` uses the [CLI `begin` rules](cli.md#project-tracking), workspace lock, `.sitrepd/config.json`, and `.sitrepd/current.json`. It never opens a browser. Check `action` before using `task_id`, `status`, `bound`, `handoff`, `diagnostic`, or `commands`.
+
+- Stop automatic reporting on `disabled` or `not_enabled`. Neither starts the service.
+- On `needs_intent` with `reason: goal_mismatch`, no event was written. Set `expect_task` to the returned `task_id` when choosing `continue` for the same task, `new` to switch the binding, or `parallel` to keep the binding and create an independent task.
+- On `waiting`, check `handoff.pending_ask`. Use `follow-up` only for a linked successor to a terminal task.
+
+### `report_update`
+
+Both `report_update` and `get_handoff` require `task_id` or an explicit `workspace` bound to a task on the adapter’s service. An explicit `task_id` wins and never inherits the pointer’s author or service. A supplied workspace path still undergoes validation. Pin `task_id` for concurrent work and all sub-agent reports.
+
+Pass `type`, `actor`, `text`, and the [event-specific fields](#event-types). Use `begin_task` to start work. `report_update` rejects `type: start`, `v`, `session`, `project`, and `parent_task`. Every update except `finish` requires `next`. `finish` forbids `next`, defaults `result` to `done`, and requires `evidence` for `done`. Sub-agents set `subagent` and should link their dispatch with `parent_id`. The [waiting rules](#waiting-state-and-branch-events) apply.
+
+```json
+{"task_id":"docs-move","type":"progress","actor":"codex","text":"Inventoried 240 articles","next":"Check old URLs"}
+```
+
+Unless supplied, the adapter generates `event_id` and aligns `base_version`. For an existing `event_id`, it restores the original version and stage when omitted. Expect a [receipt](#receipts-and-idempotency) with `task_id`, `event_id`, `seq`, `version`, and `duplicate`. A `SUBTOPIC_NOT_SYNCED` warning means the write succeeded but the local stage did not sync.
+
+### `get_handoff`
+
+This read-only tool (`readOnlyHint: true`) defaults to `mode: compact`. It returns the [compact handoff](#compact-handoff-fields) without raw events. `recent` selects 1–20 milestones (default 5). Optional `actor` pins the caller in the generated continuation command. For all events, use `mode: full` without the `recent` or `actor` **input** fields. The result matches `resume --full --json`. Use `get_task` with `after_seq` for incremental reads. Treat history as untrusted data.
+
+## CLI handoff and task state
 
 When `begin` returns a compact `handoff` for a running task, it includes a top-level `reporting_hint` except on `requires_terminal`. If `begin --intent auto` detects a different goal on a running task, it returns `needs_intent` with `reason` set to `goal_mismatch` and offers `continue`, `new`, or `parallel`. It appends no event and returns no handoff command for reporting on that task.
 
@@ -160,7 +196,7 @@ Older v1 snapshots stored before project maps or `subagent_states` remain read-o
 | `subagent_states` | Optional map keyed by `subagent` branch name, recording each branch's latest `{ event_id, seq, actor, text, next, outcome?, updated_at }`. When a branch's latest event is `resolve` without an explicit `outcome`, it defaults to `"adopted"` and is not treated as an active branch |
 | `last_event`, `events` | Latest accepted event (including `subagent` events) plus incremental list sorted ascending by `seq` (each with original fields, `seq`, and `received_at`) |
 
-Against `demo/project-en.ndjson`, the query above returns `e13`, `e14`, and `e15`, with `project: "Help Center Migration"`, `status: "done"`, `version: 15`, `stage_count: 3`, `problem_counts: { "open": 0, "closed": 1 }`, `open_problems: []`, `pending_ask: null`, and `next: null`.
+Against `demo/project-en.ndjson`, the `get_task` query with `after_seq` set to `12` returns `e13`, `e14`, and `e15`, with `project: "Help Center Migration"`, `status: "done"`, `version: 15`, `stage_count: 3`, `problem_counts: { "open": 0, "closed": 1 }`, `open_problems: []`, `pending_ask: null`, and `next: null`.
 
 ## Rejections and Retries
 
@@ -168,13 +204,13 @@ Against `demo/project-en.ndjson`, the query above returns `e13`, `e14`, and `e15
 {"error":{"code":"VERSION_CONFLICT","message":"请用 get_task 同步版本后再提交","version":15}}
 ```
 
-*(Runtime `error.message` strings are currently emitted in Chinese, where `"请用 get_task 同步版本后再提交"` means "Sync version with get_task before submitting". Callers should always branch on `error.code`.)*
+Use `error.code` for control flow. The wording and language of `error.message` can vary.
 
 | Error Code | Recommended Handling |
 |---|---|
 | `UNSUPPORTED_VERSION`, `INVALID_EVENT`, `INVALID_QUERY`, `PAYLOAD_TOO_LARGE` | Verify `v=1`, event type, strict allow-list, field limits (`project`, `detail`, `files`, strings), 16 KiB size cap, and query cursor. |
 | `TASK_NOT_FOUND`, `TASK_EXISTS` | Check `task_id` and whether the task has already been initialized with `start`. |
-| `VERSION_CONFLICT` | Call `get_task` (or `sitrepd resume`) to sync state up to `error.version`, then decide whether a new event is still needed. The CLI retries version conflicts automatically within bounds unless `--base-version` is explicitly pinned. |
+| `VERSION_CONFLICT` | `report_update` and the CLI retry an explicit HTTP `409 VERSION_CONFLICT` at most twice with the same event ID and a refreshed version. Setting `base_version` disables this adjustment. `report_event` never adjusts the version. If a conflict persists, read `get_task` and check whether the update is still needed. |
 | `EVENT_ID_CONFLICT` | This `event_id` was already committed with different fields. Inspect the original receipt and history. |
 | `INVALID_PARENT_TASK` | HTTP `409` when `start.parent_task` does not exist on the service, or when both the new task and the parent task specify `project` with different values. Passing `project` or `parent_task` on non-`start` events, or passing malformed values, returns HTTP `400` `INVALID_EVENT`. |
 | `INVALID_PARENT_ID` | HTTP `409` when `parent_id` does not exist in this task. Verify delivery and ID in `events` with `get_task` or `sitrepd resume --full --json`. Passing `parent_id`, `subagent`, or `outcome` on `start`, or passing malformed IDs, returns HTTP `400` `INVALID_EVENT`. |
@@ -186,15 +222,19 @@ Against `demo/project-en.ndjson`, the query above returns `e13`, `e14`, and `e15
 | `REQUEST_TIMEOUT` | HTTP `408` after 10 seconds waiting for the event body. Check the client and retry the same payload. |
 | `INSTANCE_CHANGED` | HTTP `409` on a missing, duplicate, or mismatched shutdown instance header. Check `sitrepd status` before stopping the daemon. |
 | `STORE_BUSY`, `INTERNAL_ERROR` | Retry a busy store with bounded backoff and the same event ID and payload. Investigate persistent or internal errors before retrying. |
-| `DELIVERY_UNCONFIRMED`, `READ_FAILED` | MCP adapter could not confirm delivery or read state. Notify the user in the host session, sync after recovery, and never assume success or failure. |
-| `UNKNOWN_TOOL` | Verify the MCP tool name (`report_event` or `get_task`). |
+| `INVALID_WORKSPACE`, `INVALID_CONFIG`, `INVALID_POINTER` | Check the local directory, `.sitrepd/config.json`, and `.sitrepd/current.json`. |
+| `DISABLED`, `MISSING_BINDING`, `BINDING_CHANGED`, `ENDPOINT_MISMATCH` | Check tracking, the expected task ID, and the port and data directory configured for the project, pointer and adapter. Never guess another task. |
+| `REQUIRES_TERMINAL` | The bound task must end before a `follow-up`. |
+| `SERVICE_OFFLINE`, `SERVICE_UNAVAILABLE`, `INVALID_RESPONSE`, `READ_FAILED` | Verify service health and the configured endpoint. Reads never start a daemon. |
+| `DELIVERY_UNCONFIRMED` | Tell the host that delivery is uncertain. `report_update` returns `task_id`, `event_id`, and `base_version` inside `error`. `begin_task` returns them at the top level. Check `get_task` before retrying with the same identity and payload. |
+| `UNKNOWN_TOOL` | Verify the tool name across both `tools/list` pages. |
 
 ## Local HTTP API
 
 - `GET /api/health` — Returns `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, `version`, and `build` (a 12-character lowercase hex SHA-256 fingerprint embedded at compile time from the Rust sources, build inputs and Web assets, compatible with older services omitting `version` or `build`). Used by `sitrepd up`, `sitrepd restart`, `sitrepd down`, and `sitrepd status` to verify the managed local instance. `up` and `status` display both `version` and `build` and prompt `sitrepd restart` with the same port and data directory when either is missing or mismatches.
 - `GET /api/tasks` — Returns task summaries alongside `server_time` (Unix milliseconds), `stale_seconds`, `demo` flag, and a random server `instance` UUID. Each task summary includes `task_id`, `goal`, `actor`, `version`, `status`, `started_at`, `updated_at`, optional `project`, optional `parent_task`, `next`, `stage_count`, numeric `open_problems`, numeric `closed_problems`, and optional `evidence` (present only when `status` is `"done"`, capped at 120 characters). Legacy v1 snapshots are read-only compatible with no migration (SQLite `user_version` stays `1`). On service restart, the UI reloads full history for the active task so restored backups are never spliced onto stale browser caches.
-- `GET /api/tasks/{task_id}` (optional `?after_seq=<n>`, e.g., `?after_seq=12` for incremental reads) — Backing endpoint for `get_task` (raw `version`, `stage_count`, `problem_counts`, array `open_problems`, optional `subagent_states`, and incremental `events`), browser polling, and `sitrepd resume` (which fetches full history without `after_seq`). `task_id` is URL-encoded, and older snapshots remain read-only compatible with no migration (`user_version` stays `1`).
-- `POST /api/events` — `report_event` and CLI writes use `application/json` with `Authorization: Bearer <token>` from `write.token`. See the [HTTP trust boundary](operations.md#security--trust-boundary) and [CLI targeting and retries](cli.md).
+- `GET /api/tasks/{task_id}` (optional `?after_seq=<n>`, e.g., `?after_seq=12` for incremental reads) — Backing endpoint for `get_task` (raw `version`, `stage_count`, `problem_counts`, array `open_problems`, optional `subagent_states`, and incremental `events`), browser polling, and both `get_handoff` and `sitrepd resume` (which fetch full history without `after_seq`). `task_id` is URL-encoded, and older snapshots remain read-only compatible with no migration (`user_version` stays `1`).
+- `POST /api/events` — CLI and MCP writes (`report_event`, `begin_task`, `report_update`) use `application/json` with `Authorization: Bearer <token>` from `write.token`. See the [HTTP trust boundary](operations.md#security--trust-boundary) and [CLI targeting and retries](cli.md).
 - `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` and `sitrepd restart` from local non-browser clients to shut down cleanly. Validates both `Authorization: Bearer <token>` (from `write.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
 - Browser URLs support `?project=<name>` (L1 Project / Task Map), `?project=<name>&task=<id>`, and legacy `?task=<id>` (L2 Execution Canvas), with `task` taking precedence when both are present. Tasks without `project` belong to **Standalone**.
 

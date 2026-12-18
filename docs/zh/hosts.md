@@ -44,7 +44,9 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 宿主负责启动 `sitrepd mcp` 并保持 stdio 连接。省略 `mcp` 会启动前台 HTTP 服务。适配器默认使用端口 `4317` 和目录 `~/.local/share/sitrepd`，每次写入时从服务目录读取 `write.token`。不要把凭据放进配置文件、提示词或工具参数。
 
-**MCP 按需启动服务默认关闭。** 如需让 `report_event` 在服务离线时启动托管守护进程，可将 `args` 设为 `["mcp", "--auto-start"]`，也可将环境变量 `SITREPD_AUTO_START` 设为 `"1"`。首次上报尚无凭据时同样适用。工具发现和 `get_task` 都不会启动服务。若偏好手动管理，请省略这两个选项并自行执行 `sitrepd up`。
+`sitrepd mcp` 进程选定本地服务，工作区绑定无法改变写入的服务端点。与 CLI 共享任务时，请配置相同的端口和数据目录。只有 CLI 读取 `SITREPD_TASK`。
+
+**MCP 按需启动服务默认关闭。** 将 `args` 设为 `["mcp", "--auto-start"]` 或将环境变量 `SITREPD_AUTO_START` 设为 `"1"` 后，`begin_task`、`report_update` 和 `report_event` 可在服务离线时启动托管守护进程，首次上报尚无凭据时同样适用。`tools/list`、`get_handoff` 和 `get_task` 都不会启动服务。如需手动管理，请省略这两个选项并自行执行 `sitrepd up`。
 
 ### 自定义端口与数据目录
 
@@ -109,11 +111,21 @@ sitrepd install-skill --all
 - **Claude Code** — 在交互会话中审阅工作区和项目 MCP 服务的信任提示。用 `/mcp` 或终端的 `claude mcp get sitrepd` 检查项目来源与连接状态。看到 `Pending approval` 时回到交互会话处理。项目文件格式和 Skill 位置见 [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) 与 [Claude Code Skills](https://code.claude.com/docs/en/skills)。
 - **Codex CLI** — 只对受信任的项目加载项目级配置。用 `codex mcp get sitrepd` 检查 `stdio`、路径与启用状态，在会话中用 `/mcp` 查看服务，用 `/skills` 检查 Skill。项目配置和调用方式见 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 与 [Codex Skills](https://learn.chatgpt.com/docs/build-skills)。
 
-两个宿主都应能发现 `report_event` 和 `get_task`。发现工具只能说明宿主能启动适配器。要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。若写入时出现 `DELIVERY_UNCONFIRMED` 或“未送达”，在相同端口和数据目录下用 `sitrepd status` 核对服务状态，检查自动启动选项和客户端对数据目录的读取权限。首次写入可能已经成功，恢复连接后请用**相同的任务 ID、事件 ID 和内容**重试。排查时不要打印 `write.token`。
+### 发现和使用 MCP 工具
+
+`tools/list` 第一页返回 `report_event` 和 `get_task`。将返回的 `nextCursor` 作为下一次请求的 `cursor`，即可获取 `begin_task`、`report_update` 和 `get_handoff`。适配器支持按名称直接调用全部五个工具。如果宿主只显示第一页，可以使用 CLI，或显式传入 `task_id` 调用原有的两个工具。
+
+1. 调用 `begin_task`，传入 `goal`、`next` 和 `actor`。如果适配器在项目外启动，请指定 `workspace`。返回 `disabled` 或 `not_enabled` 时停止上报。若返回 `needs_intent` 且 `reason` 为 `goal_mismatch`，先核对目标，再用返回的任务 ID 设置 `expect_task`，将 `intent` 设为 `continue`、`new` 或 `parallel` 后重新调用。
+2. 调用 `report_update`，传入自己的 `actor`、事件类型 `type`、正文 `text` 及该类型的[必填字段](./protocol.md)。支持 `progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 和 `finish`。省略 `base_version` 时，适配器会读取版本并在版本冲突时有限重试。
+3. 调用 `get_handoff` 默认获取精简简报。将 `mode` 设为 `full` 可读取完整事件，按 `after_seq` 增量读取请用 `get_task`。
+
+`report_update` 和 `get_handoff` 需要传入 `task_id`，或显式指定已绑定到同一服务上某个任务的 `workspace`。显式 ID 优先。并行工作建议固定 ID，子代理上报必须传入 `task_id`。
+
+要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。若写入时出现 `DELIVERY_UNCONFIRMED` 或“未送达”，在相同端口和数据目录下用 `sitrepd status` 核对服务状态，检查自动启动选项和客户端对数据目录的读取权限。首次写入可能已经成功，恢复连接后请用**相同的任务 ID、事件 ID 和内容**重试。排查时不要打印 `write.token`。
 
 ## 持续防断报追踪与跨 Agent 接力
 
-安装二进制后，在项目目录运行 `sitrepd install-skill`，用 `sitrepd enable --dry-run` 预览并用 `sitrepd enable` 启用。运行 `sitrepd doctor` 核对配置后开启新会话。仅主 Agent 在开始实质工作时执行 `sitrepd begin` 并检查 `action`。普通问答与闲聊跳过上报。即使有[项目指令](../../examples/project-instructions.md)也可能漏报。`untrack` 仅解绑，关闭追踪用 `disable`。
+安装二进制后，在项目目录运行 `sitrepd install-skill`，用 `sitrepd enable --dry-run` 预览并用 `sitrepd enable` 启用。运行 `sitrepd doctor` 核对配置后开启新会话。仅主 Agent 在开始实质工作时调用 `sitrepd begin` 或 `begin_task` 并检查 `action`。普通问答与闲聊跳过上报。即使有[项目指令](../../examples/project-instructions.md)也可能漏报。`untrack` 仅解绑，关闭追踪用 `disable`。
 
 若 `doctor` 显示围栏为 `outdated`，先用 `sitrepd init --dry-run` 预览，再用 `sitrepd init` 仅刷新围栏，或用 `sitrepd enable` 同时启用追踪。若服务版本或构建指纹与 CLI 不符，请按 `doctor` 给出的参数执行 `sitrepd restart`，在原端口和数据目录重启托管服务。
 
@@ -156,7 +168,7 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 - **核对历史** — `sitrepd resume --compact` 优先保留未解问题、待答、决策与修复。`--recent N` 选择 1–20 条已采纳里程碑（默认 5 条），优先保留有依据的进展。用 `resume --full --json` 的 `events` 或 MCP `get_task` 核对原始事件。
 - **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
 - **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。`begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文与下一步两行。否则先读执行者，共三行。`begin --prompt` 始终读取执行者、目标与下一步三行。非交互会话请去掉 `--prompt` 并显式传参。JSON 字段见[协议 v1](./protocol.md)。
-- **共享一个 `running` 任务** — 两个宿主须指向同一服务，续报时固定 `--task`，用 `--actor codex` 或 `--actor claude-code` 标明各自身份。固定任务后上报新事件若省略执行者，默认使用 `agent`。MCP 不读取指针，两个工具都必须传入 `task_id`，`report_event` 还须传入 `actor`。
+- **共享一个 `running` 任务** — 两个宿主须指向同一服务。CLI 续报时固定 `--task`，用 `--actor codex` 或 `--actor claude-code` 标明各自身份。CLI 固定任务后上报新事件若省略执行者，默认使用 `agent`。通过 MCP 续报时固定 `task_id`，每次调用 `report_update` 或 `report_event` 都要传入自己的 `actor`。
 - **子代理上报** — 主 Agent 先在主干记录派发。分支保留 `--task`、服务参数及上报者自己的 `--actor`，用 `--subagent <名称> --parent <派发事件ID>` 关联派发节点。CLI 也允许用会话独立的 `SITREPD_TASK` 固定任务。子代理只能上报 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会收到 HTTP `403 SUBAGENT_FORBIDDEN`。服务仅校验声明的字段，不认证身份。
 - **等待决策** — 主 Agent 先提交 `ask` 再等待，仅在**原宿主会话**收到真实答复后才提交 `answer --ref <id>`。`waiting` 期间只有分支可提交上述四类事件。它们推进版本并更新问题与分支状态，保持 `waiting`、`pending_ask` 和主干的 `actor`、`next`、`subtopic` 不变。`resume --compact` 优先展示待答期间收到的已采纳分支成果，画布继续显示待答问题。分支遗留的未解问题仍会阻止 `done`。
 - **保持 `running` 与结案时机** — 迭代中保留 `running`，只上报实质变化，避免每轮开新任务。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。

@@ -110,7 +110,9 @@ sitrepd serve --temp --demo --seed
 
 ## 支持的 Agent
 
-**Claude Code** 和 **Codex CLI** 均可通过 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。CLI 可读取工作区指针，MCP 调用必须显式传入 `task_id`。详见[宿主验证范围](./hosts.md#开发自测范围)。
+**Claude Code** 和 **Codex CLI** 均可通过 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。详见[宿主验证范围](./hosts.md#开发自测范围)。
+
+用 `begin_task` 核对工作区，再向 `report_update` 和 `get_handoff` 传入 `task_id` 或显式指定 `workspace`。并行工作与子代理上报时固定 `task_id`。[宿主只显示两个工具怎么办？](./hosts.md#发现和使用-mcp-工具)
 
 安装后，在目标仓库中运行以下命令。请确保 Git 可用。
 
@@ -123,7 +125,7 @@ sitrepd doctor
 
 `install-skill` 默认给两个宿主安装 Skill。`enable` 写入本地 `.sitrepd/config.json`，在 Git 的 `info/exclude` 排除 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 的围栏，不启动服务或建单。加 `--hooks` 可安装只读的 `SessionStart` 和 `Stop` 提醒。
 
-核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时调用 `sitrepd begin`，普通问答和闲聊跳过上报。`begin` 在自动续接前核对目标，并在生成的上报命令中固定任务与执行者。`sitrepd disable` 关闭追踪并保留历史。
+核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时调用 `sitrepd begin` 或 `begin_task`，在自动续接前核对目标，并在生成的上报命令中固定任务与执行者。普通问答和闲聊跳过上报。`sitrepd disable` 关闭追踪并保留历史。
 
 完整的 `.mcp.json` / `.codex/config.toml` 配置、自定义端口、子代理上报与独立排障演练见[宿主接入说明](./hosts.md)。
 
@@ -154,7 +156,7 @@ flowchart LR
 | [CLI 参考](./cli.md) | 全部命令、服务端参数与环境变量、工作区指针、任务固定、自动重试与隔离建树示例 |
 | [画布操作与扩展](./canvas.md) | L1/L2/L3 交互、快捷键、阶段布局、已读游标以及新增只读模块 |
 | [运维、安全与持久化](./operations.md) | 托管守护进程（`up`/`restart`/`down`）、SSH 隧道、升级校验、安全边界、SQLite WAL 与冷备恢复 |
-| [事件协议 v1](./protocol.md) | 事件结构、状态机、`report_event` / `get_task`、`resume` JSON 结构、错误码与 HTTP 接口 |
+| [事件协议 v1](./protocol.md) | 事件结构、状态机、五个 MCP 工具、`resume` JSON 结构、错误码与 HTTP 接口 |
 | [分批演练](./demo.md) | 分批 NDJSON 回放、静默提醒与断线恢复演练 |
 | [架构与 Rust 切换说明](../rust-migration.md) | 单文件原生架构设计及 v0.2.0 → v0.3.0 升级说明（英文） |
 | [验证记录与性能基准](./verification.md) | Rust / Node / Playwright 自动化覆盖范围与[历史 v0.2.0 基准测试](../benchmark.md) |
