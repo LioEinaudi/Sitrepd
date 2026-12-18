@@ -1,6 +1,6 @@
 English | [简体中文](zh/hosts.md)
 
-# Using Sitrepd with Claude Code and Codex
+# Using Sitrepd with Claude Code, Codex CLI, and Antigravity
 
 Run Sitrepd and the host CLI on the same development machine under the same OS account. The main agent and sub-agents can report through the CLI or MCP over stdio. Both send explicit reports to the same HTTP service on `127.0.0.1`. The service authenticates writes using `write.token` and is the only writer to SQLite. The embedded Web canvas is read-only. Anyone with local access to the service can read reports, so keep secrets out of them.
 
@@ -40,7 +40,7 @@ Open [the local canvas](http://127.0.0.1:4317/) while the tunnel is active. If y
 
 ## Configure the MCP Adapter
 
-Merge the [Claude Code example](../examples/claude/.mcp.json) or [Codex example](../examples/codex/.codex/config.toml) into the **project you want to track**, preserving existing entries. Use the server key `sitrepd`, set `command` to `sitrepd` and set `args` to `["mcp"]`. If the host has a different `PATH` from your terminal, use the absolute executable path as `command`, such as `/opt/bin/sitrepd` or `C:/Tools/sitrepd.exe`. Keep each argument separate.
+Merge the [Claude Code example](../examples/claude/.mcp.json) or [Codex example](../examples/codex/.codex/config.toml) into the **project you want to track**, preserving existing entries. For **Antigravity (`agy`)**, merge the [stdio example](../examples/agy/mcp_config.json) into the global `~/.gemini/config/mcp_config.json` file under `mcpServers`. Use the server key `sitrepd`, set `command` to `sitrepd` and set `args` to `["mcp"]`. If the host has a different `PATH` from your terminal, use the absolute executable path as `command`, such as `/opt/bin/sitrepd` or `C:/Tools/sitrepd.exe`. Keep each argument separate.
 
 The host launches `sitrepd mcp` and maintains the stdio connection. Omitting `mcp` starts the foreground HTTP service instead. The adapter defaults to port `4317` and `~/.local/share/sitrepd`. It reads `write.token` from the service directory for each write. Never put the token into a config file, prompt or tool argument.
 
@@ -84,23 +84,40 @@ SITREPD_DATA_DIR = "/srv/sitrepd/data"
 SITREPD_AUTO_START = "1"
 ```
 
+**Antigravity (`agy`)** · For a custom endpoint, update `mcpServers.sitrepd` in `~/.gemini/config/mcp_config.json`. Keep the other servers in place.
+
+```json
+{
+  "mcpServers": {
+    "sitrepd": {
+      "command": "sitrepd",
+      "args": ["mcp", "--port", "4517"],
+      "env": {
+        "SITREPD_DATA_DIR": "/srv/sitrepd/data",
+        "SITREPD_AUTO_START": "1"
+      }
+    }
+  }
+}
+```
+
 ### Install or Sync the `agent-report` Skill
 
-The executable includes the `agent-report` Skill. Sync the bundled `SKILL.md` for both hosts from any directory.
+Run this command from any directory to sync the bundled `agent-report` Skill for all three hosts.
 
 ```sh
 sitrepd install-skill --all
 ```
 
-- **Host selection** — Defaults to `--all` (syncing both Claude Code and Codex). Pass `--claude` to sync Claude Code only, or `--codex` to sync Codex only.
-- **Global paths (default)** — Writes to `~/.claude/skills/agent-report/SKILL.md` for Claude Code and `~/.agents/skills/agent-report/SKILL.md` for Codex.
-- **Project scope** — Pass `--project <dir>` to write to `<dir>/.claude/skills/agent-report/SKILL.md` and `<dir>/.agents/skills/agent-report/SKILL.md` instead. Note that `install-skill --project <dir>` takes a target directory path, whereas `sitrepd start --project <name>` sets a logical project name for grouping tasks on the L1 Project / Task Map.
+- **Host selection** — `sitrepd install-skill` defaults to `--all`. Select one or more hosts with `--claude`, `--codex`, or `--agy`.
+- **Project scope** — With `--project <dir>`, Claude Code uses `<dir>/.claude/skills/agent-report/SKILL.md`. Codex CLI and Antigravity share `<dir>/.agents/skills/agent-report/SKILL.md`. Selecting both writes and prints that path once. `sitrepd start --project <name>` takes a logical project name.
 - **Safe updates** — Prints `installed`, `updated`, or `up-to-date` for each target. `install-skill` installs or updates only the same-named `SKILL.md` file. It never modifies other Skills, host configs, or project instructions (`AGENTS.md` / `CLAUDE.md`), and does not start tracking.
 
-| Host | Config file in target project root | Global [Skill](../skills/agent-report/SKILL.md) path (`install-skill`) | Invoke at session start |
+| Host | MCP configuration | Global [Skill](../skills/agent-report/SKILL.md) path | Using the Skill |
 |---|---|---|---|
 | Claude Code | [`.mcp.json`](../examples/claude/.mcp.json) | `~/.claude/skills/agent-report/SKILL.md` | `/agent-report` |
 | Codex CLI | [`.codex/config.toml`](../examples/codex/.codex/config.toml) | `~/.agents/skills/agent-report/SKILL.md` | `$agent-report` |
+| Antigravity (`agy`) | [`~/.gemini/config/mcp_config.json`](../examples/agy/mcp_config.json) (global) | `~/.gemini/config/skills/agent-report/SKILL.md` | Ask the agent to use `agent-report` |
 
 > Both [`skills/agent-report/SKILL.md`](../skills/agent-report/SKILL.md) and [`examples/project-instructions.md`](../examples/project-instructions.md) instruct agents to match the user's current conversation language (concise Chinese in Chinese conversations and concise English in English conversations). Keep the exact CLI commands, tool names, and field names intact if you adapt them.
 
@@ -110,10 +127,11 @@ Open a fresh session from the root of the target project. Inspect config files, 
 
 - **Claude Code** — Review the workspace and project MCP server trust prompt in your interactive session. Run `/mcp` inside the session or `claude mcp get sitrepd` in your terminal to inspect the project source and connection state. If it reports `Pending approval`, switch back to the interactive session to approve it. See [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) and [Claude Code Skills](https://code.claude.com/docs/en/skills) for format and discovery details.
 - **Codex CLI** — Project-level config loads only for trusted projects. Run `codex mcp get sitrepd` to verify `stdio`, the adapter path, and enabled state. Inside a session, run `/mcp` to inspect MCP servers and `/skills` to verify the Skill. See [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) and [Codex Skills](https://learn.chatgpt.com/docs/build-skills).
+- **Antigravity** — Run `agy mcp list` to check that `sitrepd` is enabled over stdio. Use `--actor agy` for CLI reports or set `actor` to `agy` in MCP calls. If the adapter starts outside the project, supply the absolute project directory as `workspace` to `begin_task`.
 
 ### Discover and use the MCP tools
 
-Send one `tools/list` request and check that the response includes all five tools (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`).
+On all three hosts, send one `tools/list` request and check that the response includes all five tools on one page (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`).
 
 1. Call `begin_task` with `goal`, `next` and `actor`. Set `workspace` if the adapter starts outside the project. Stop reporting on `disabled` or `not_enabled`. On `needs_intent` with `reason` set to `goal_mismatch`, check the goal and call again with `intent` set to `continue`, `new` or `parallel` and `expect_task` set to the returned task ID.
 2. Call `report_update` with your own `actor`, the event `type`, `text` and any [required event fields](protocol.md). It accepts `progress`, `decision`, `problem`, `resolve`, `ask`, `answer` and `finish`. Omit `base_version` to let the adapter read the version and retry conflicts within limits.
@@ -133,29 +151,33 @@ If `doctor` reports an `outdated` fence, preview with `sitrepd init --dry-run`. 
 
 `sitrepd enable` resolves the nearest Git root (or the selected directory), adds `/.sitrepd/` to the Git common directory `info/exclude`, and keeps a separate `.sitrepd/config.json` and `.sitrepd/current.json` binding for each worktree.
 
-Run `sitrepd enable --hooks --dry-run` to preview the changes, then `sitrepd enable --hooks` to install or upgrade the managed hooks. Existing user hooks stay in place. Add `--agents` for Codex alone or `--claude` for Claude Code alone.
+Preview `sitrepd enable --hooks --dry-run`, then run `sitrepd enable --hooks` to install or update reminders for all three hosts. Select individual hosts with `--agents` (Codex CLI), `--claude`, or `--agy`. Existing user hooks stay in place.
 
 - Codex CLI uses `.codex/hooks.json` in a trusted project. This file can be shared in the repository. Check `config.toml` for duplicate definitions.
 - Claude Code uses `.claude/settings.local.json` and leaves shared `.claude/settings.json` untouched. See [Claude Code hooks](https://code.claude.com/docs/en/hooks).
+- Antigravity uses the top-level `sitrepd` entry in `.agents/hooks.json`. Run `sitrepd enable --hooks --agy` to configure only this host.
 
-`SessionStart` adds a fixed `additionalContext` reminder. Separate matchers cover session starts (`startup`, `clear`, `fork`), recovery (`resume`), and the next request after compaction (`compact`).
+On Claude Code and Codex CLI, `SessionStart` adds a fixed `additionalContext` reminder. Separate matchers cover session starts (`startup`, `clear`, `fork`), recovery (`resume`), and the next request after compaction (`compact`).
 
 `Stop` emits an informational `systemMessage` only when a workspace pointer is present. It never forces another model turn. Sitrepd configures `Stop` to run asynchronously on Codex, which can discard undelivered output when the session ends. See [Codex background hooks](https://developers.openai.com/codex/hooks/).
 
-Each `sitrepd hook` command has a 3-second timeout. It reads `.sitrepd/config.json` and checks for `.sitrepd/current.json` without reading task content, stdin, prompts, transcripts, tool logs, or credentials. It makes no network requests, calls no model, starts no service, and creates no tasks or events. Errors and disabled tracking produce no reminder.
+Antigravity runs `sitrepd hook session-start --host agy --workspace .. --managed-v1` from `.agents`. The parent directory is the workspace even outside Git. On an enabled project, `SessionStart` returns strict protojson with a fixed reminder in `injectSteps[0].systemMessage.systemMessage`. It reports only whether a pointer is present. Missing or disabled tracking, an invalid pointer, or an error returns `{}` with exit code 0. Sitrepd skips `Stop` because Antigravity injects the reason only when `{"decision":"continue"}` forces another model turn.
 
-Check `hook_checkpoints` in `sitrepd doctor --json` for each host’s `session-start`, `resume`, `compact`, and `stop` entries. `installed` describes the local configuration. Confirm host trust and execution with `/hooks`, and keep a trusted `sitrepd` on `PATH`. If settings are invalid, hooks are disabled, or the host lacks support, follow the project instructions.
+All managed hooks have a 3-second timeout. They check local project configuration and pointer state only. They never read stdin, prompts, transcripts, tool logs, or credentials, run Git, contact the network or daemon, call a model, or create tasks or events.
 
-Run `sitrepd disable --remove-hooks` to turn off tracking and remove only the managed entries.
+Check `sitrepd doctor --json`. Claude Code and Codex CLI list `session-start`, `resume`, `compact`, and `stop` under `hook_checkpoints`. `hooks.agy` reports the status of the sole `hook_checkpoints.agy` entry, `session-start`. `missing` means no managed entry, `outdated` means a changed or missing timeout, and `fallback` indicates a conflict, disabled hook, or unsafe settings. `installed` confirms local configuration only. Keep a trusted `sitrepd` on `PATH`, verify trust and execution in the host, and follow the project instructions if hooks are unavailable.
+
+`sitrepd disable` silences reminders. Use `sitrepd disable --remove-hooks` to remove managed entries as well. Sitrepd preserves unrelated names and leaves conflicting `sitrepd` commands untouched. When adding the entry to an existing file, Sitrepd writes the default `"enabled": true` explicitly so cleanup can keep the file even if it becomes empty.
 
 ### Initialize Project Instructions (`sitrepd init`)
 
 ```sh
-sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
+sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--dry-run]
 ```
 
 - **Target resolution** — Walks upward from `--workspace <dir>` (or the current directory) to the nearest Git root. If no Git repository is found, uses the selected directory.
-- **In-place fenced updates** — Creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md` by default. Re-run `sitrepd init` in repositories with an existing fenced block to update it to the current project tracking rules. It skips files already up to date and preserves all other project rules. Use `--agents` or `--claude` to select one file, and `--dry-run` to inspect paths and content without writing.
+- **In-place fenced updates** — Creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md` by default. Re-run `sitrepd init` in repositories with an existing fenced block to update it to the current project tracking rules. It skips files already up to date and preserves all other project rules. Use `--dry-run` to preview the edits.
+- **Host selection** — Antigravity discovers `AGENTS.md` and `GEMINI.md` up to the repository root and deduplicates by path. `init` and `enable` use `AGENTS.md` once for `--agents` and `--agy`, even together. They never create `GEMINI.md`. `--claude` selects `CLAUDE.md`.
 - **Boundaries & Git** — `AGENTS.md` and `CLAUDE.md` are regular project files. You decide whether to commit them. `init` never creates `.sitrepd/current.json` or starts tracking, and `install-skill` installs only the Skill.
 
 ### Handoff, Shared Service, Follow-Up Chaining & Untracking
@@ -168,7 +190,7 @@ sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
 - **Inspect history** — `sitrepd resume --compact` and MCP `get_handoff` share a limit of 14,000 UTF-16 code units. Check `notice` and the `omitted_*` counts for budget cuts. To recover all events, use `sitrepd resume --full --json`, call `get_handoff` with `mode="full"` and omit `recent` and `actor`, or call `get_task` without `after_seq`.
 - **Continue from the compact brief** — While running, `progress --prompt` is a milestone example. For `decision`, `problem` or `resolve`, keep task and service flags, remove `--prompt` and supply text, `--actor`, `--next` and required options. While waiting, use `answer --ref` only after a real reply. For an ended task matching the binding, omit the positional ID to get a `start --parent-task` command. Run it only for new work. Otherwise an ended task gets a read-only `resume --full` command.
 - **Keep the generated options** — Preserve the service, workspace, task or parent task, and any `-b64` flags. `begin` and `resume --compact --actor <name>` pin the caller in generated report commands. With `--actor` or `--actor-b64`, `start`, `progress`, and `answer` read two lines via `--prompt` (text and next step). Otherwise enter the actor first. `begin --prompt` always reads three lines (actor, goal, next step). In noninteractive sessions, replace `--prompt` with explicit arguments. See [protocol v1](protocol.md) for JSON fields.
-- **Share one `running` task** — Point both hosts at the same service. In the CLI, pin `--task` and supply your own `--actor codex` or `--actor claude-code`. Fresh pinned CLI reports default to `agent` if you omit the actor. In MCP, pin `task_id` and include your own `actor` on every `report_update` or `report_event`.
+- **Share one `running` task** — Point each host at the same service. In the CLI, pin `--task` and supply your own `--actor codex`, `--actor claude-code`, or `--actor agy`. Fresh pinned CLI reports default to `agent` if you omit the actor. In MCP, pin `task_id` and include your own `actor` on every `report_update` or `report_event`.
 - **Sub-agent reports** — Record the dispatch on the main task. Keep `--task`, the endpoint and the reporting agent’s `--actor`. Use `--subagent <name> --parent <dispatch_event_id>` to start a branch. The CLI also accepts a session-specific `SITREPD_TASK` as a pin. Branches may submit `progress`, `problem`, `decision`, or `resolve`. Labeling `ask`, `answer`, or `finish` with `subagent` returns `403 SUBAGENT_FORBIDDEN` over HTTP. The server checks the declared field without authenticating identity.
 - **Waiting for a decision** — The main agent records `ask` before waiting, then submits `answer --ref <id>` only after a real reply in the **original host session**. During `waiting`, only branches may submit the four updates above. They advance the version and update problem and branch state while preserving `waiting`, `pending_ask`, and the main agent’s `actor`, `next`, and `subtopic`. `resume --compact` prioritizes newly adopted branch results. The canvas keeps the pending question visible. Open branch problems still block `done`.
 - **Ongoing `progress` vs. `finish`** — Keep a task `running` across turns and report substantive changes only. Submit `finish` (`done` requires `--evidence`, `failed`, or `cancelled`) only when the user explicitly confirms closure, acceptance wrap-up, or starting the next independent major phase.
@@ -271,7 +293,7 @@ sitrepd start \
   --open
 ```
 
-In Claude Code, replace `<DRILL_DIR>` in the prompt with the printed path. If necessary, replace `sitrepd` with the absolute path to the same binary. In Codex CLI, replace `/agent-report` with `$agent-report`. This self-contained drill explicitly authorizes the agent to close the test task after verification.
+In Claude Code, replace `<DRILL_DIR>` in the prompt with the printed path. If necessary, replace `sitrepd` with the absolute path to the same binary. In Codex CLI, replace `/agent-report` with `$agent-report`. In Antigravity, ask for the `agent-report` Skill and use `--actor agy`. This self-contained drill explicitly authorizes the agent to close the test task after verification.
 
 ```text
 /agent-report Continue the isolated Sitrepd drill already started in workspace <DRILL_DIR>/ws (data dir <DRILL_DIR>/data, port 4318) using the Sitrepd CLI with --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318 on every command. Pin each write with --task roster-drill. Do not modify any project files or the current repository's .sitrepd/current.json binding. First run sitrepd resume roster-drill --compact against that isolated workspace, then test the string ["Alice",] with a local strict JSON parser where the goal is to import only "Alice". When parsing fails, switch to stage "Fix Format" (--subtopic "Fix Format"), first try appending null after the trailing comma and check whether the result satisfies the goal, then try removing the trailing comma and re-test. Report both options, each outcome, and the final verification evidence, then finish the task.
@@ -293,7 +315,13 @@ To pause automatic reporting in a tracked project, run `sitrepd disable` in that
 
 ## Development Verification Scope
 
-These historical observations cover the original stdio adapter and the sample configurations available at the time. They predate the native v0.3.0 launch command, semantic CLI, daemon management and opt-in MCP `--auto-start`. See the [Verification Record](verification.md) for current automated coverage.
+Automated tests cover shared Skill and rule paths, hook installation and removal, `doctor` states, and exact Antigravity output in Git and non-Git workspaces. They run the hook command directly.
+
+On Windows, we checked the built-in Antigravity 1.6.0 documentation and confirmed that `agy mcp list` recognized the example as an enabled stdio server in an isolated profile. Separately, an MCP SDK client launched the example command and received all five tools with no `nextCursor`. We did not verify hook dispatch, Skill adherence, or tool calls in a live `agy` model session.
+
+### Earlier Claude Code and Codex CLI checks
+
+The observations below cover the original stdio adapter and the two examples available at the time. They predate the native v0.3.0 launch command, semantic CLI, daemon management and opt-in MCP `--auto-start`. See the [Verification Record](verification.md) for automated coverage.
 
 The original configurations were checked against the host documentation linked above and exercised locally on Windows in an isolated project. Temporary settings supplied the adapter path, port and data directory without changing global user settings.
 

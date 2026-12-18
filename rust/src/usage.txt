@@ -5,8 +5,9 @@ sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir
 sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
 sitrepd down [--port 4317] [--data-dir 目录]
 sitrepd status [--workspace 目录] [--port 4317] [--data-dir 目录] [--json]
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--hooks] [--dry-run]
-  启用项目追踪，写入 .sitrepd/config.json 并更新托管指令，可选安装只读 SessionStart 与 Stop Hook
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--hooks] [--dry-run]
+  启用项目追踪，写入 .sitrepd/config.json 并更新托管指令。--hooks 默认配置全部宿主。
+  --agents 选 Codex CLI，--claude 选 Claude Code，--agy 选 Antigravity（建议 --actor agy）。
   初次使用先运行 sitrepd install-skill，再用 sitrepd enable --dry-run 预览，启用后用 sitrepd doctor 核对。
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
   关闭项目追踪并移除当前绑定，保留指令、服务与 SQLite 历史，可选移除托管 Hook
@@ -15,12 +16,15 @@ sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|fo
   使用建议命令时保留 --expect-task，绑定 ID 变化时返回 binding_changed。
 sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
   诊断配置、绑定指针、任务状态、守护进程、指令与 Hook 配置，不启动服务
-  --json 的 hook_checkpoints 列出启动、恢复、压缩后及回合结束的提醒配置。
+  --json 的 hook_checkpoints 列出各宿主的提醒配置。hook_checkpoints.agy 仅含 session-start。
   围栏过期用 init 更新，版本或构建不匹配时按提示用 restart 在原端口和数据目录重启托管服务。
 sitrepd hook <session-start|resume|compact|stop> [--workspace 目录] [--managed-v1]
-  启动、恢复和压缩后提供静态上下文。有指针时 Stop 仅提示核对成果，不续轮、不写入。
-sitrepd init [--workspace 目录] [--agents] [--claude] [--dry-run]
-  默认向 AGENTS.md 和 CLAUDE.md 写入追踪围栏，--dry-run 仅预览，不开启追踪。
+  Claude Code 与 Codex CLI 在启动、恢复和压缩后提供静态上下文。有指针时 Stop 仅提示核对成果，不续轮、不写入。
+sitrepd hook session-start --host agy --workspace .. --managed-v1
+  Antigravity 从 .agents/hooks.json 运行，仅配置 SessionStart。未启用、已禁用或指针异常时返回 {}。
+sitrepd init [--workspace 目录] [--agents] [--claude] [--agy] [--dry-run]
+  默认更新 AGENTS.md 和 CLAUDE.md 的追踪围栏，不开启追踪。--agents 与 --agy 共用 AGENTS.md。
+  --dry-run 仅预览。
 sitrepd untrack [--workspace 目录] [--port 4317] [--data-dir 目录]
   仅移除 .sitrepd/current.json，保留项目指令和历史记录。服务参数仅用于核对绑定，关闭项目追踪请用 disable。
 sitrepd use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
@@ -48,5 +52,7 @@ sitrepd finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
   用 progress 记录阶段成果，--subtopic 切换阶段，decision 用 --detail 说明取舍。续报可加 --json 获取回执。
   从 problem 用 --parent <问题ID> 分叉，resolve 用 --parent <方案ID> 挂接成功方案，--ref 指向原问题。
 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
-sitrepd install-skill [--claude] [--codex] [--all] [--project 目录]
+sitrepd install-skill [--all|--claude|--codex|--agy] [--project <dir>]
+  默认同步三个宿主的 agent-report Skill。Antigravity 全局目录为 ~/.gemini/config/skills。
+  指定项目时 Codex 与 Antigravity 共用 .agents/skills/agent-report/SKILL.md，仅同步一次。
 sitrepd replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]

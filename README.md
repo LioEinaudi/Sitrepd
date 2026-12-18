@@ -4,7 +4,7 @@
 
 **See what your coding agents tried, what failed, and what stuck.**
 
-A local-first execution canvas and structured handoff CLI for Claude Code and Codex — shipped as a single binary.
+A local-first execution canvas and structured handoff CLI for Claude Code, Codex CLI, and Antigravity (`agy`), shipped as a single binary.
 
 [![Rust · Single Binary](https://img.shields.io/badge/Rust-Single%20Binary-95452a?style=flat-square&logo=rust)](rust/Cargo.toml)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](docs/protocol.md)
@@ -110,7 +110,7 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 ## Supported Agents
 
-**Claude Code** and **Codex CLI** can report to the same local service via the CLI or `sitrepd mcp` (stdio). See the [scope of host checks](docs/hosts.md#development-verification-scope).
+**Claude Code**, **Codex CLI**, and **Antigravity (`agy`)** can report to the same local service through the native CLI or `sitrepd mcp` over stdio. For Antigravity, use `--actor agy` or set the MCP `actor` to `agy`.
 
 Use `begin_task` to check the workspace, then pass `task_id` or an explicit `workspace` to `report_update` and `get_handoff`. Pin `task_id` for parallel work and sub-agents. See [MCP tool discovery](docs/hosts.md#discover-and-use-the-mcp-tools).
 
@@ -123,17 +123,17 @@ sitrepd enable --project my-app
 sitrepd doctor
 ```
 
-`install-skill` installs the Skill for both hosts by default. `enable` writes local `.sitrepd/config.json`, excludes `/.sitrepd/` via Git's `info/exclude`, and updates the fences in `AGENTS.md` and `CLAUDE.md` without starting a service or task. Add `--hooks` for read-only `SessionStart` and `Stop` reminders.
+`install-skill` syncs all three hosts by default. `enable` turns on local tracking and updates `AGENTS.md` and `CLAUDE.md` without starting a service or task. For Antigravity alone, use `sitrepd install-skill --agy` and `sitrepd enable --agy`. Add `--hooks` for optional reminders (`SessionStart` only on Antigravity).
 
 Check `doctor` and open a fresh session. For substantive work, the main agent uses `sitrepd begin` or `begin_task` to check the goal before resuming and pin the task and caller in report commands. Skip routine questions and chat. `sitrepd disable` stops tracking and keeps history.
 
-See [Host Setup & Agent Workflow](docs/hosts.md) for `.mcp.json` / `.codex/config.toml` setup, custom ports, sub-agent reporting, and an isolated live drill.
+See [host setup](docs/hosts.md) for MCP examples, including [Antigravity’s global configuration](examples/agy/mcp_config.json). Automated tests cover hook output and tool discovery. On Windows, `agy mcp list` recognized the example. [Live model behavior remains unverified](docs/hosts.md#development-verification-scope).
 
 ## How It Works
 
 ```mermaid
 flowchart LR
-  Agents["Claude Code, Codex & Sub-agents"]
+  Agents["Claude Code, Codex CLI, Antigravity & Sub-agents"]
   Daemon["Local sitrepd (127.0.0.1)"]
   DB[("SQLite WAL")]
   Canvas["Read-Only Web Canvas (L1 / L2 / L3)"]
@@ -152,7 +152,7 @@ Each data directory has one local HTTP service. It writes to SQLite (default `~/
 
 | Guide | Covers |
 |---|---|
-| [Host Setup & Agent Workflow](docs/hosts.md) | Claude Code & Codex MCP config, `install-skill`, `init`, handoff rules, reporting checkpoints, live drill |
+| [Host Setup & Agent Workflow](docs/hosts.md) | MCP setup for all three hosts, `install-skill`, `init`, handoff rules, reporting checkpoints, live drill |
 | [CLI Reference](docs/cli.md) | All commands, server flags & env vars, workspace pointers, task pinning, retries, isolated CLI example |
 | [Canvas Guide & Extensibility](docs/canvas.md) | L1/L2/L3 controls, keyboard shortcuts, stage layout, read cursors, adding read-only modules |
 | [Daemon, Security & Storage](docs/operations.md) | Managed daemon (`up`/`restart`/`down`), SSH tunneling, upgrades, trust boundary, SQLite WAL, cold backup & restore |
