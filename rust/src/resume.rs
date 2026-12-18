@@ -23,7 +23,7 @@ pub use markdown::markdown;
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
-pub(crate) const REPORTING_HINT: &str = "`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，并行分叉同时用 `--subagent` 和 `--parent`。";
+pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -107,16 +107,16 @@ fn option(key: &str, value: &str) -> String {
 fn safe_option(key: &str, value: &str, placeholder: &str, compact: bool) -> String {
     static SAFE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N} ._:+/\\-]+$").unwrap());
-    let project = key == "project";
+    let path = matches!(key, "workspace" | "data-dir");
     let mut quoted = value.to_owned();
-    if !project && cfg!(windows) && quoted.ends_with('\\') {
+    if path && cfg!(windows) && quoted.ends_with('\\') {
         quoted.pop();
         quoted.push('/');
     }
     if SAFE.is_match(&quoted)
         && !quoted.ends_with('\\')
         && !quoted.contains("\\\\")
-        && !(project && quoted.contains('\\'))
+        && (path || !quoted.contains('\\'))
     {
         option(key, &quoted)
     } else if compact {
@@ -128,6 +128,20 @@ fn safe_option(key: &str, value: &str, placeholder: &str, compact: bool) -> Stri
 
 pub(crate) fn workspace_option(root: &Path) -> String {
     safe_option("workspace", &root.to_string_lossy(), "", true)
+}
+
+/// Only pin the caller's declared identity, never a previous author's name
+/// from the snapshot or from a shared workspace pointer.
+pub(crate) fn pin_actor(brief: &mut Value, actor: &str) {
+    let command = if brief["ended"] == true {
+        brief.pointer_mut("/follow_up_hint/command")
+    } else {
+        brief.get_mut("handoff_command")
+    };
+    if let Some(Value::String(command)) = command {
+        command.push_str(&safe_option("actor", actor, "", true));
+        brief["prompt_actor"] = actor.into();
+    }
 }
 
 pub(crate) fn location(endpoint: &Endpoint, workspace: Option<&Path>, compact: bool) -> String {

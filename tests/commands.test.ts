@@ -440,6 +440,53 @@ function copyCommand(command: string) {
   return tokens.slice(1).map(token => token.replaceAll('"', ''));
 }
 
+test('begin pins the caller, not the workspace author, and prompt strips only a stream BOM', async t => {
+  const { client, report, dir, root, env, pointer, service } = await trackedWorkspace(t);
+  try {
+    const send = async (args: string[], input: string) => {
+      const child = run(executable, args, {
+        cwd: root, env: { ...env, SITREPD_TASK: 'unrelated' }, windowsHide: true, timeout: 15000,
+      });
+      child.child.stdin!.end(input);
+      return JSON.parse((await child).stdout);
+    };
+    await report('enable');
+    const begun = await send(['begin', '--workspace', dir, '--prompt', '--json'], '\uFEFFClaude Code\r\nReview\r\nInspect\r\n');
+    assert.equal(begun.action, 'created');
+    assert.equal(begun.handoff.prompt_actor, 'Claude Code');
+    assert.match(begun.commands[0], /--actor "Claude Code"/);
+    assert.equal(begun.commands[0], begun.handoff.handoff_command);
+    const id = begun.task_id;
+    assert.equal((await pointer()).actor, 'Claude Code');
+    await send(copyCommand(begun.commands[0]), '\uFEFFpassed\nrecheck\n');
+    const caller = '-qa "$name" \\ $(test)';
+    const resumed = JSON.parse(await report('begin', 'Review', '--actor=' + caller, '--next', 'inspect', '--json'));
+    assert.equal(resumed.action, 'resumed');
+    assert.equal(resumed.handoff.actor, 'Claude Code');
+    assert.equal(resumed.handoff.prompt_actor, caller);
+    assert.match(resumed.commands[0], /--actor-b64=/);
+    assert.ok(!resumed.commands[0].includes('$'));
+    await send(copyCommand(resumed.commands[0]), 'checked\nask\n');
+    await report('ask', 'Which option?', '--actor', 'lead', '--next', 'wait');
+    const waiting = JSON.parse(await report('begin', 'Review', '--actor', 'next', '--next', 'wait', '--json'));
+    assert.match(waiting.commands[0], /answer .*--actor "next"/);
+    await send(copyCommand(waiting.commands[0]), 'option 1\nverify\n');
+    const brief = JSON.parse(await report('resume', id, '--compact', '--actor', 'qa', '--json'));
+    await send(copyCommand(brief.handoff_command), 'verified\nreview\n');
+    const ordinary = JSON.parse(await report('resume', id, '--compact', '--json'));
+    assert.doesNotMatch(ordinary.handoff_command, /--actor/);
+    await assert.rejects(send(copyCommand(ordinary.handoff_command), '\uFEFF\ntext\nnext\n'));
+    await send(copyCommand(ordinary.handoff_command), '\uFEFFreviewer\nkeep\uFEFFthis\nreview\n');
+    assert.deepEqual((await client.get(id)).events.map(e => [e.actor, e.text]), [
+      ['Claude Code', 'Review'], ['Claude Code', 'passed'], [caller, 'checked'], ['lead', 'Which option?'],
+      ['next', 'option 1'], ['qa', 'verified'], ['reviewer', 'keep\uFEFFthis'],
+    ]);
+    assert.equal((await pointer()).actor, 'Claude Code');
+  } finally {
+    await service.close();
+  }
+});
+
 async function compactWorkspace(t: TestContext) {
   const ws = await trackedWorkspace(t);
   const { report, root, dir, env, service, dataDir } = ws;

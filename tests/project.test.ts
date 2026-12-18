@@ -38,16 +38,26 @@ async function fixture(t: TestContext) {
   const cli = async (...args: string[]) => (await run(...args)).stdout.trim();
   const endpoint = ['--port', String(port), '--data-dir', dataDir];
   const enable = (...args: string[]) => cli('enable', ...endpoint, '--project', 'Local', ...args);
-  const begin = async (intent = 'auto', actor = 'Codex', ...extra: string[]) =>
-    JSON.parse(await cli('begin', 'Review changes', '--next', 'Check tests', '--intent', intent,
+  const beginGoal = async (goal: string, intent = 'auto', actor = 'Codex', ...extra: string[]) =>
+    JSON.parse(await cli('begin', goal, '--next', 'Check tests', '--intent', intent,
       '--actor', actor, '--json', ...extra));
+  const begin = (...args: string[]) => beginGoal('Review changes', ...args);
+  // Run a suggested command outside the repository, without ambient defaults.
+  const copyIntent = (command: string, goal: string) => {
+    const tokens = command.match(/(?:[^\s"]+|"[^"]*")+/g)!;
+    assert.equal(tokens.join(' '), command);
+    assert.equal(tokens[0], 'sitrepd');
+    const args = tokens.slice(1).map(token => token.replaceAll('"', ''));
+    const input = 'Claude Code\n' + goal + '\nTest\n';
+    return JSON.parse(execFileSync(executable, args, { ...opts, cwd: home, input, encoding: 'utf8' }));
+  };
   const doctor = async (...extra: string[]) => JSON.parse(await cli('doctor', '--json', ...endpoint, ...extra));
   const config = join(root, '.sitrepd/config.json');
   const pointer = join(root, '.sitrepd/current.json');
   const agents = join(root, 'AGENTS.md');
   const codex = join(root, '.codex/hooks.json');
   const claude = join(root, '.claude/settings.local.json');
-  return { home, root, dataDir, client, git, cli, run, opts, enable, endpoint, begin, doctor,
+  return { home, root, dataDir, client, git, cli, run, opts, enable, endpoint, begin, beginGoal, copyIntent, doctor,
     config, pointer, agents, codex, claude };
 }
 
@@ -126,7 +136,9 @@ test('opt-in and preview are independent of manual binding and daemon lifetime',
   assert.equal(json(config).enabled, false);
   assert.equal(await getHealth(client.endpoint), null);
   await cli('enable');
-  assert.equal((await begin()).task_id, json(pointer).task_id);
+  assert.partialDeepStrictEqual(await begin(), {
+    action: 'needs_intent', reason: 'goal_mismatch', task_id: json(pointer).task_id, goal: 'Manual',
+  });
   assert.match(await cli('untrack'), /sitrepd disable/);
   assert.equal(json(config).enabled, true);
 });
@@ -153,8 +165,91 @@ test('doctor identifies old lifecycle fences and previews targeted init and enab
   assert.match(await enable('--claude'), /up-to-date/);
 });
 
+test('auto distinguishes a new goal from a handoff after progress and guards copied intents', async t => {
+  const { beginGoal, cli, client, enable, pointer, copyIntent } = await fixture(t);
+  await enable();
+  const goal = 'Build cache $(echo untrusted)';
+  const { task_id } = await beginGoal(goal);
+  await cli('progress', 'Cache ready', '--next', 'Review');
+  const prior = await client.get(task_id);
+  const saved = read(pointer);
+  const resumed = await beginGoal('  Build\tcache   $(echo untrusted) ', 'auto', 'Claude Code');
+  assert.equal(resumed.action, 'resumed');
+  assert.equal(resumed.task_id, task_id);
+  const otherGoal = 'Build index';
+  const blocked = await beginGoal(otherGoal);
+  assert.partialDeepStrictEqual(blocked, {
+    action: 'needs_intent', reason: 'goal_mismatch', bound: true, handoff: null,
+    task_id, status: 'running', goal, updated_at: prior.updated_at,
+  });
+  assert.ok(!('reporting_hint' in blocked));
+  assert.match(blocked.diagnostic, /replace --prompt.*--actor.*--next.*--intent parallel/);
+  assert.equal(blocked.commands.length, 3);
+  for (const [i, intent] of ['continue', 'new', 'parallel'].entries()) {
+    const cmd = blocked.commands[i];
+    assert.ok(cmd.startsWith('sitrepd begin --intent ' + intent + ' --prompt --json '));
+    for (const option of ['--port ' + client.endpoint.port, '--data-dir', '--workspace-b64=', '--expect-task=' + task_id]) {
+      assert.ok(cmd.includes(option), cmd);
+    }
+    assert.doesNotMatch(cmd, /untrusted|Build index|Cache ready/);
+  }
+  assert.equal(read(pointer), saved);
+  assert.deepEqual(await client.get(task_id), prior);
+  assert.equal((await client.list()).length, 1);
+
+  const [resume, fresh, parallel] = blocked.commands;
+  assert.partialDeepStrictEqual(copyIntent(resume, otherGoal), { action: 'resumed', task_id });
+  assert.equal(read(pointer), saved);
+  const next = copyIntent(fresh, otherGoal);
+  assert.equal(next.action, 'created');
+  assert.equal(next.previous_task_id, task_id);
+  assert.equal(next.handoff.goal, otherGoal);
+  assert.equal(json(pointer).task_id, next.task_id);
+  for (const command of [resume, fresh, parallel]) {
+    assert.equal(copyIntent(command, otherGoal).action, 'binding_changed');
+    assert.equal(json(pointer).task_id, next.task_id);
+  }
+  await cli('untrack');
+  assert.equal(copyIntent(fresh, otherGoal).action, 'binding_changed');
+  assert.equal(existsSync(pointer), false);
+  assert.equal((await client.list()).length, 2);
+  assert.deepEqual(await client.get(task_id), prior);
+  await assert.rejects(beginGoal(goal, 'new', 'Codex', '--expect-task=../invalid'), /Invalid --expect-task/);
+});
+
+test('simultaneous unrelated goals require a choice even before the first progress event', async t => {
+  const { beginGoal, cli, client, enable, endpoint, pointer, copyIntent } = await fixture(t);
+  await enable();
+  const goals = ['Implement slugify', 'Implement isLeapYear'];
+  const results = await Promise.all(goals.map(goal => beginGoal(goal)));
+  const first = results.findIndex(result => result.action === 'created');
+  assert.notEqual(first, -1);
+  const main = results[first];
+  const blocked = results[1 - first];
+  assert.partialDeepStrictEqual(blocked, {
+    action: 'needs_intent', reason: 'goal_mismatch', task_id: main.task_id,
+    goal: goals[first], status: 'running', handoff: null,
+  });
+  assert.equal((await client.list()).length, 1);
+  const saved = read(pointer);
+  const other = copyIntent(blocked.commands[2], goals[1 - first]);
+  assert.equal(other.action, 'parallel');
+  assert.equal(other.bound, false);
+  assert.notEqual(main.task_id, other.task_id);
+  assert.equal(other.handoff.goal, goals[1 - first]);
+  await Promise.all([main, other].map(async ({ task_id, handoff: { goal, actor } }) => {
+    await cli('progress', goal + ' tested', '--next', 'Review', '--actor', actor, '--task', task_id, ...endpoint);
+    const task = await client.get(task_id);
+    assert.deepEqual(task.events.map(e => e.text), [goal, goal + ' tested']);
+  }));
+  assert.equal(read(pointer), saved);
+  assert.equal(json(pointer).task_id, main.task_id);
+  assert.equal((await beginGoal(main.handoff.goal)).action, 'resumed');
+  assert.equal((await beginGoal(other.handoff.goal)).reason, 'goal_mismatch');
+});
+
 test('concurrent auto begins serialize, resume across agents and protect genuine pending replies', async t => {
-  const { begin, cli, client, enable, pointer, doctor } = await fixture(t);
+  const { begin, beginGoal, cli, client, enable, pointer, doctor } = await fixture(t);
   await enable();
   const starts = await Promise.all(Array.from({ length: 6 }, () => begin()));
   assert.equal(starts.filter(s => s.action === 'created').length, 1, JSON.stringify(starts.map(s => s.action)));
@@ -170,7 +265,7 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
   await cli('ask', 'Proceed?', '--next', 'Wait', '--event-id', 'confirm');
   const binding = read(pointer);
   for (const intent of ['auto', 'continue', 'follow-up', 'new']) {
-    const pending = await begin(intent);
+    const pending = await beginGoal('A different request', intent);
     assert.equal(pending.action, 'waiting');
     assert.ok(!('reporting_hint' in pending));
     assert.equal(pending.handoff.pending_ask.text, 'Proceed?');
@@ -280,7 +375,8 @@ test('failed read after an accepted parallel start never suggests replacing the 
 test('legacy bindings, invalid pointers and a shared service never imply ownership', async t => {
   const { cli, endpoint, pointer, config, begin, doctor, client, enable } = await fixture(t);
   await cli('start', 'Legacy', '--task', 'old', '--next', 'Verify', ...endpoint);
-  assert.equal((await begin()).task_id, 'old');
+  assert.partialDeepStrictEqual(await begin(), { action: 'needs_intent', reason: 'goal_mismatch', task_id: 'old' });
+  assert.partialDeepStrictEqual(await begin('continue'), { action: 'resumed', task_id: 'old' });
   await cli('finish', 'done', '--evidence', 'OK');
   assert.equal((await begin('follow-up')).handoff.parent_task, 'old');
   assert.equal(existsSync(config), false);

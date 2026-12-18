@@ -155,7 +155,7 @@ test('50 events retain early decisions, linked fixes and risks through a tail of
   }
   assert.ok(markdown.indexOf(rows[11].text) < markdown.indexOf(rows[1].text));
   assert.equal(markdown.match(/^```/gm)?.length, 2);
-  const begun = JSON.parse(await cli('begin', 'Continue', '--actor', 'lead', '--next', 'Verify', '--json'));
+  const begun = JSON.parse(await cli('begin', 'Continue', '--intent', 'continue', '--actor', 'lead', '--next', 'Verify', '--json'));
   assert.equal(begun.action, 'resumed');
   assert.ok(markdown.includes(begun.reporting_hint));
   for (const key of ['key_decisions', 'resolved_problems', 'open_problems', 'recent']) {

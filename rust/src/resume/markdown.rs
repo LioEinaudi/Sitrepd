@@ -81,9 +81,12 @@ fn action(lines: &mut Vec<String>, brief: &Value) {
     lines.push(String::new());
     lines.push(message.into());
     if let Some(text) = content {
-        lines.push(format!(
-            "运行后依次输入自己的身份、{text}和下一步，每项一行。"
-        ));
+        let inputs = if brief["prompt_actor"].is_string() {
+            "已指定上报者。运行后依次输入"
+        } else {
+            "运行后依次输入自己的身份、"
+        };
+        lines.push(format!("{inputs}{text}和下一步，每项一行。"));
     }
     let command = follow["command"]
         .as_str()
