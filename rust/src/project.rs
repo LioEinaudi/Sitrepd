@@ -91,7 +91,7 @@ pub fn endpoint(
 }
 
 pub fn selected(opts: &Args, flag: &str) -> bool {
-    opts.has(flag) || (!opts.has("agents") && !opts.has("claude"))
+    opts.has(flag) || !["agents", "claude", "agy"].iter().any(|f| opts.has(f))
 }
 
 struct Change {
@@ -188,7 +188,7 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
         Args::parse(
             args,
             &["workspace", "project", "port", "data-dir"],
-            &["agents", "claude", "hooks", "dry-run"],
+            &["agents", "claude", "agy", "hooks", "dry-run"],
         )?
     } else {
         Args::parse(

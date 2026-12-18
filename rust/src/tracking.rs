@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{args::Args, config::absolute, workspace};
+use crate::{args::Args, config::absolute, project::selected, workspace};
 
 const BEGIN: &str = "<!-- sitrepd:begin -->";
 const END: &str = "<!-- sitrepd:end -->";
@@ -110,10 +110,14 @@ fn plan(file: PathBuf) -> Result<Plan> {
 }
 
 pub fn init(args: &[String]) -> Result<()> {
-    let options = Args::parse(args, &["workspace"], &["agents", "claude", "dry-run"])?;
+    let options = Args::parse(
+        args,
+        &["workspace"],
+        &["agents", "claude", "agy", "dry-run"],
+    )?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd init [--workspace 目录] [--agents] [--claude] [--dry-run]"
+        "用法 sitrepd init [--workspace 目录] [--agents] [--claude] [--agy] [--dry-run]"
     );
     let root = workspace::tracking_root(options.get("workspace"))?;
     instructions(&root, &options, options.has("dry-run"), false)
@@ -132,10 +136,10 @@ pub fn instruction_status(file: &Path) -> &'static str {
 
 fn instruction_plans(root: &Path, options: &Args) -> Result<Vec<Plan>> {
     let mut plans = Vec::new();
-    if options.has("agents") || !options.has("claude") {
+    if selected(options, "agents") || selected(options, "agy") {
         plans.push(plan(root.join("AGENTS.md"))?);
     }
-    if options.has("claude") || !options.has("agents") {
+    if selected(options, "claude") {
         plans.push(plan(root.join("CLAUDE.md"))?);
     }
     Ok(plans)
@@ -175,7 +179,7 @@ pub fn instructions(root: &Path, options: &Args, preview: bool, full: bool) -> R
     if preview && !full {
         println!("\n{BLOCK}\n");
     }
-    println!("AGENTS.md 和 CLAUDE.md 是项目文件，可自行决定是否提交到 Git。");
+    println!("项目指令文件可自行决定是否提交到 Git。");
     Ok(())
 }
 
@@ -220,6 +224,29 @@ pub fn untrack(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_rules_are_planned_once() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (flags, files) in [
+            (vec![], vec!["AGENTS.md", "CLAUDE.md"]),
+            (vec!["--agy"], vec!["AGENTS.md"]),
+            (vec!["--agy", "--agents"], vec!["AGENTS.md"]),
+            (vec!["--agy", "--claude"], vec!["AGENTS.md", "CLAUDE.md"]),
+            (vec!["--claude"], vec!["CLAUDE.md"]),
+        ] {
+            let args = flags.into_iter().map(String::from).collect::<Vec<_>>();
+            let opts = Args::parse(&args, &[], &["agents", "claude", "agy"])?;
+            let plans = instruction_plans(root.path(), &opts)?;
+            assert!(
+                plans
+                    .into_iter()
+                    .map(|p| p.file)
+                    .eq(files.iter().map(|name| root.path().join(name)))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn preserve_bom_crlf_and_other_rules() -> Result<()> {
