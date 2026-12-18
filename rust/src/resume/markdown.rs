@@ -128,6 +128,10 @@ fn template(lines: &mut Vec<String>, brief: &Value) {
 
 fn omitted(lines: &mut Vec<String>, brief: &Value, key: &str, kind: &str) {
     if let Some(n @ 1..) = brief[key].as_u64() {
+        if brief["notice"].is_string() {
+            lines.push(format!("（已省略 {n} 条{kind}）"));
+            return;
+        }
         lines.push(format!(
             "（已省略 {n} 条{kind}，需要完整记录请运行 `{}`）",
             string(brief, "full_command")
@@ -153,7 +157,7 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
         ),
     ] {
         let entries = array(&brief[key]);
-        if entries.is_empty() {
+        if entries.is_empty() && brief[count] == 0 {
             continue;
         }
         lines.push(format!("\n## {title}"));
@@ -161,7 +165,14 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
             // Show the complete recent detail once, at the more prominent location.
             let id = string(entry, "event_id");
             featured.insert(id);
-            let item = recent.iter().find(|e| e["event_id"] == id).unwrap_or(entry);
+            let item = recent
+                .iter()
+                .find(|e| {
+                    e["event_id"] == id
+                        && string(e, "detail").chars().count()
+                            > string(entry, "detail").chars().count()
+                })
+                .unwrap_or(entry);
             let outcome = if item["outcome"] == "dropped" {
                 "【路线已舍弃】"
             } else {
@@ -191,6 +202,7 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
             stage["resolved_count"]
         ));
     }
+    omitted(lines, brief, "omitted_stages", "阶段概览");
     lines.push("\n## 最近进展详情（Recent Milestones）".into());
     for item in recent {
         let description = if featured.contains(string(item, "event_id")) {
@@ -200,7 +212,7 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
         };
         lines.push(format!("- {} · {description}", field(item, "subtopic")));
     }
-    if recent.is_empty() {
+    if recent.is_empty() && brief["omitted_adopted"] == 0 {
         lines.push("暂无".into());
     }
     omitted(lines, brief, "omitted_adopted", "进展");
@@ -210,7 +222,7 @@ fn dropped(lines: &mut Vec<String>, brief: &Value) {
     lines.push("\n## ⚠️ 已试错排除的死胡同（Dropped Dead-Ends）".into());
     let dropped = array(&brief["dropped"]);
     lines.push(
-        if dropped.is_empty() {
+        if dropped.is_empty() && brief["omitted_dropped"].as_u64().unwrap_or(0) == 0 {
             "无"
         } else {
             "切勿重复尝试已被证伪的路线。"
@@ -266,6 +278,9 @@ pub fn markdown(brief: &Value) -> String {
     let mut lines = Vec::new();
     if let Some(notice) = brief["notice"].as_str() {
         lines.push(format!("> {notice}\n"));
+        if brief["mode"] == "compact" {
+            lines.push(format!("> `{}`\n", string(brief, "full_command")));
+        }
     }
     lines.push(format!(
         "# 交接简报 · {} · {}",
@@ -315,13 +330,14 @@ pub fn markdown(brief: &Value) -> String {
     }
     lines.push("\n## 🔴 未解决问题（Open Problems）".into());
     let open = array(&brief["open_problems"]);
-    if open.is_empty() {
+    if open.is_empty() && brief["omitted_open_problems"].as_u64().unwrap_or(0) == 0 {
         lines.push("无".into());
     }
     for item in open {
         let id = field(item, "event_id");
         lines.push(format!("- {} · --parent {id} / --ref {id}", line(item)));
     }
+    omitted(&mut lines, brief, "omitted_open_problems", "未解决问题");
     let ask = &brief["pending_ask"];
     if !ask.is_null() {
         lines.push(format!(
@@ -336,7 +352,7 @@ pub fn markdown(brief: &Value) -> String {
         full_history(&mut lines, brief);
     }
     let branches = array(&brief["active_subagents"]);
-    if !branches.is_empty() {
+    if !branches.is_empty() || brief["omitted_active_subagents"].as_u64().unwrap_or(0) > 0 {
         lines.push("\n## 🤖 进行中的子代理分支（Active Sub-Agents）".into());
         for item in branches {
             let detail = item["detail"]
@@ -352,6 +368,7 @@ pub fn markdown(brief: &Value) -> String {
             ));
         }
     }
+    omitted(&mut lines, brief, "omitted_active_subagents", "活跃分支");
     lines.push("\n## ▶ 当前下一步（Next）".into());
     lines.push(
         brief["next"]
