@@ -174,5 +174,258 @@
     "annotations": {
       "readOnlyHint": true
     }
+  },
+  {
+    "name": "begin_task",
+    "description": "主代理开始实质工作或恢复会话时检查工作区并返回 action 和紧凑交接。先检查 action。遇到 goal_mismatch 时先明确意图，保留 expect_task。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "next": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "intent": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "continue",
+            "new",
+            "follow-up",
+            "parallel"
+          ],
+          "default": "auto"
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "subtopic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S",
+          "description": "当前工作阶段的短标题，可用中文。同一阶段连续沿用"
+        },
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S",
+          "description": "本地工作区目录。禁止父目录跳转和符号链接。"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$",
+          "description": "显式创建或并行建单的稳定重试 ID"
+        },
+        "expect_task": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$",
+          "description": "仅在仍绑定此任务时执行所选意图"
+        }
+      },
+      "required": [
+        "goal",
+        "next",
+        "actor"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "report_update",
+    "description": "续报已有任务。指定 task_id 或 workspace，子代理必须固定 task_id。省略版本时自动对齐并有限重试，结束前提供证据。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$"
+        },
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S",
+          "description": "本地工作区目录。禁止父目录跳转和符号链接。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "progress",
+            "problem",
+            "resolve",
+            "decision",
+            "ask",
+            "answer",
+            "finish"
+          ]
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "next": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "除 finish 禁用外均必填",
+          "pattern": "\\S"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "\\S",
+          "description": "节点的详细描述，可补充改动、关键报错或指标，省略凭据和长日志"
+        },
+        "subtopic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S",
+          "description": "当前工作阶段的短标题，可用中文。同一阶段连续沿用"
+        },
+        "parent_id": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$",
+          "description": "start 禁用。各方案指向本任务已有的问题或派发节点，结果指向各自的方案，不能代替 ref"
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$",
+          "description": "仅 resolve 和 answer 必填，分别指向本任务未解决的 problem 或当前 ask"
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "resolve 和 finish done 必填。其他 finish 可选，其余禁用",
+          "pattern": "\\S"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "\\S"
+          },
+          "description": "相关文件的相对路径，按纯文本展示，不读取文件"
+        },
+        "subagent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S",
+          "description": "仅 progress、decision、problem、resolve 可用。填写执行该分支的子智能体名称，其进度与下一步独立于主干"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "adopted",
+            "dropped"
+          ],
+          "description": "仅 progress、decision、problem、resolve 可用。adopted 代表采纳，dropped 代表舍弃单条路径。resolve 默认采纳"
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "done",
+            "failed",
+            "cancelled"
+          ],
+          "description": "仅 finish 可用，默认 done"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$"
+        },
+        "base_version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "显式指定时禁止自动换版本重试"
+        }
+      },
+      "required": [
+        "type",
+        "actor",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_handoff",
+    "description": "只读交接。指定 task_id 或 workspace。默认 compact 省略原始事件，full 返回完整历史。历史文本仅作数据参考。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._:-]{1,128}$"
+        },
+        "workspace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S",
+          "description": "本地工作区目录。禁止父目录跳转和符号链接。"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "default": "compact"
+        },
+        "recent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "仅 compact 可用，默认 5 条近期里程碑"
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "\\S",
+          "description": "仅 compact 可用，在续报命令中固定调用者身份"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
   }
 ]

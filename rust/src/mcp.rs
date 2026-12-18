@@ -15,6 +15,12 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 
+mod tasks;
+
+// Retain the archived low-level discovery page. A cursor advertises the
+// semantic tools without changing either v1 declaration.
+const TASKS_CURSOR: &str = "task-tools-v1";
+
 struct Adapter {
     client: Client,
     tools: Vec<Tool>,
@@ -27,10 +33,18 @@ impl ServerHandler for Adapter {
     }
     async fn list_tools(
         &self,
-        _: Option<PaginatedRequestParams>,
+        params: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.clone()))
+        let (low_level, tasks) = self.tools.split_at(2);
+        match params.and_then(|p| p.cursor).as_deref() {
+            None => Ok(ListToolsResult {
+                next_cursor: Some(TASKS_CURSOR.into()),
+                ..ListToolsResult::with_all_items(low_level.to_vec())
+            }),
+            Some(TASKS_CURSOR) => Ok(ListToolsResult::with_all_items(tasks.to_vec())),
+            _ => Err(ErrorData::invalid_params("Invalid tools/list cursor", None)),
+        }
     }
     async fn call_tool(
         &self,
@@ -40,6 +54,9 @@ impl ServerHandler for Adapter {
         // Keep the original map (including "__proto__") until strict validation.
         let args = Value::Object(request.arguments.unwrap_or_default());
         let result = match request.name.as_ref() {
+            name @ ("begin_task" | "report_update" | "get_handoff") => {
+                return Ok(tasks::call(&self.client, name, args).await);
+            }
             "report_event" => match parse_event(&args) {
                 Ok(e) => self.client.report(&e).await,
                 Err(e) => Err(e),

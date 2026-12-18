@@ -1,5 +1,5 @@
 //! The CLI and MCP share a loopback-only transport. Version rebasing belongs
-//! to the semantic CLI: a transport retry never changes a report.
+//! to the shared reporting layer: a transport retry never changes a report.
 use crate::{
     config::{Endpoint, read_token},
     daemon,
@@ -48,6 +48,34 @@ impl Client {
     }
     pub fn dashboard(&self, id: &str) -> String {
         self.url(&format!("?task={}", id.replace(':', "%3A")))
+    }
+    /// High-level writers may need to read a version before their first POST.
+    /// Check the configured service before accessing its write credential.
+    pub(crate) async fn prepare_write(&self) -> Result<(), AppError> {
+        if self.auto_start {
+            daemon::ensure_daemon(&self.endpoint)
+                .await
+                .map_err(|_| AppError::new(503, "SERVICE_UNAVAILABLE", "无法确认本地服务。"))?;
+        } else {
+            self.require_online().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn require_online(&self) -> Result<(), AppError> {
+        match daemon::get_health(&self.endpoint).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(AppError::new(
+                503,
+                "SERVICE_OFFLINE",
+                "服务离线，请先启动服务。",
+            )),
+            Err(_) => Err(AppError::new(
+                503,
+                "SERVICE_UNAVAILABLE",
+                "无法确认本地服务或数据目录。",
+            )),
+        }
     }
     pub async fn list(&self) -> Result<Value, AppError> {
         let mut index = self
