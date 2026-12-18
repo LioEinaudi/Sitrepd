@@ -16,6 +16,11 @@ const start = {
   base_version: 0, text: '模拟回执丢失，只应落库一条', next: '读回版本',
 };
 
+test('Antigravity MCP example uses the default stdio command', async () => {
+  const config = JSON.parse(await readFile('examples/agy/mcp_config.json', 'utf8'));
+  assert.deepEqual(config, { mcpServers: { sitrepd: { command: 'sitrepd', args: ['mcp'] } } });
+});
+
 test('MCP only bootstraps on opted-in writes, including the first run without a token', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd bootstrap-'));
   const probe = createServer().listen(0, '127.0.0.1');
