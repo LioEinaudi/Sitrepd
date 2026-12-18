@@ -4,7 +4,7 @@ use crate::{
     args::Args,
     client::Client,
     commands, daemon, project,
-    protocol::{parse_event, valid_id},
+    protocol::{AppError, parse_event, valid_id, valid_text},
     resume::{self, Mode},
     workspace::{self, Pointer},
 };
@@ -29,40 +29,40 @@ fn problem(action: &str, detail: &str, root: &Path) -> Value {
     out
 }
 
-struct Request {
-    options: Args,
-    intent: String,
+struct Request<'a> {
+    intent: &'a str,
+    request_id: Option<&'a str>,
+    expect_task: Option<&'a str>,
     event: Value,
 }
 
-impl Request {
-    fn parse(args: &[String]) -> Result<Self> {
-        let mut args = args.to_vec();
-        commands::decode_options(&mut args)?;
-        let options = Args::parse(
-            &args,
-            &[
-                "workspace",
-                "project",
-                "port",
-                "data-dir",
-                "actor",
-                "next",
-                "subtopic",
-                "intent",
-                "expect-task",
-                "request-id",
-            ],
-            &["open", "no-open", "json", "prompt"],
-        )?;
-        let intent = options.get("intent").unwrap_or("auto").to_string();
-        ensure!(
-            matches!(
-                intent.as_str(),
-                "auto" | "continue" | "new" | "follow-up" | "parallel"
-            ),
-            "Invalid --intent"
-        );
+fn valid_intent(intent: &str) -> bool {
+    matches!(
+        intent,
+        "auto" | "continue" | "new" | "follow-up" | "parallel"
+    )
+}
+
+fn start_event(
+    actor: &str,
+    goal: &str,
+    next: &str,
+    project: Option<&str>,
+    subtopic: Option<&str>,
+) -> Result<Value, AppError> {
+    let mut event = json!({"v":1,"type":"start","base_version":0,"event_id":"begin","task_id":"pending","actor":actor,"text":goal,"next":next});
+    for (key, value) in [("project", project), ("subtopic", subtopic)] {
+        if let Some(value) = value {
+            event[key] = value.into();
+        }
+    }
+    parse_event(&event)
+}
+
+impl<'a> Request<'a> {
+    fn cli(options: &'a Args) -> Result<Self> {
+        let intent = options.get("intent").unwrap_or("auto");
+        ensure!(valid_intent(intent), "Invalid --intent");
         ensure!(
             !(options.has("open") && options.has("no-open")),
             "Conflicting dashboard options"
@@ -89,16 +89,49 @@ impl Request {
                 options.get("next").context("Missing --next")?.to_owned(),
             )
         };
-        let mut event = json!({"v":1,"type":"start","base_version":0,"event_id":"begin","task_id":"pending","actor":actor,"text":goal,"next":next});
-        for key in ["project", "subtopic"] {
-            if let Some(value) = options.get(key) {
-                event[key] = value.into();
+        Ok(Self {
+            intent,
+            request_id: options.get("request-id"),
+            expect_task: options.get("expect-task"),
+            event: start_event(
+                &actor,
+                &goal,
+                &next,
+                options.get("project"),
+                options.get("subtopic"),
+            )?,
+        })
+    }
+
+    fn mcp(args: &'a Value) -> Result<Self, AppError> {
+        let invalid = || AppError::new(400, "INVALID_EVENT", "Invalid begin_task arguments.");
+        let fields = args.as_object().ok_or_else(invalid)?;
+        for (key, value) in fields {
+            let text = value.as_str().ok_or_else(invalid)?;
+            let valid = match key.as_str() {
+                // Field limits and nonblank checks are shared with CLI and v1.
+                "goal" | "actor" | "next" | "project" | "subtopic" => true,
+                "intent" => valid_intent(text),
+                "request_id" | "expect_task" => valid_id(text),
+                "workspace" => valid_text(text, 4096) && !text.contains('\0'),
+                _ => false,
+            };
+            if !valid {
+                return Err(invalid());
             }
         }
+        let get = |key: &str| fields.get(key).and_then(Value::as_str);
         Ok(Self {
-            options,
-            intent,
-            event: parse_event(&event)?,
+            intent: get("intent").unwrap_or("auto"),
+            request_id: get("request_id"),
+            expect_task: get("expect_task"),
+            event: start_event(
+                get("actor").ok_or_else(invalid)?,
+                get("goal").ok_or_else(invalid)?,
+                get("next").ok_or_else(invalid)?,
+                get("project"),
+                get("subtopic"),
+            )?,
         })
     }
 }
@@ -134,20 +167,11 @@ fn handoff(
     action: &str,
     client: &Client,
     root: &Path,
-    task: &Value,
+    task: Value,
     bound: bool,
     actor: &str,
 ) -> Result<Value> {
     let id = task["task_id"].as_str().context("Invalid task ID")?;
-    let mut brief = resume::build(
-        task,
-        &client.dashboard(id),
-        false,
-        &client.endpoint,
-        Some(root),
-        Mode::Compact(5),
-    )?;
-    resume::pin_actor(&mut brief, actor);
     let mut out = response(action);
     out["task_id"] = id.into();
     out["bound"] = bound.into();
@@ -155,10 +179,19 @@ fn handoff(
     if task["status"] == "running" && action != "requires_terminal" {
         out["reporting_hint"] = resume::REPORTING_HINT.into();
     }
+    let id = id.to_owned();
+    let brief = commands::handoff_value(
+        client,
+        task,
+        false,
+        Some(root),
+        Mode::Compact(5),
+        Some(actor),
+    )?;
     if let Some(command) = brief["handoff_command"].as_str() {
         out["commands"] = json!([command]);
     } else if bound {
-        out["commands"] = intent_commands(client, root, id, &["follow-up", "new"]);
+        out["commands"] = intent_commands(client, root, &id, &["follow-up", "new"]);
     }
     out["handoff"] = brief;
     Ok(out)
@@ -189,7 +222,12 @@ fn decision(task: &Value, intent: &str, goal: &str) -> Decision {
     }
 }
 
-async fn execute(req: Request, root: &Path) -> Result<Value> {
+enum Service<'a> {
+    Cli(&'a Args),
+    Mcp(&'a Client),
+}
+
+async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<Value> {
     // Fast path before even creating the persistent lock guard.
     match project::read(root) {
         Ok(Some(c)) if !c.enabled => return Ok(response("disabled")),
@@ -199,13 +237,26 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
         Err(e) => return Ok(problem("invalid_config", &e.to_string(), root)),
         _ => {}
     }
-    let lock = workspace::lock(root, 1500)
-        .context("Cannot lock private workspace. Check Git exclusions and concurrent writers.")?;
-    let config = project::read(root)?;
+    // The lock may sleep and Git checks may block. Keep the async workers
+    // available for the current lock holder's HTTP requests.
+    let dir = root.to_owned();
+    let (lock, config, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let lock = workspace::lock(&dir, 1500).context(
+            "Cannot lock private workspace. Check Git exclusions and concurrent writers.",
+        )?;
+        let config = project::read(&dir)?;
+        let pointer = if config.as_ref().is_some_and(|c| !c.enabled) {
+            Ok(None)
+        } else {
+            workspace::pointer(&dir)
+        };
+        Ok((lock, config, pointer))
+    })
+    .await??;
     if config.as_ref().is_some_and(|c| !c.enabled) {
         return Ok(response("disabled"));
     }
-    let pointer = match workspace::pointer(root) {
+    let pointer = match pointer {
         Ok(p) => p,
         Err(_) => {
             return Ok(problem(
@@ -218,10 +269,9 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     if pointer.is_none() && config.is_none() {
         return Ok(response("not_enabled"));
     }
-    let opts = &req.options;
-    let intent = req.intent.as_str();
+    let intent = req.intent;
     let previous = pointer.as_ref().map(|p| p.task_id.as_str());
-    if let Some(expected) = opts.get("expect-task")
+    if let Some(expected) = req.expect_task
         && previous != Some(expected)
     {
         return Ok(problem(
@@ -230,9 +280,30 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
             root,
         ));
     }
-    let endpoint = project::endpoint(opts, config.as_ref(), pointer.as_ref())?;
+    let local;
+    let client = match service {
+        Service::Cli(opts) => {
+            let endpoint = project::endpoint(opts, config.as_ref(), pointer.as_ref())?;
+            local = Client::new(endpoint, false);
+            &local
+        }
+        Service::Mcp(client) => {
+            // Workspace files may veto the adapter's service, never redirect it.
+            if config
+                .as_ref()
+                .is_some_and(|c| !c.matches(&client.endpoint))
+            {
+                return Ok(problem(
+                    "endpoint_mismatch",
+                    "The project and MCP adapter specify different services.",
+                    root,
+                ));
+            }
+            client
+        }
+    };
     if let Some(p) = &pointer {
-        if !p.matches(&endpoint) {
+        if !p.matches(&client.endpoint) {
             let mut result = problem(
                 "endpoint_mismatch",
                 "The binding points to another service. Verify the endpoint before untracking.",
@@ -249,8 +320,12 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
         ));
     }
 
-    daemon::ensure_daemon(&endpoint).await?;
-    let client = Client::new(endpoint, false);
+    match service {
+        Service::Cli(_) => {
+            daemon::ensure_daemon(&client.endpoint).await?;
+        }
+        Service::Mcp(_) => client.prepare_write().await?,
+    }
     let mut event = req.event;
     if let Some(p) = &pointer {
         let current = match client.get(&p.task_id, None).await {
@@ -285,15 +360,15 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
                     out[key] = current[key].clone();
                 }
                 out["commands"] =
-                    intent_commands(&client, root, &p.task_id, &["continue", "new", "parallel"]);
+                    intent_commands(client, root, &p.task_id, &["continue", "new", "parallel"]);
                 return Ok(out);
             }
             Decision::Handoff(action) => {
                 return handoff(
                     action,
-                    &client,
+                    client,
                     root,
-                    &current,
+                    current,
                     true,
                     event["actor"].as_str().context("Missing actor")?,
                 );
@@ -302,7 +377,7 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
         }
         if intent == "follow-up" {
             event["parent_task"] = json!(p.task_id);
-            if !opts.has("project") && current["project"].is_string() {
+            if event.get("project").is_none() && current["project"].is_string() {
                 event["project"] = current["project"].clone();
             }
         }
@@ -312,7 +387,7 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     {
         event["project"] = name.into();
     }
-    let id = task_id(root, opts.get("request-id"));
+    let id = task_id(root, req.request_id);
     event["task_id"] = json!(id);
     let event = parse_event(&event)?;
     let flags = resume::location(&client.endpoint, Some(root), true);
@@ -385,9 +460,9 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     };
     let mut out = handoff(
         action,
-        &client,
+        client,
         root,
-        &task,
+        task,
         bind,
         event["actor"].as_str().context("Missing actor")?,
     )?;
@@ -397,11 +472,34 @@ async fn execute(req: Request, root: &Path) -> Result<Value> {
     Ok(out)
 }
 
+/// The MCP adapter has already resolved and validated the workspace root.
+pub(crate) async fn begin_task(args: &Value, root: &Path, client: &Client) -> Result<Value> {
+    execute(Request::mcp(args)?, root, Service::Mcp(client)).await
+}
+
 pub async fn run(args: &[String]) -> Result<()> {
-    let req = Request::parse(args)?;
-    let root = workspace::tracking_root(req.options.get("workspace"))?;
-    let open = req.options.has("open");
-    let out = execute(req, &root)
+    let mut args = args.to_vec();
+    commands::decode_options(&mut args)?;
+    let options = Args::parse(
+        &args,
+        &[
+            "workspace",
+            "project",
+            "port",
+            "data-dir",
+            "actor",
+            "next",
+            "subtopic",
+            "intent",
+            "expect-task",
+            "request-id",
+        ],
+        &["open", "no-open", "json", "prompt"],
+    )?;
+    let req = Request::cli(&options)?;
+    let root = workspace::tracking_root(options.get("workspace"))?;
+    let open = options.has("open");
+    let out = execute(req, &root, Service::Cli(&options))
         .await
         .unwrap_or_else(|e| problem("error", &e.to_string(), &root));
     println!("{out}");
@@ -409,4 +507,47 @@ pub async fn run(args: &[String]) -> Result<()> {
         daemon::display(url, true, false);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_fields_are_data_and_follow_the_start_schema() {
+        let args = json!({
+            "actor": "worker", "goal": "--prompt", "next": "--open",
+            "project": "site", "subtopic": "check", "intent": "parallel",
+            "request_id": "retry-1", "expect_task": "-current",
+        });
+        let request = Request::mcp(&args).unwrap();
+        assert_eq!(request.intent, "parallel");
+        assert_eq!(request.request_id, Some("retry-1"));
+        assert_eq!(request.expect_task, Some("-current"));
+        assert_eq!(request.event["text"], "--prompt");
+        assert_eq!(request.event["next"], "--open");
+        assert_eq!(request.event["project"], "site");
+        assert_eq!(request.event["subtopic"], "check");
+        assert!(request.event.get("request_id").is_none());
+        assert!(request.event.get("expect_task").is_none());
+
+        for (key, value) in [
+            ("goal", json!(" ")),
+            ("actor", json!("🧪".repeat(33))),
+            ("next", json!("n".repeat(1001))),
+            ("project", Value::Null),
+            ("subtopic", json!(1)),
+            ("intent", json!("resume")),
+            ("request_id", json!("../other")),
+            ("expect_task", json!(".")),
+            ("__proto__", json!("untrusted")),
+            ("port", json!("4000")),
+            ("task_id", json!("override")),
+        ] {
+            let mut invalid = args.clone();
+            invalid[key] = value;
+            let error = Request::mcp(&invalid).err().expect(key);
+            assert_eq!((error.status, error.code.as_str()), (400, "INVALID_EVENT"));
+        }
+    }
 }

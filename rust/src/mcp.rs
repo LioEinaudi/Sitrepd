@@ -15,6 +15,8 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 
+mod tasks;
+
 struct Adapter {
     client: Client,
     tools: Vec<Tool>,
@@ -40,6 +42,9 @@ impl ServerHandler for Adapter {
         // Keep the original map (including "__proto__") until strict validation.
         let args = Value::Object(request.arguments.unwrap_or_default());
         let result = match request.name.as_ref() {
+            name @ ("begin_task" | "report_update" | "get_handoff") => {
+                return Ok(tasks::call(&self.client, name, args).await);
+            }
             "report_event" => match parse_event(&args) {
                 Ok(e) => self.client.report(&e).await,
                 Err(e) => Err(e),

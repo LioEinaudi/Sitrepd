@@ -110,7 +110,9 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 ## Supported Agents
 
-**Claude Code** and **Codex CLI** can report to the same local service via the CLI or `sitrepd mcp` (stdio). The CLI can use a workspace pointer. MCP calls must supply `task_id` explicitly. See the [scope of host checks](docs/hosts.md#development-verification-scope).
+**Claude Code** and **Codex CLI** can report to the same local service via the CLI or `sitrepd mcp` (stdio). See the [scope of host checks](docs/hosts.md#development-verification-scope).
+
+Use `begin_task` to check the workspace, then pass `task_id` or an explicit `workspace` to `report_update` and `get_handoff`. Pin `task_id` for parallel work and sub-agents. See [MCP tool discovery](docs/hosts.md#discover-and-use-the-mcp-tools).
 
 With Git available, run these commands in your repository after installing the binary.
 
@@ -123,7 +125,7 @@ sitrepd doctor
 
 `install-skill` installs the Skill for both hosts by default. `enable` writes local `.sitrepd/config.json`, excludes `/.sitrepd/` via Git's `info/exclude`, and updates the fences in `AGENTS.md` and `CLAUDE.md` without starting a service or task. Add `--hooks` for read-only `SessionStart` and `Stop` reminders.
 
-Check `doctor` and open a fresh session. For substantive work, the main agent runs `sitrepd begin`. It checks the goal before resuming automatically and pins the task and caller in report commands. Skip routine questions and chat. `sitrepd disable` stops tracking and keeps history.
+Check `doctor` and open a fresh session. For substantive work, the main agent uses `sitrepd begin` or `begin_task` to check the goal before resuming and pin the task and caller in report commands. Skip routine questions and chat. `sitrepd disable` stops tracking and keeps history.
 
 See [Host Setup & Agent Workflow](docs/hosts.md) for `.mcp.json` / `.codex/config.toml` setup, custom ports, sub-agent reporting, and an isolated live drill.
 
@@ -154,7 +156,7 @@ Each data directory has one local HTTP service. It writes to SQLite (default `~/
 | [CLI Reference](docs/cli.md) | All commands, server flags & env vars, workspace pointers, task pinning, retries, isolated CLI example |
 | [Canvas Guide & Extensibility](docs/canvas.md) | L1/L2/L3 controls, keyboard shortcuts, stage layout, read cursors, adding read-only modules |
 | [Daemon, Security & Storage](docs/operations.md) | Managed daemon (`up`/`restart`/`down`), SSH tunneling, upgrades, trust boundary, SQLite WAL, cold backup & restore |
-| [Event Protocol v1](docs/protocol.md) | Event schemas, state machine, `report_event` / `get_task`, `resume` JSON formats, error codes, HTTP API |
+| [Event Protocol v1](docs/protocol.md) | Event schemas, state machine, five MCP tools, `resume` JSON formats, error codes, HTTP API |
 | [Step-by-Step Demo](demo/README.md) | Incremental NDJSON replay, silence warnings, disconnect & recovery walkthrough |
 | [Architecture & Rust Cutover](docs/rust-migration.md) | Single-binary design, request boundaries, and v0.2.0 → v0.3.0 upgrade notes |
 | [Verification & Benchmarks](docs/verification.md) | Automated Rust/Node/Playwright test coverage and [historical v0.2.0 benchmarks](docs/benchmark.md) |

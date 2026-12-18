@@ -2,7 +2,7 @@
 
 # Sitrepd CLI 参考
 
-CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP 服务（每个数据目录一个服务），并使用 `write.token` 提交写入凭据。CLI 支持通过工作区指针定位目标任务，MCP 则要求两个工具都显式传入 `task_id`，且从不读取工作区指针。
+CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP 服务（每个数据目录一个服务），并使用 `write.token` 提交写入凭据。CLI 支持通过工作区指针定位目标任务。MCP 的 `report_event` 和 `get_task` 需要显式传入 `task_id`。[任务工具](./protocol.md) `report_update` 和 `get_handoff` 也接受显式指定的 `workspace`，该工作区须已绑定同一服务上的任务。
 
 宿主配置（Claude Code 与 Codex）见[宿主接入说明](./hosts.md)；守护进程、安全边界与冷备恢复见[运维、安全与持久化](./operations.md)；协议字段与错误码见[事件协议 v1](./protocol.md)。
 
@@ -74,8 +74,8 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 | `--demo` | — | 给本次画布加“模拟数据”标记，手动回放时使用单独的演示目录。 |
 | `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报。 |
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关。 |
-| `--task` | `SITREPD_TASK` | `start` 接受 `--task` 但忽略环境变量。后续上报时 `--task` 优先于该变量。`resume` 和 `brief` 使用位置 ID，不接受 `--task`。MCP 必须在 JSON 中传入 `task_id`。 |
-| `--auto-start`（`sitrepd mcp`） | `SITREPD_AUTO_START` | 默认关闭。传入该选项或将环境变量设为 `1`，可在 `report_event` 确认连接被拒绝后按需启动服务。读取不会拉起服务。 |
+| `--task` | `SITREPD_TASK` | `start` 接受 `--task` 但忽略环境变量。后续上报时 `--task` 优先于该变量。`resume` 和 `brief` 使用位置 ID，不接受 `--task`。只有 CLI 会读取此变量。 |
+| `--auto-start`（`sitrepd mcp`） | `SITREPD_AUTO_START` | 默认关闭。传入该选项或将环境变量设为 `1`，允许 `begin_task`、`report_update` 和 `report_event` 按需启动服务。列出工具和读取任务都不会启动服务。 |
 
 ## 工作区指针、项目建树与解析规则
 
@@ -99,7 +99,7 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 - **服务选择** — `up`、`restart`、`down`、`start`、`mcp`、`replay`、固定目标的后续上报（`--task` 或 `SITREPD_TASK`）以及固定目标的 `resume`/`brief`（位置 ID 或 `SITREPD_TASK`）均独立选择服务，绝不从指针继承 `port` 或 `data_dir`。自定义服务需传 `--port` / `--data-dir` 或设置 `SITREPD_PORT` / `SITREPD_DATA_DIR`，命令行优先于环境变量，再到系统默认。`use` 以及未固定任务的续报和交接简报按命令行、环境变量、指针、系统默认值的顺序逐项选择端口和数据目录。
 - **项目沿用** — `start` 确定目标服务后，若指针的端口与数据目录完全匹配，会沿用其中的 `project`（显式 `--project` 优先）。`--parent-task` 从不自动沿用。
 - **任务 ID 优先级** — CLI 后续上报按 `显式 --task` > `SITREPD_TASK` > `同服务工作区指针` 解析。显式 `--task` 优先，仅在实际采用 `SITREPD_TASK` 且值无效时才报错。`start` 永远忽略 `SITREPD_TASK`。
-- **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。固定目标后上报新事件时，如未指定执行者则默认使用 `agent`。`SITREPD_TASK` 仅对 CLI 生效，MCP 始终在 JSON 参数中传 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。
+- **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。固定目标后上报新事件时，如未指定执行者则默认使用 `agent`。`SITREPD_TASK` 仅对 CLI 生效。通过 MCP 上报并行任务或子代理进展时固定传入 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。
 - **子代理必填目标** — CLI 命令携带 `--subagent` 时必须显式提供 `--task` 或 `SITREPD_TASK`，不得从共享指针推断任务 ID。
 
 ### 交接简报（`resume`）与命令模板

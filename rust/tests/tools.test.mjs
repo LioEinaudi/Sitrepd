@@ -9,7 +9,7 @@ import { executable, freePort } from '../../dist/tests/backend.js';
 
 // The archived v0.2.0 MCP tool declarations are independent of Rust's embedded schema.
 const archive = new URL('../../tests/fixtures/v0.2.0-tools.json', import.meta.url);
-const tools = JSON.parse(await readFile(archive, 'utf8'));
+const archivedTools = JSON.parse(await readFile(archive, 'utf8'));
 
 test('MCP keeps the v0.2.0 tool schemas and exact structured rejection contract', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sitrepd-schema-'));
@@ -22,7 +22,12 @@ test('MCP keeps the v0.2.0 tool schemas and exact structured rejection contract'
       command: executable, args: ['mcp', '--port', String(port), '--data-dir', dir],
       env: { HOME: dir, USERPROFILE: dir, SITREPD_AUTO_START: '0' }, cwd: dir,
     }));
-    assert.deepEqual((await client.listTools()).tools, tools);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name).sort(), ['begin_task', 'get_handoff', 'get_task', 'report_event', 'report_update']);
+    assert.deepEqual(archivedTools.map(tool => tool.name).sort(), ['get_task', 'report_event']);
+    for (const expected of archivedTools) {
+      assert.deepEqual(tools.find(tool => tool.name === expected.name), expected);
+    }
     const reject = async (name, args, error) => {
       const result = await client.callTool({ name, arguments: args });
       assert.equal(result.isError, true);

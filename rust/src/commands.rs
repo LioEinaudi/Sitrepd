@@ -165,6 +165,16 @@ fn phase<'a>(task: &'a Value, fallback: Option<&'a str>) -> Option<&'a str> {
         .filter(|s| valid_text(s, 64))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "DELIVERY_UNCONFIRMED · 未能确认回执，请用原 ID 和内容重试。 --task {task_id} --event-id {event_id} --base-version {base_version}"
+)]
+pub(crate) struct Unconfirmed {
+    pub task_id: String,
+    pub event_id: String,
+    pub base_version: u64,
+}
+
 async fn submit(
     client: &Client,
     mut event: Value,
@@ -177,14 +187,12 @@ async fn submit(
         match client.report(&event).await {
             Ok(ack) => return Ok(ack),
             Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
-                bail!(
-                    "{} · {} --task {} --event-id {} --base-version {}",
-                    err.code,
-                    err.message,
-                    event["task_id"].as_str().unwrap_or_default(),
-                    event["event_id"].as_str().unwrap_or_default(),
-                    event["base_version"]
-                );
+                return Err(Unconfirmed {
+                    task_id: event["task_id"].as_str().unwrap().into(),
+                    event_id: event["event_id"].as_str().unwrap().into(),
+                    base_version: event["base_version"].as_u64().unwrap(),
+                }
+                .into());
             }
             Err(err)
                 if automatic
@@ -315,6 +323,99 @@ fn base_version(start: bool, value: Option<&str>) -> Result<Option<u64>> {
     Ok(Some(raw.parse().unwrap_or(MAX_SAFE + 1)))
 }
 
+fn generated_id(base: u64) -> String {
+    format!(
+        "e{:02}-{:010x}",
+        base.saturating_add(1),
+        rand::random::<u64>() & 0xffffffffff
+    )
+}
+
+pub(crate) fn update_defaults(raw: &mut Value) {
+    if raw["type"] == "finish" && raw.get("result").is_none() {
+        raw["result"] = "done".into();
+    }
+}
+
+pub(crate) struct Updated {
+    pub receipt: Value,
+    // Local synchronization can fail after the server accepted the event.
+    pub sync_error: Option<anyhow::Error>,
+}
+
+/// Resolve one semantic update on an already selected service. Both adapters
+/// reach this point with the target pinned and no implicit workspace lookup.
+pub(crate) async fn update(
+    client: &Client,
+    mut raw: Value,
+    binding: Option<&Pointer>,
+    root: Option<&Path>,
+) -> Result<Updated> {
+    let id = raw["task_id"].as_str().context("Missing task ID")?;
+    // An explicit ID never inherits pointer fields. Only synchronize a
+    // matching, pre-existing binding for a main agent's explicit phase.
+    let sync = root.and_then(|dir| {
+        let stage = raw["subtopic"]
+            .as_str()
+            .filter(|_| raw.get("subagent").is_none())?;
+        let pointer = binding
+            .cloned()
+            .or_else(|| workspace::pointer(dir).ok().flatten())?;
+        (pointer.task_id == id && pointer.matches(&client.endpoint))
+            .then(|| (dir, pointer, stage.to_owned()))
+    });
+    let requested = raw.get("event_id");
+    let automatic = raw.get("base_version").is_none();
+    let inherit = raw.get("subtopic").is_none();
+    let state = if requested.is_some() || automatic || inherit {
+        client
+            .get(id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
+            .await?
+    } else {
+        Value::Null
+    };
+    // Restore the original base, author and even the absence of a phase on
+    // an explicit retry. The server checks payload identity before version.
+    let original = requested.and_then(|key| {
+        state["events"]
+            .as_array()?
+            .iter()
+            .find(|e| e["event_id"] == *key)
+    });
+    if automatic {
+        raw["base_version"] = original
+            .map_or(&state["version"], |e| &e["base_version"])
+            .clone();
+    }
+    if raw.get("event_id").is_none() {
+        raw["event_id"] = generated_id(raw["base_version"].as_u64().unwrap_or(0)).into();
+    }
+    if raw.get("actor").is_none() {
+        raw["actor"] = original
+            .and_then(|e| e["actor"].as_str())
+            .or_else(|| binding.map(|p| p.actor.as_str()))
+            .unwrap_or("agent")
+            .into();
+    }
+    if inherit {
+        let stage = match original {
+            Some(event) => event["subtopic"].as_str(),
+            None => phase(&state, binding.and_then(|p| p.subtopic.as_deref())),
+        };
+        if let Some(stage) = stage {
+            raw["subtopic"] = stage.into();
+        }
+    }
+    let receipt = submit(client, parse_event(&raw)?, automatic, inherit).await?;
+    let sync_error = sync
+        .filter(|_| receipt["duplicate"] == false)
+        .and_then(|(dir, expected, stage)| workspace::sync_subtopic(dir, &expected, &stage).err());
+    Ok(Updated {
+        receipt,
+        sync_error,
+    })
+}
+
 async fn report(command: &str, args: &[String]) -> Result<()> {
     let start = command == "start";
     let opts = report_options(command, args)?;
@@ -350,66 +451,25 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
     };
 
     let stage = opts.get("subtopic");
-    let sync = !start && !opts.has("subagent") && stage.is_some();
-    let local = || {
-        workspace::root(ws)
-            .and_then(|root| workspace::pointer(&root))
-            .ok()
-            .flatten()
-            .filter(|p| p.matches(&client.endpoint))
-    };
-    let expected = if sync {
-        binding.cloned().or_else(local)
-    } else {
-        None
-    };
-
-    let automatic = !start && fixed.is_none();
     let requested = opts.get("event-id");
-    if !start {
-        online(&client).await?;
-    }
-    let state = if !start && (requested.is_some() || automatic || stage.is_none()) {
-        client
-            .get(&id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
-            .await?
-    } else {
-        Value::Null
-    };
-    // A retry after a rebind must restore even the absence of an old subtopic.
-    let original = requested.and_then(|key| {
-        state["events"]
-            .as_array()?
-            .iter()
-            .find(|e| e["event_id"] == key)
-    });
-    let base = fixed
-        .or_else(|| original?["base_version"].as_u64())
-        .or_else(|| state["version"].as_u64())
-        .unwrap_or(0);
-    let actor = opts
-        .get("actor")
-        .or_else(|| Some(prompted.as_ref()?.0.as_str()))
-        .or_else(|| original?["actor"].as_str())
-        .or_else(|| binding.map(|p| p.actor.as_str()))
-        .unwrap_or("agent");
-    let subtopic = stage.or_else(|| match original {
-        Some(event) => event["subtopic"].as_str(),
-        None => phase(&state, binding.and_then(|p| p.subtopic.as_deref())),
-    });
     let text = prompted
         .as_ref()
         .map(|p| &p.1)
         .or_else(|| opts.pos.first())
         .context("请提供一段文本。")?;
-    let event_id = requested.map(str::to_owned).unwrap_or_else(|| {
-        format!(
-            "e{:02}-{:010x}",
-            base.saturating_add(1),
-            rand::random::<u64>() & 0xffffffffff
-        )
-    });
-    let mut raw = json!({"v":1,"type":command,"task_id":id,"text":text,"actor":actor,"event_id":event_id,"base_version":base});
+    let mut raw = json!({"v":1,"type":command,"task_id":id,"text":text});
+    if let Some(actor) = opts
+        .get("actor")
+        .or_else(|| Some(prompted.as_ref()?.0.as_str()))
+    {
+        raw["actor"] = actor.into();
+    }
+    if let Some(base) = fixed.filter(|_| !start) {
+        raw["base_version"] = base.into();
+    }
+    if let Some(key) = requested {
+        raw["event_id"] = key.into();
+    }
     for key in [
         "detail", "subagent", "outcome", "next", "ref", "evidence", "result", "project",
     ] {
@@ -420,7 +480,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
     if let Some((_, _, next)) = &prompted {
         raw["next"] = next.as_str().into();
     }
-    if let Some(phase) = subtopic {
+    if let Some(phase) = stage {
         raw["subtopic"] = phase.into();
     }
     if let Some(parent) = opts.get("parent") {
@@ -439,12 +499,24 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
             })
             .collect();
     }
-    if command == "finish" && !opts.has("result") {
-        raw["result"] = "done".into();
-    }
-    let mut event = parse_event(&raw)?;
-    let previous = if start { local() } else { None };
-    if start {
+    let previous = if start {
+        workspace::root(ws)
+            .and_then(|root| workspace::pointer(&root))
+            .ok()
+            .flatten()
+            .filter(|p| p.matches(&client.endpoint))
+    } else {
+        None
+    };
+    let ack = if start {
+        raw["base_version"] = fixed.unwrap_or(0).into();
+        if requested.is_none() {
+            raw["event_id"] = generated_id(0).into();
+        }
+        if raw.get("actor").is_none() {
+            raw["actor"] = "agent".into();
+        }
+        raw = parse_event(&raw)?;
         daemon::ensure_daemon(&client.endpoint).await?;
         if !opts.has("project") {
             let mut project = previous.as_ref().and_then(|p| p.project.clone());
@@ -456,12 +528,21 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
                 }
             }
             if let Some(name) = project {
-                event["project"] = name.into();
-                event = parse_event(&event)?;
+                raw["project"] = name.into();
+                raw = parse_event(&raw)?;
             }
         }
-    }
-    let ack = submit(&client, event.clone(), automatic, stage.is_none()).await?;
+        submit(&client, raw.clone(), false, false).await?
+    } else {
+        online(&client).await?;
+        update_defaults(&mut raw);
+        let dir = stage.and_then(|_| workspace::root(ws).ok());
+        let result = update(&client, raw.take(), binding, dir.as_deref()).await?;
+        if let Some(err) = result.sync_error {
+            eprintln!("简报已送达，工作区阶段未同步。{err}");
+        }
+        result.receipt
+    };
     println!("{ack}");
     if opts.has("subagent") && !opts.has("parent") {
         eprintln!(
@@ -469,14 +550,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         );
     }
     if start {
-        after_start(&opts, &client, &event, previous.as_ref()).await?;
-    } else if let (Some(expected), Some(stage)) = (expected, stage)
-        && expected.task_id == id
-        && ack["duplicate"] == false
-        && let Err(err) =
-            workspace::root(ws).and_then(|root| workspace::sync_subtopic(&root, &expected, stage))
-    {
-        eprintln!("简报已送达，工作区阶段未同步。{err}");
+        after_start(&opts, &client, &raw, previous.as_ref()).await?;
     }
     Ok(())
 }
@@ -564,6 +638,28 @@ async fn select_active(client: &Client, as_json: bool) -> Result<Option<String>>
     Ok(None)
 }
 
+/// Build the same JSON handoff for the CLI and MCP. Only explicit full
+/// mode transfers raw history to the caller.
+pub(crate) fn handoff_value(
+    client: &Client,
+    mut task: Value,
+    from_binding: bool,
+    workspace: Option<&Path>,
+    mode: Mode,
+    actor: Option<&str>,
+) -> Result<Value> {
+    let url = client.dashboard(task["task_id"].as_str().context("Missing task ID")?);
+    let mut brief = resume::build(&task, &url, from_binding, &client.endpoint, workspace, mode)?;
+    if let Some(actor) = actor {
+        resume::pin_actor(&mut brief, actor);
+    }
+    if mode == Mode::Full {
+        // Transfer the complete stream without cloning its payloads again.
+        brief["events"] = task["events"].take();
+    }
+    Ok(brief)
+}
+
 async fn handoff(command: &str, args: &[String]) -> Result<()> {
     let rebind = command == "use";
     let opts = Args::parse(
@@ -622,9 +718,9 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         },
     };
     ensure!(valid_id(&id), "无效的 task_id。");
-    let mut task = client.get(&id, None).await?;
-    let url = client.dashboard(&id);
+    let task = client.get(&id, None).await?;
     if rebind {
+        let url = client.dashboard(&id);
         bind(
             &root,
             &client.endpoint,
@@ -646,21 +742,14 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         .or_else(|| (compact && from_binding).then_some("."))
         .map(|p| absolute(Path::new(p)))
         .transpose()?;
-    let mut brief = resume::build(
-        &task,
-        &url,
+    let brief = handoff_value(
+        &client,
+        task,
         from_binding,
-        &client.endpoint,
         workspace.as_deref(),
         mode,
+        opts.get("actor"),
     )?;
-    if let Some(actor) = opts.get("actor") {
-        resume::pin_actor(&mut brief, actor);
-    }
-    if mode == Mode::Full {
-        // Transfer the complete stream without cloning its payloads again.
-        brief["events"] = task["events"].take();
-    }
     if as_json {
         println!("{brief}");
     } else {

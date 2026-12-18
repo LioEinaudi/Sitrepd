@@ -30,6 +30,14 @@ pub struct Config {
 pub const FILE: &str = ".sitrepd/config.json";
 
 impl Config {
+    pub(crate) fn matches(&self, endpoint: &Endpoint) -> bool {
+        self.port.is_none_or(|port| port == endpoint.port)
+            && self
+                .data_dir
+                .as_deref()
+                .is_none_or(|path| same_dir(path, &endpoint.data_dir))
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             self.v == 1

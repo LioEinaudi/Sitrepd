@@ -15,7 +15,7 @@ function report(client: Client, event: ReportEvent) {
 test('MCP 逐条回放 15 条自主简报，服务重启、并行路径与终态重试保留原始关联', async (t) => {
   const { clients: [client], restart } = await mcpFixture(t, 1);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['get_task', 'report_event']);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['begin_task', 'get_handoff', 'get_task', 'report_event', 'report_update']);
   assert.deepEqual(sample.map(event => event.type), [
     'start', 'progress', 'problem', 'decision', 'progress', 'decision', 'resolve',
     'decision', 'decision', 'progress', 'decision', 'progress', 'decision', 'progress', 'finish',

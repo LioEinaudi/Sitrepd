@@ -62,7 +62,7 @@ test('省略子命令启动服务，sitrepd mcp 只输出协议并支持真实 S
     args: ['mcp', '--port', port, '--data-dir', dataDir],
   }));
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_task', 'report_event']);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['begin_task', 'get_handoff', 'get_task', 'report_event', 'report_update']);
   const [start] = (await readFile('demo/fusion.ndjson', 'utf8')).split(/\r?\n/);
   const ack = await client.callTool({ name: 'report_event', arguments: JSON.parse(start) });
   assert.equal(ack.isError, false);

@@ -10,7 +10,7 @@ Stop any foreground demo (`Ctrl+C`) before reusing its port. For a custom servic
 
 Project defaults in `.sitrepd/config.json` can set `project`, `port`, and an absolute `data_dir`. `begin`, `status`, and `doctor` resolve each endpoint option in order from CLI flags, config, environment, binding, and defaults. When reports are missing, run `sitrepd status` or `sitrepd doctor` to inspect settings, pointer state, task status, daemon version and build, instructions, installed hooks, and suggested recovery commands without starting the service. Neither command confirms host trust.
 
-Workspaces with only a legacy `.sitrepd/current.json` upgrade safely without writing `.sitrepd/config.json`. `sitrepd resume --compact` stays read-only, and the existing event protocol, explicit MCP `task_id` handling, and SQLite `user_version` 1 schema remain unchanged.
+Workspaces with only a legacy `.sitrepd/current.json` upgrade safely without writing `.sitrepd/config.json`. `sitrepd resume --compact` stays read-only, and the existing event protocol, explicit `task_id` handling in `report_event` and `get_task`, and SQLite `user_version` 1 schema remain unchanged.
 
 ```sh
 sitrepd up --open
@@ -91,4 +91,6 @@ Starting against a restored directory generates a fresh `write.token`. Verify ta
 
 ## MCP Transport Retry Policy
 
-On unconfirmed deliveries (timeout, disconnect, or dropped receipt), the `sitrepd mcp` stdio adapter performs up to **3 attempts** (`2 s` HTTP timeout per attempt, `150 ms` and `450 ms` backoff). If delivery still cannot be confirmed, it returns `DELIVERY_UNCONFIRMED`. Resend with the exact original `event_id` and payload once the service recovers—the server checks `(task_id, event_id)` inside the write transaction before version and state checks, making identical retries safely idempotent. Deterministic `4xx` rejections surface immediately. See [Event Protocol v1](protocol.md#rejections-and-retries) for error codes.
+On unconfirmed deliveries (timeout, disconnect, or dropped receipt), the `sitrepd mcp` stdio adapter performs up to **3 attempts** (`2 s` HTTP timeout per attempt, `150 ms` and `450 ms` backoff). If delivery still cannot be confirmed, it returns `DELIVERY_UNCONFIRMED`. Resend with the exact original `event_id` and payload once the service recovers—the server checks `(task_id, event_id)` inside the write transaction before version and state checks, making identical retries safely idempotent.
+
+The transport returns definite `4xx` errors to the caller immediately. On `VERSION_CONFLICT`, `report_update` can refresh the version and retry twice with the same `event_id`. An explicit `base_version` disables this behavior. `report_event` never changes the version. See [Event Protocol v1](protocol.md#rejections-and-retries) for error codes.
