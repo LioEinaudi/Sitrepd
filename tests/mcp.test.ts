@@ -142,6 +142,17 @@ test('MCP 子代理不能结案、提问或回答，主任务和历史保持不�
   await reject({ ...ask, type: 'finish', result: 'cancelled', next: undefined });
   assert.equal((await report(ask)).isError, false);
   await reject({ ...start, type: 'answer', event_id: 'reply', base_version: 2, ref: ask.event_id });
+  const branch = { ...start, type: 'problem', event_id: 'issue', base_version: 2, subagent: 'worker',
+    actor: 'qa', text: '缺少附件', next: '重新导出' };
+  assert.equal((await report(branch)).isError, false);
+  const pending = await readTask(client, start.task_id, 2);
+  assert.partialDeepStrictEqual(pending, {
+    status: 'waiting', version: 3, pending_ask: ask, last_event: branch, open_problems: [branch],
+  });
+  const control = { ...ask, event_id: 'control', base_version: 3 };
+  await reject(control);
+  await reject({ ...control, type: 'answer', ref: ask.event_id });
+  await reject({ ...control, type: 'finish', result: 'failed', next: undefined });
 });
 
 test('MCP 全量回放无任何扩展字段的旧版 v1 简报', async t => {

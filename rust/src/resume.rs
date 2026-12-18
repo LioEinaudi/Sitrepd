@@ -244,13 +244,18 @@ fn summary(event: &Value) -> Value {
 
 // Select newest first within each tier, then return the selected indices in
 // execution order. Keep only the newest copy of each run at ordinary priority.
-fn recent_indices(milestones: &[&Value], limit: usize) -> Vec<usize> {
+fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>) -> Vec<usize> {
     let mut signals = Vec::new();
     let mut ordinary = Vec::new();
     let mut noise = Vec::new();
     let mut newer = None;
     for (i, &event) in milestones.iter().enumerate().rev() {
+        // Completed branches leave active_subagents. Keep their adopted results
+        // ahead of older detailed reports while the main agent awaits a reply.
+        let arrived_while_waiting = event["subagent"].is_string()
+            && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq));
         if event["type"] != "progress"
+            || arrived_while_waiting
             || event["detail"].is_string()
             || event["evidence"].is_string()
             || !array(&event["files"]).is_empty()
@@ -549,7 +554,7 @@ impl<'a> History<'a> {
                 }
             }
         }
-        let selected = recent_indices(&milestones, limit);
+        let selected = recent_indices(&milestones, limit, brief["pending_ask"]["seq"].as_u64());
         let omitted = milestones.len() - selected.len();
         let omitted_dropped = self.dropped.len().saturating_sub(DEAD_ENDS);
         brief["mode"] = "compact".into();
@@ -695,12 +700,13 @@ mod tests {
             json!({"type":"progress","text":"[{\"status\":\"pending\"}]"}),
         ];
         let items: Vec<_> = events.iter().collect();
-        assert_eq!(recent_indices(&items, 1), [5]);
-        assert_eq!(recent_indices(&items, 3), [0, 2, 5]);
-        assert_eq!(recent_indices(&items, 4), [0, 2, 4, 5]);
-        assert_eq!(recent_indices(&items, 5), [0, 1, 2, 4, 5]);
-        assert_eq!(recent_indices(&items, 6), [0, 1, 2, 4, 5, 7]);
-        assert_eq!(recent_indices(&items, 20), [0, 1, 2, 3, 4, 5, 6, 7]);
+        let recent = |limit| recent_indices(&items, limit, None);
+        assert_eq!(recent(1), [5]);
+        assert_eq!(recent(3), [0, 2, 5]);
+        assert_eq!(recent(4), [0, 2, 4, 5]);
+        assert_eq!(recent(5), [0, 1, 2, 4, 5]);
+        assert_eq!(recent(6), [0, 1, 2, 4, 5, 7]);
+        assert_eq!(recent(20), [0, 1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]

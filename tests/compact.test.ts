@@ -24,13 +24,14 @@ async function fixture(t: TestContext) {
   });
   const client = new TestClient({ port: service.port, dataDir });
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root };
-  const cli = async (command: string, ...args: string[]) => {
+  const invoke = async (command: string, ...args: string[]) => {
     const { stdout, stderr } = await run(executable, [
-      command, 'release', '--port', String(service.port), '--data-dir', dataDir, ...args,
+      command, '--port', String(service.port), '--data-dir', dataDir, ...args,
     ], { cwd: root, env, windowsHide: true, timeout: 15000 });
     assert.equal(stderr, '');
     return stdout.trim();
   };
+  const cli = (command: string, ...args: string[]) => invoke(command, 'release', ...args);
   const resume = (...args: string[]) => cli('resume', ...args);
   let version = 0;
   async function add(type: ReportEvent['type'], event_id: string, text: string, extra: Record<string, unknown> = {}) {
@@ -41,8 +42,39 @@ async function fixture(t: TestContext) {
     version = ack.version;
   }
   await add('start', 'start', goal, { project: '帮助中心' });
-  return { cli, resume, add, url: client.dashboard('release') };
+  return { cli, invoke, resume, add, url: client.dashboard('release') };
 }
+
+test('compact shows arriving branch work while the answer command still targets the original ask', async t => {
+  const { add, invoke, resume } = await fixture(t);
+  await add('progress', 'dispatch', '派发链接检查', { detail: '并行校验站内链接' });
+  await add('ask', 'publish', '是否发布', { next: '等待发布确认' });
+  const brief = async () => JSON.parse(await resume('--compact', '--recent=1', '--json'));
+  const before = await brief();
+  const branch = ['--task', 'release', '--parent', 'dispatch', '--subagent', '链接组',
+    '--actor', 'qa', '--subtopic', '链接检查', '--next', '核对清单'];
+  await invoke('progress', '已检查首页', '--event-id', 'partial', ...branch);
+  assert.partialDeepStrictEqual((await brief()).active_subagents, [{ event_id: 'partial', subagent: '链接组' }]);
+  await invoke('progress', '全部链接可达', '--event-id', 'verified', '--outcome', 'adopted', ...branch);
+  const after = await brief();
+  assert.partialDeepStrictEqual(after, {
+    status: 'waiting', version: 5, base_version: 5, actor: 'main', next: '等待发布确认', subtopic: '盘点',
+    recent: [{ event_id: 'verified', subagent: '链接组', text: '全部链接可达', outcome: 'adopted' }],
+  });
+  assert.equal(after.recent.length, 1);
+  assert.deepEqual(after.active_subagents, []);
+  assert.deepEqual(after.pending_ask, before.pending_ask);
+  assert.equal(after.handoff_command, before.handoff_command);
+  assert.match(after.handoff_command, /answer --ref "publish"/);
+  const markdown = await resume('--compact', '--recent=1');
+  assert.match(markdown, /是否发布/);
+  assert.match(markdown, /链接组.*全部链接可达/);
+  assert.ok(markdown.endsWith('等待发布确认'));
+  const answer = ['已获批准', '--task', 'release', '--actor', 'main', '--ref', 'publish', '--next', '开始发布'];
+  await assert.rejects(invoke('answer', ...answer, '--base-version', '3'), /VERSION_CONFLICT/);
+  await invoke('answer', ...answer);
+  assert.partialDeepStrictEqual(await brief(), { status: 'running', pending_ask: null, version: 6 });
+});
 
 test('compact bounds 100 and 200 detailed progress reports while retaining every current blocker and branch', async t => {
   const { add, resume, url } = await fixture(t);
