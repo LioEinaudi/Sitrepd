@@ -2,7 +2,7 @@ English | [简体中文](zh/cli.md)
 
 # Sitrepd CLI Reference
 
-Both the CLI and the MCP stdio adapter send events to one local HTTP service per data directory on `127.0.0.1` and authenticate writes with `write.token`. The CLI can resolve the target task from a workspace pointer. MCP requires an explicit `task_id` in both tools and never reads the pointer.
+Both the CLI and the MCP stdio adapter send events to one local HTTP service per data directory on `127.0.0.1` and authenticate writes with `write.token`. The CLI can resolve the target task from a workspace pointer. MCP `report_event` and `get_task` require an explicit `task_id`. The [task tools](protocol.md) `report_update` and `get_handoff` also accept an explicit `workspace` bound to a task on the same service.
 
 For host setup (Claude Code and Codex), see [Host Setup & Agent Workflow](hosts.md). For managed daemon operations, security, and backup procedures, see [Daemon, Security & Storage](operations.md). For wire schemas and HTTP/error codes, see [Event Protocol v1](protocol.md).
 
@@ -74,8 +74,8 @@ A legacy pointer works with `begin` without creating a config. A `follow-up` aga
 | `--demo` | — | Marks the canvas with a simulated-data badge (`Demo` / `模拟数据`). Use a separate demo directory for manual replays. |
 | `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events automatically on startup. |
 | `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |
-| `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. MCP requires `task_id` in JSON. |
-| `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to start the service on demand for `report_event` after confirming a refused connection. Reads never start the service. |
+| `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. Only the CLI reads this variable. |
+| `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to allow `begin_task`, `report_update` and `report_event` to start the service. Listing and reads never start it. |
 
 ## Workspace Pointer, Project Trees & Resolution Rules
 
@@ -99,7 +99,7 @@ A legacy pointer works with `begin` without creating a config. A `follow-up` aga
 - **Service selection** — `up`, `restart`, `down`, `start`, `mcp`, `replay`, pinned follow-up reports (`--task` or `SITREPD_TASK`), and pinned `resume`/`brief` (positional `task_id` or `SITREPD_TASK`) never pick `port` or `data_dir` from the pointer. For a custom service, pass `--port` / `--data-dir` or set `SITREPD_PORT` / `SITREPD_DATA_DIR`. CLI flags take precedence over environment variables, then system defaults. `use`, and unpinned reports and briefings resolve each endpoint setting from flags, environment, pointer, then defaults.
 - **Project inheritance** — After selecting its target service, `start` inherits `project` from a pointer matching that exact `port` and `data_dir` (explicit `--project` takes precedence). `--parent-task` is never inherited.
 - **Task precedence** — Follow-up CLI reporting commands resolve task IDs as explicit `--task` > `SITREPD_TASK` > matching-service pointer. Explicit `--task` takes precedence, and an invalid `SITREPD_TASK` errors only when that variable is actually used. `start` always ignores `SITREPD_TASK`.
-- **Pinning & CLI-only scope** — Pin follow-up or parallel CLI reports with `--task=<id>` or a per-session `SITREPD_TASK=<id>`. When a follow-up report is pinned with `--task` or `SITREPD_TASK`, it never inherits `port`, `data_dir`, `actor`, or stage from the pointer. For a fresh pinned event, omitting the actor defaults to `agent`. `SITREPD_TASK` applies to CLI only (MCP always passes `task_id` in JSON). Starting a follow-up task does not require clearing `SITREPD_TASK` first, though subsequent reports and `resume` still need an updated `SITREPD_TASK` or an explicit `--task` or positional ID if an old value remains set.
+- **Pinning & CLI-only scope** — Pin follow-up or parallel CLI reports with `--task=<id>` or a per-session `SITREPD_TASK=<id>`. When a follow-up report is pinned with `--task` or `SITREPD_TASK`, it never inherits `port`, `data_dir`, `actor`, or stage from the pointer. For a fresh pinned event, omitting the actor defaults to `agent`. `SITREPD_TASK` applies to CLI only. Pin `task_id` in MCP for parallel work and subagents. Starting a follow-up task does not require clearing `SITREPD_TASK` first, though subsequent reports and `resume` still need an updated `SITREPD_TASK` or an explicit `--task` or positional ID if an old value remains set.
 - **Sub-agent requirement** — CLI commands with `--subagent` require an explicit `--task` or `SITREPD_TASK` and never infer a task ID from the shared pointer.
 
 ### Handover Briefing (`resume`) & Command Templates

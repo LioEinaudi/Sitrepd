@@ -10,7 +10,7 @@
 
 `.sitrepd/config.json` 可配置项目默认的 `project`、`port` 和绝对路径 `data_dir`，`begin`、`status` 与 `doctor` 按 CLI 参数、配置、环境变量、绑定文件和默认值的顺序逐项解析端点。排查漏报时，可运行 `sitrepd status` 或 `sitrepd doctor` 检查配置、指针、任务状态、守护进程版本与构建信息、指令文件、已安装的 Hook 配置和建议命令，这两个命令都不会启动服务，也无法证明宿主已授予信任。
 
-仅含旧版 `.sitrepd/current.json` 的工作区仍然可用，不会自动写入配置文件，`sitrepd resume --compact` 保持只读，原有事件协议、MCP 显式 `task_id` 约定与 SQLite `user_version` 1 均保持不变。
+仅含旧版 `.sitrepd/current.json` 的工作区仍然可用，不会自动写入配置文件，`sitrepd resume --compact` 保持只读，原有事件协议、`report_event` 和 `get_task` 的显式 `task_id` 约定与 SQLite `user_version` 1 均保持不变。
 
 ```sh
 sitrepd up --open
@@ -90,4 +90,6 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 ## MCP 传输重试策略
 
-遇到无法确认投递的情况（超时、断线或回执丢失）时，`sitrepd mcp` stdio 适配器最多尝试 **3 次**（每次 HTTP 超时 2 秒，退避间隔 150 毫秒与 450 毫秒）。仍无法确认时返回 `DELIVERY_UNCONFIRMED`。服务恢复后请按完全相同的 `event_id` 与载荷重发——服务端在写入事务内优先按 `(task_id, event_id)` 查重，确保原样重试幂等安全。确定的 `4xx` 拒绝会直接返回。完整错误码见[事件协议 v1](./protocol.md#拒绝与重试)。
+遇到无法确认投递的情况（超时、断线或回执丢失）时，`sitrepd mcp` stdio 适配器最多尝试 **3 次**（每次 HTTP 超时 2 秒，退避间隔 150 毫秒与 450 毫秒）。仍无法确认时返回 `DELIVERY_UNCONFIRMED`。服务恢复后请按完全相同的 `event_id` 与载荷重发——服务端在写入事务内优先按 `(task_id, event_id)` 查重，确保原样重试幂等安全。
+
+传输层会立即返回明确的 `4xx` 拒绝。遇到 `VERSION_CONFLICT` 时，`report_update` 会沿用原 `event_id`，刷新版本后最多重试两次。显式传入 `base_version` 时禁用此行为。`report_event` 从不自动换版本。完整错误码见[事件协议 v1](./protocol.md#拒绝与重试)。
