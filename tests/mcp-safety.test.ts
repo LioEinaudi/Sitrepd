@@ -56,6 +56,11 @@ test('high-level MCP tools require explicit targets and only opted-in writes sta
   await off('begin_task', begin, 'SERVICE_OFFLINE');
   await off('report_update', { ...update, task_id: 'ambient' }, 'SERVICE_OFFLINE');
   await call('get_handoff', { task_id: 'ambient' }, 'SERVICE_OFFLINE');
+  for (const task_id of ['..', 42, null]) {
+    const write = await call('report_update', { ...update, task_id }, 'INVALID_EVENT');
+    const read = await call('get_handoff', { task_id }, 'INVALID_QUERY');
+    for (const result of [write, read]) assert.partialDeepStrictEqual(result.error, { status: 400 });
+  }
   await call('begin_task', { ...begin, data_dir: home }, 'INVALID_EVENT');
   await call('report_update', { ...update, task_id: 'ambient', token: 'override' }, 'INVALID_EVENT');
   assert.equal(await getHealth(endpoint), null);

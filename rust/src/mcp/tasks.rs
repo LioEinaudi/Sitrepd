@@ -52,13 +52,17 @@ struct Target {
 }
 
 impl Target {
-    fn resolve(client: &Client, args: &Value) -> Result<Self, AppError> {
+    fn resolve(
+        client: &Client,
+        args: &Value,
+        invalid_target: fn() -> AppError,
+    ) -> Result<Self, AppError> {
         let root = args.get("workspace").map(|v| root(Some(v))).transpose()?;
         if let Some(task) = args.get("task_id") {
             let id = task
                 .as_str()
                 .filter(|id| valid_id(id))
-                .ok_or_else(invalid_query)?;
+                .ok_or_else(invalid_target)?;
             // As for a CLI pin, never import an author, phase or endpoint from
             // the pointer. This also permits independent parallel tasks.
             return Ok(Self {
@@ -67,7 +71,7 @@ impl Target {
                 binding: None,
             });
         }
-        let dir = root.as_deref().ok_or_else(invalid_query)?;
+        let dir = root.as_deref().ok_or_else(invalid_target)?;
         let config = project::read(dir)
             .map_err(|_| AppError::new(400, "INVALID_CONFIG", "工作区配置无效。"))?;
         if config.as_ref().is_some_and(|c| !c.enabled) {
@@ -125,7 +129,7 @@ fn handoff_mode(args: &Value) -> Result<Mode, AppError> {
 
 async fn handoff(client: &Client, args: &Value) -> Result<Value> {
     let mode = handoff_mode(args)?;
-    let target = Target::resolve(client, args)?;
+    let target = Target::resolve(client, args, invalid_query)?;
     client.require_online().await?;
     let task = client.get(&target.id, None).await?;
     commands::handoff_value(
@@ -153,12 +157,11 @@ async fn report(client: &Client, mut args: Value) -> Result<Value> {
     if args["type"] == "start"
         || args.get("v").is_some()
         || args.get("session").is_some()
-        || (args.get("workspace").is_none() && args.get("task_id").is_none())
         || (args.get("subagent").is_some() && args.get("task_id").is_none())
     {
         return Err(invalid_event().into());
     }
-    let target = Target::resolve(client, &args)?;
+    let target = Target::resolve(client, &args, invalid_event)?;
     args.as_object_mut()
         .ok_or_else(invalid_event)?
         .shift_remove("workspace");
