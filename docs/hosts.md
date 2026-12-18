@@ -117,20 +117,24 @@ After installing the binary, run `sitrepd install-skill` in your project. Previe
 
 If `doctor` reports an `outdated` fence, preview with `sitrepd init --dry-run`. Run `sitrepd init` to refresh just the block or `sitrepd enable` to enable tracking too. For a version or build mismatch, run `sitrepd restart` with the flags from `doctor` to restart the managed service on the same port and data directory.
 
-### Project Setup and SessionStart Hooks
+### Project Setup and Lifecycle Hooks
 
 `sitrepd enable` resolves the nearest Git root (or the selected directory), adds `/.sitrepd/` to the Git common directory `info/exclude`, and keeps a separate `.sitrepd/config.json` and `.sitrepd/current.json` binding for each worktree.
 
-Only `sitrepd enable --hooks` installs a `SessionStart` hook. Preview with `--dry-run`. Add `--agents` for Codex alone or `--claude` for Claude Code alone.
+Run `sitrepd enable --hooks --dry-run` to preview the changes, then `sitrepd enable --hooks` to install or upgrade the managed hooks. Existing user hooks stay in place. Add `--agents` for Codex alone or `--claude` for Claude Code alone.
 
-- Codex CLI uses `.codex/hooks.json` in a trusted project, which may be shared in the repository. Also check `config.toml` for duplicate hook definitions (see [Codex hooks](https://developers.openai.com/codex/hooks/)).
-- Claude Code uses `.claude/settings.local.json`, keeping the hook private and leaving shared `.claude/settings.json` untouched (see [Claude Code hooks](https://code.claude.com/docs/en/hooks)).
+- Codex CLI uses `.codex/hooks.json` in a trusted project. This file can be shared in the repository. Check `config.toml` for duplicate definitions.
+- Claude Code uses `.claude/settings.local.json` and leaves shared `.claude/settings.json` untouched. See [Claude Code hooks](https://code.claude.com/docs/en/hooks).
 
-Sitrepd registers a `hooks.SessionStart` group without a `matcher` so it applies to all supported sources including `startup`, `resume`, and `compact`. The hook runs `sitrepd hook session-start --managed-v1` with a 3-second timeout. This native read-only command ignores stdin, checks `.sitrepd/config.json` and whether `.sitrepd/current.json` exists, and emits only a fixed `additionalContext` reminder when tracking is enabled. It ignores transcripts, prompts, credentials, and task content. It cannot start the service, report events, call a model, or create a task. Errors and disabled tracking produce no reminder.
+`SessionStart` adds a fixed `additionalContext` reminder. Separate matchers cover session starts (`startup`, `clear`, `fork`), recovery (`resume`), and the next request after compaction (`compact`).
 
-Keep a trusted `sitrepd` binary on `PATH`, and review `/hooks` and project trust inside the host. Sitrepd never enables host trust automatically, and neither `status` nor `doctor` proves host trust. Invalid hook settings, disabled hooks, or older and restricted hosts fall back to project instructions. Confirm execution in a trusted session.
+`Stop` emits an informational `systemMessage` only when a workspace pointer is present. It never forces another model turn. Sitrepd configures `Stop` to run asynchronously on Codex, which can discard undelivered output when the session ends. See [Codex background hooks](https://developers.openai.com/codex/hooks/).
 
-Re-run `sitrepd enable --hooks` to upgrade managed hook entries, and run `sitrepd disable --remove-hooks` to remove Sitrepd-managed entries when opting out.
+Each `sitrepd hook` command has a 3-second timeout. It reads `.sitrepd/config.json` and checks for `.sitrepd/current.json` without reading task content, stdin, prompts, transcripts, tool logs, or credentials. It makes no network requests, calls no model, starts no service, and creates no tasks or events. Errors and disabled tracking produce no reminder.
+
+Check `hook_checkpoints` in `sitrepd doctor --json` for each host’s `session-start`, `resume`, `compact`, and `stop` entries. `installed` describes the local configuration. Confirm host trust and execution with `/hooks`, and keep a trusted `sitrepd` on `PATH`. If settings are invalid, hooks are disabled, or the host lacks support, follow the project instructions.
+
+Run `sitrepd disable --remove-hooks` to turn off tracking and remove only the managed entries.
 
 ### Initialize Project Instructions (`sitrepd init`)
 
@@ -144,22 +148,23 @@ sitrepd init [--workspace <dir>] [--agents] [--claude] [--dry-run]
 
 ### Handoff, Shared Service, Follow-Up Chaining & Untracking
 
+- **Check the goal** — A task can span several sessions. `begin --intent auto` resumes a `running` task only when the goals match after splitting on whitespace. The comparison is case-sensitive. If you get `needs_intent` with `goal_mismatch`, choose `continue` for the same task, `new` to switch tasks, or `parallel` to preserve the binding. Keep `--expect-task` in the suggested commands. If you get `binding_changed`, check the current goal again. For unrelated concurrent sessions, prefer `parallel` or separate Git worktrees.
 - **Target a task** — Follow-up CLI reports use `--task` first, then `SITREPD_TASK`, then a pointer matching the service. `resume` and `brief` accept a positional task ID. For parallel work, use `--task=<id>` or set `SITREPD_TASK` per session.
 - **Choose the service** — Pinned reports and briefings do not inherit the endpoint from `.sitrepd/current.json`. Pass `--port` and `--data-dir` for a custom service or set `SITREPD_PORT` and `SITREPD_DATA_DIR`. See the [CLI reference](cli.md) for endpoint precedence, stage changes, and retries.
 - **Start or chain a task** — `start` ignores `SITREPD_TASK` and generates an ID unless you pass `--task`. Update any old pin before reporting again. `start` can inherit `project` from the matching pointer. Pass `--parent-task` explicitly to link an existing task on the same service. If both have projects, the names must match. Use `--parent` for event branches within one task.
 - **Keep a shared binding** — `start` and `use` write `.sitrepd/current.json` at the nearest Git root above or including `--workspace` or the current directory. Outside Git they use the selected directory itself. Run `start --no-bind --task <new-id>` for parallel work without moving the pointer.
 - **Inspect history** — `sitrepd resume --compact` highlights open problems, pending questions, decisions and fixes. `--recent N` selects 1–20 adopted milestones (default 5), prioritizing substantive updates. Inspect raw events in `resume --full --json` under `events` or via MCP `get_task`.
 - **Continue from the compact brief** — While running, `progress --prompt` is a milestone example. For `decision`, `problem` or `resolve`, keep task and service flags, remove `--prompt` and supply text, `--actor`, `--next` and required options. While waiting, use `answer --ref` only after a real reply. For an ended task matching the binding, omit the positional ID to get a `start --parent-task` command. Run it only for new work. Otherwise an ended task gets a read-only `resume --full` command.
-- **Use the generated options** — Keep the service, workspace, task or parent task, and any `-b64` flags as printed. Supply actor, text, and next step as three nonblank lines with `--prompt`, or replace it with `--actor`, text, and `--next`. See [protocol v1](protocol.md) for JSON fields.
-- **Share one `running` task** — Point both hosts at the same service and task. CLI sessions can share a workspace pointer and identify themselves with `--actor codex` or `--actor claude-code`. MCP never reads the pointer. Pass `task_id` to both tools and `actor` to `report_event`.
-- **Sub-agent reporting boundaries** — Passing `--subagent` requires explicit `--task` or `SITREPD_TASK` and never infers an ID from the shared workspace pointer. Sub-agents may only submit `progress`, `problem`, `decision`, or `resolve`. Attaching `subagent` to `ask`, `answer`, or `finish` is rejected (`403 SUBAGENT_FORBIDDEN` over HTTP) without changing task state or version (a declared-field constraint, not identity authentication). Only the main agent manages pending asks or closure while sub-agents report branch progress for the main agent to summarize. Sub-agent events do not overwrite main-track `actor`, `next`, or `subtopic`, but still advance task `version`, `last_event`/`updated_at`, and problem state (unresolved problems still block `done`). A sub-agent `resolve` without `outcome` defaults to `adopted` and does not reappear as an active branch.
-- **`waiting` state** — Use `ask` only when a human decision is genuinely required. While a task is `waiting`, wait for a real reply in the **original host session** and submit `answer --ref <id>`. Never fabricate a reply or jump directly to `progress`.
+- **Keep the generated options** — Preserve the service, workspace, task or parent task, and any `-b64` flags. `begin` and `resume --compact --actor <name>` pin the caller in generated report commands. With `--actor` or `--actor-b64`, `start`, `progress`, and `answer` read two lines via `--prompt` (text and next step). Otherwise enter the actor first. `begin --prompt` always reads three lines (actor, goal, next step). In noninteractive sessions, replace `--prompt` with explicit arguments. See [protocol v1](protocol.md) for JSON fields.
+- **Share one `running` task** — Point both hosts at the same service and pin `--task` on reports. Supply your own `--actor codex` or `--actor claude-code`. Fresh pinned reports default to `agent` if you omit the actor. MCP never reads the pointer. Pass `task_id` to both tools and `actor` to `report_event`.
+- **Sub-agent reports** — Record the dispatch on the main task. Keep `--task`, the endpoint and the reporting agent’s `--actor`. Use `--subagent <name> --parent <dispatch_event_id>` to start a branch. The CLI also accepts a session-specific `SITREPD_TASK` as a pin. Branches may submit `progress`, `problem`, `decision`, or `resolve`. Labeling `ask`, `answer`, or `finish` with `subagent` returns `403 SUBAGENT_FORBIDDEN` over HTTP. The server checks the declared field without authenticating identity.
+- **Waiting for a decision** — The main agent records `ask` before waiting, then submits `answer --ref <id>` only after a real reply in the **original host session**. During `waiting`, only branches may submit the four updates above. They advance the version and update problem and branch state while preserving `waiting`, `pending_ask`, and the main agent’s `actor`, `next`, and `subtopic`. `resume --compact` prioritizes newly adopted branch results. The canvas keeps the pending question visible. Open branch problems still block `done`.
 - **Ongoing `progress` vs. `finish`** — Keep a task `running` across turns and report substantive changes only. Submit `finish` (`done` requires `--evidence`, `failed`, or `cancelled`) only when the user explicitly confirms closure, acceptance wrap-up, or starting the next independent major phase.
 - **Remove the binding** — Running `sitrepd untrack` removes only the validated `.sitrepd/current.json` pointer while keeping project rules, task state, history, and the local service intact. Reports that target a task explicitly (including via `SITREPD_TASK` in the CLI) can still arrive.
 
 ### Recommended Phased Command Flow
 
-Run each stage separately. Running the last step immediately after setup would remove the workspace binding. Use the default endpoint with `SITREPD_TASK` unset. Replace `<task_id>` with the ID returned by `begin`.
+Run each stage separately. The last step disables tracking. The example assumes a new workspace, the default endpoint, and no `SITREPD_TASK`. Check `begin` for `created` or `resumed` and verify the goal before replacing `<task_id>` with the returned ID.
 
 1. **Enable project tracking** (the Skill is optional)
 
@@ -180,14 +185,14 @@ sitrepd begin "Migrate auth tokens to short-lived JWTs" --project "Auth" --next 
 
 ```sh
 # Start of a resumed or handed-off session (use sitrepd resume --full for all adopted stage details and dropped paths)
-sitrepd resume --compact
+sitrepd resume "<task_id>" --compact --actor codex
 
 # Continue the same running task across Codex and Claude Code
-sitrepd progress "Refresh flow audited" --actor "codex" --detail "Verified token rotation in 14 auth integration tests." --next "Implement short-lived signing"
-sitrepd progress "Short-lived JWT signing complete" --actor "claude-code" --detail "Auth suite 28/28 passed with 15m TTL." --next "Wait for rollout review"
+sitrepd progress "Refresh flow audited" --task "<task_id>" --actor "codex" --detail "Verified token rotation in 14 auth integration tests." --next "Implement short-lived signing"
+sitrepd progress "Short-lived JWT signing complete" --task "<task_id>" --actor "claude-code" --detail "Auth suite 28/28 passed with 15m TTL." --next "Wait for rollout review"
 
 # Optional — report from a sub-agent branch via CLI (pass explicit --task or CLI-only SITREPD_TASK)
-sitrepd progress "Dispatch rotation checks" --event-id qa-dispatch --next "Review load test results"
+sitrepd progress "Dispatch rotation checks" --task "<task_id>" --actor "claude-code" --event-id qa-dispatch --next "Review load test results"
 sitrepd progress "Token rotation load check passed" --task "<task_id>" --parent "qa-dispatch" --subagent "qa-rotation" --actor "codex" --outcome adopted --detail "500 concurrent refresh calls succeeded with zero reuse errors." --next "Return result to main agent"
 
 # Optional — start a parallel task without overwriting the main workspace binding

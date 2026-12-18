@@ -117,20 +117,24 @@ sitrepd install-skill --all
 
 若 `doctor` 显示围栏为 `outdated`，先用 `sitrepd init --dry-run` 预览，再用 `sitrepd init` 仅刷新围栏，或用 `sitrepd enable` 同时启用追踪。若服务版本或构建指纹与 CLI 不符，请按 `doctor` 给出的参数执行 `sitrepd restart`，在原端口和数据目录重启托管服务。
 
-### 项目配置与 SessionStart Hook
+### 项目配置与生命周期 Hook
 
 `sitrepd enable` 会在最近的 Git 根目录（或指定目录）写入配置，将 `/.sitrepd/` 加入 Git 公共目录的 `info/exclude`，并为每个 worktree 维护独立的 `.sitrepd/config.json` 和 `.sitrepd/current.json` 绑定。
 
-仅 `sitrepd enable --hooks` 会安装 `SessionStart` Hook。可用 `--dry-run` 预览，用 `--agents` 单选 Codex 或 `--claude` 单选 Claude Code。
+先用 `sitrepd enable --hooks --dry-run` 预览，再用 `sitrepd enable --hooks` 安装或升级托管 Hook。已有的用户 Hook 会保留。仅配置 Codex 时加 `--agents`，仅配置 Claude Code 时加 `--claude`。
 
-- Codex CLI 使用受信任项目中的 `.codex/hooks.json`（该文件可能随仓库共享），并需检查 `config.toml` 是否存在重复配置（详见 [Codex hooks](https://developers.openai.com/codex/hooks/)）。
-- Claude Code 使用私有的 `.claude/settings.local.json`，不会修改共享的 `.claude/settings.json`（详见 [Claude Code hooks](https://code.claude.com/docs/en/hooks)）。
+- Codex CLI 使用受信任项目中的 `.codex/hooks.json`，该文件可能随仓库共享。请检查 `config.toml` 是否存在重复配置。
+- Claude Code 使用私有的 `.claude/settings.local.json`，不会修改共享的 `.claude/settings.json`。详见 [Claude Code Hooks 文档](https://code.claude.com/docs/en/hooks)。
 
-Sitrepd 会写入不带 `matcher` 的 `hooks.SessionStart` 分组，覆盖 `startup`、`resume`、`compact` 等所有受支持的触发来源，命令为 `sitrepd hook session-start --managed-v1`，超时 3 秒。该原生只读命令忽略 stdin，仅读取 `.sitrepd/config.json` 并检查 `.sitrepd/current.json` 是否存在，启用时输出固定的 `additionalContext` 提醒。它不读取对话记录、提示词、凭据或任务内容，不启动服务、不上报事件、不调用模型也不创建任务，出错或禁用时保持静默。
+`SessionStart` 通过不同的 `matcher` 分别覆盖会话启动（`startup`、`clear`、`fork`）、恢复（`resume`）和压缩后继续（`compact`），提供固定的 `additionalContext` 提醒。
 
-请确保 `PATH` 中的 `sitrepd` 可执行文件受信任，并在宿主内检查 `/hooks` 与项目信任设置。Sitrepd 不会自动授予信任，`status` 与 `doctor` 也无法证明宿主已信任该项目。若 Hook 配置无效、被禁用，或宿主版本较旧、权限受限，可回退到项目指令文件。请在信任的会话中确认实际触发情况。
+`Stop` 仅在存在工作区指针时输出提示性的 `systemMessage`，不会强制模型再执行一轮。Sitrepd 为 Codex 配置异步 `Stop`，会话退出时可能丢弃尚未送达的提示。详见 [Codex 后台 Hook](https://developers.openai.com/codex/hooks/)。
 
-重新运行 `sitrepd enable --hooks` 可升级托管配置，关闭追踪时用 `sitrepd disable --remove-hooks` 一并移除 Sitrepd 托管的 Hook，保留其他条目。
+每条 `sitrepd hook` 命令的超时为 3 秒，仅读取 `.sitrepd/config.json` 并检查 `.sitrepd/current.json` 是否存在。它不读任务内容、标准输入、提示词、会话记录、工具日志或凭据，不联网、不调用模型、不启动服务、不建单也不写事件。出错或关闭追踪时保持静默。
+
+用 `sitrepd doctor --json` 的 `hook_checkpoints` 分别检查各宿主的 `session-start`、`resume`、`compact` 和 `stop`。`installed` 仅表示本地配置已就绪。请确保 `PATH` 中的 `sitrepd` 可信，在宿主内检查 `/hooks`、项目信任设置和实际触发情况。若配置无效、Hook 被禁用或宿主不支持，按项目指令执行。
+
+用 `sitrepd disable --remove-hooks` 关闭追踪并移除 Sitrepd 托管的 Hook，保留其他条目。
 
 ### 初始化项目指令（`sitrepd init`）
 
@@ -144,22 +148,23 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 
 ### 跨 Agent 接力、续单与随时停报
 
+- **核对目标** — 同一任务可以跨多个会话。`begin --intent auto` 只在目标按空白分词后完全一致时续接 `running` 任务，比较时区分大小写。若返回 `needs_intent` 且原因为 `goal_mismatch`，确认续接原任务选 `continue`，切换绑定选 `new`，保留原绑定并行工作选 `parallel`。保留建议命令中的 `--expect-task`，遇到 `binding_changed` 时重新核对目标。同目录并发处理无关任务时优先用 `parallel` 或独立 Git worktree。
 - **指定任务** — CLI 续报依次使用 `--task`、`SITREPD_TASK`、同服务的工作区指针。`resume` 和 `brief` 接受位置 ID。并行工作时请传 `--task=<id>` 或按会话设置 `SITREPD_TASK`。
 - **选择服务** — 固定任务的续报和简报不会从 `.sitrepd/current.json` 继承端口和目录。自定义服务请传 `--port`、`--data-dir` 或设置 `SITREPD_PORT`、`SITREPD_DATA_DIR`。服务选择顺序、阶段切换和重试规则见 [CLI 参考](./cli.md)。
 - **建单与续单** — `start` 忽略 `SITREPD_TASK`，未传 `--task` 时生成新 ID。续报前请更新旧的任务变量。`start` 可以沿用匹配指针的 `project`。如需关联同服务上的已有任务，须显式传入 `--parent-task`。双方都指定项目时项目名必须一致。任务内事件分叉用 `--parent`。
 - **保留共享绑定** — `start` 和 `use` 从 `--workspace` 或当前目录向上查找最近的 Git 根目录，并在根目录写入 `.sitrepd/current.json`。仓库外直接使用所选目录。并行任务用 `start --no-bind --task <新ID>` 保留原指针。
 - **核对历史** — `sitrepd resume --compact` 优先保留未解问题、待答、决策与修复。`--recent N` 选择 1–20 条已采纳里程碑（默认 5 条），优先保留有依据的进展。用 `resume --full --json` 的 `events` 或 MCP `get_task` 核对原始事件。
 - **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
-- **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。使用 `--prompt` 时分三行输入执行者、正文与下一步，都不能为空。也可去掉该选项，显式提供 `--actor`、正文和 `--next`。JSON 字段见[协议 v1](./protocol.md)。
-- **共享一个 `running` 任务** — 两个宿主须指向同一服务和任务。CLI 会话可共享工作区指针，用 `--actor codex` 或 `--actor claude-code` 标明执行者。MCP 不读取指针，两个工具都必须传入 `task_id`，`report_event` 还须传入 `actor`。
-- **子代理汇报边界** — 携带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID。子代理仅允许 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会被拒绝（HTTP 返回 `403 SUBAGENT_FORBIDDEN`），状态与版本不变（这是按声明字段约束，不是身份认证）。仅主 Agent 管理待答或结案，分支先上报进展由主 Agent 汇总。主干 `actor`、`next`、`subtopic` 不受子代理影响，分支仍推进版本、`last_event`/`updated_at` 与问题状态（不能带未解决问题 `done`）。子代理 `resolve` 没写 `outcome` 时默认已采纳，不会在活跃分支中重复出现。
-- **`waiting` 状态规则** — 仅在确需用户决定时提交 `ask`。任务处于 `waiting` 时，须在**原宿主会话**等待真实答复后再提交 `answer --ref <id>`，不准虚构答复或直接提交 `progress`。
+- **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。`begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文与下一步两行。否则先读执行者，共三行。`begin --prompt` 始终读取执行者、目标与下一步三行。非交互会话请去掉 `--prompt` 并显式传参。JSON 字段见[协议 v1](./protocol.md)。
+- **共享一个 `running` 任务** — 两个宿主须指向同一服务，续报时固定 `--task`，用 `--actor codex` 或 `--actor claude-code` 标明各自身份。固定任务后上报新事件若省略执行者，默认使用 `agent`。MCP 不读取指针，两个工具都必须传入 `task_id`，`report_event` 还须传入 `actor`。
+- **子代理上报** — 主 Agent 先在主干记录派发。分支保留 `--task`、服务参数及上报者自己的 `--actor`，用 `--subagent <名称> --parent <派发事件ID>` 关联派发节点。CLI 也允许用会话独立的 `SITREPD_TASK` 固定任务。子代理只能上报 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会收到 HTTP `403 SUBAGENT_FORBIDDEN`。服务仅校验声明的字段，不认证身份。
+- **等待决策** — 主 Agent 先提交 `ask` 再等待，仅在**原宿主会话**收到真实答复后才提交 `answer --ref <id>`。`waiting` 期间只有分支可提交上述四类事件。它们推进版本并更新问题与分支状态，保持 `waiting`、`pending_ask` 和主干的 `actor`、`next`、`subtopic` 不变。`resume --compact` 优先展示待答期间收到的已采纳分支成果，画布继续显示待答问题。分支遗留的未解问题仍会阻止 `done`。
 - **保持 `running` 与结案时机** — 迭代中保留 `running`，只上报实质变化，避免每轮开新任务。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
 - **解除绑定** — 运行 `sitrepd untrack` 只会移除经过校验的 `.sitrepd/current.json` 指针，项目规则、任务状态、历史记录和本地服务都会保留。显式指定目标任务（包括在 CLI 中使用 `SITREPD_TASK`）的上报仍可送达。
 
 ### 推荐分阶段命令流程
 
-请按阶段分开执行。若把第 4 步与前几步一起复制执行，会立即取消刚建立的工作区绑定。 示例使用默认服务，请确保未设置 `SITREPD_TASK`，并将 `<task_id>` 换成 `begin` 输出的任务 ID。
+请按阶段分开执行，最后一步会关闭追踪。示例使用新工作区与默认服务，请确保未设置 `SITREPD_TASK`。确认 `begin` 返回 `created` 或 `resumed`，核对目标后将 `<task_id>` 换成返回的任务 ID。
 
 1. **启用项目追踪**（可选安装 Skill）
 
@@ -180,14 +185,14 @@ sitrepd begin "将认证令牌迁移为短时效 JWT" --project "认证服务" -
 
 ```sh
 # 切换会话或 Agent 后先读取压缩简报（需回看全部已采纳阶段明细与失败路径时改用 sitrepd resume --full）
-sitrepd resume --compact
+sitrepd resume "<task_id>" --compact --actor codex
 
 # Codex 与 Claude Code 续报同一个 running 任务
-sitrepd progress "完成刷新令牌链路梳理" --actor "codex" --detail "14 项认证集成测试验证轮换逻辑通过" --next "实现短时效签发"
-sitrepd progress "完成 15 分钟短时效 JWT 签发" --actor "claude-code" --detail "认证套件 28/28 项测试通过" --next "等待用户验收"
+sitrepd progress "完成刷新令牌链路梳理" --task "<task_id>" --actor "codex" --detail "14 项认证集成测试验证轮换逻辑通过" --next "实现短时效签发"
+sitrepd progress "完成 15 分钟短时效 JWT 签发" --task "<task_id>" --actor "claude-code" --detail "认证套件 28/28 项测试通过" --next "等待用户验收"
 
 # 可选 — 子代理分支 CLI 上报（须显式传 --task 或设置仅用于 CLI 的 SITREPD_TASK）
-sitrepd progress "派发并发刷新压测" --event-id qa-dispatch --next "核对压测结果"
+sitrepd progress "派发并发刷新压测" --task "<task_id>" --actor "claude-code" --event-id qa-dispatch --next "核对压测结果"
 sitrepd progress "并发刷新压测通过" --task "<task_id>" --parent "qa-dispatch" --subagent "qa-rotation" --actor "codex" --outcome adopted --detail "500 次并发刷新零复用错误" --next "交由主 Agent 汇总"
 
 # 可选 — 启动并行任务并保留主工作区绑定
@@ -282,4 +287,4 @@ sitrepd down --data-dir "$drill/data" --port 4318
 | Claude Code 2.1.348 | `claude plugin validate .claude/skills` 通过。`claude mcp get sitrepd` 识别项目配置。使用仅本次生效的测试设置启用该服务后显示 `Connected`，未通过 Claude 会话调用工具 |
 | Codex CLI 0.178.0 | `codex mcp get sitrepd` 识别项目 stdio 配置。[app-server](https://learn.chatgpt.com/docs/app-server) 的 `skills/list` 识别到仓库级 Skill。临时线程已发现并调用两工具，成功写入并读回版本 1，未发起模型回合 |
 
-Linux 宿主实机运行、两种宿主中由模型主动遵循 Skill 和真人问答的完整流程均未验证。
+当时的验证未覆盖 Linux 实机、两种宿主中由模型主动遵循 Skill 的情况及完整的真人问答流程。

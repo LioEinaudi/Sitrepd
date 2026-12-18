@@ -121,9 +121,9 @@ sitrepd enable --project my-app
 sitrepd doctor
 ```
 
-`install-skill` installs the Skill for both hosts by default. `enable` writes local `.sitrepd/config.json`, excludes `/.sitrepd/` via Git's `info/exclude`, and updates the fences in `AGENTS.md` and `CLAUDE.md` without starting a service or task. Add `--hooks` for a read-only `SessionStart` reminder.
+`install-skill` installs the Skill for both hosts by default. `enable` writes local `.sitrepd/config.json`, excludes `/.sitrepd/` via Git's `info/exclude`, and updates the fences in `AGENTS.md` and `CLAUDE.md` without starting a service or task. Add `--hooks` for read-only `SessionStart` and `Stop` reminders.
 
-Check the `doctor` output and start a fresh host session. The main agent uses `sitrepd begin` to start or resume substantive work and skips routine questions and chat. Use `sitrepd disable` to opt out while keeping your history.
+Check `doctor` and open a fresh session. For substantive work, the main agent runs `sitrepd begin`. It checks the goal before resuming automatically and pins the task and caller in report commands. Skip routine questions and chat. `sitrepd disable` stops tracking and keeps history.
 
 See [Host Setup & Agent Workflow](docs/hosts.md) for `.mcp.json` / `.codex/config.toml` setup, custom ports, sub-agent reporting, and an isolated live drill.
 
