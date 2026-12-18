@@ -113,7 +113,9 @@ sitrepd install-skill --all
 
 ## 持续防断报追踪与跨 Agent 接力
 
-用 `sitrepd enable --dry-run` 预览，确认后执行 `sitrepd enable`。主 Agent 在实质工作开始时运行 `sitrepd begin`，检查 `action` 并按返回的固定任务命令续报。普通问答和闲聊不建单。上报依靠 Agent 遵循[项目指令](../../examples/project-instructions.md)，可能漏报。`untrack` 只解绑，关闭追踪请用 `disable`。
+安装二进制后，在项目目录运行 `sitrepd install-skill`，用 `sitrepd enable --dry-run` 预览并用 `sitrepd enable` 启用。运行 `sitrepd doctor` 核对配置后开启新会话。仅主 Agent 在开始实质工作时执行 `sitrepd begin` 并检查 `action`。普通问答与闲聊跳过上报。即使有[项目指令](../../examples/project-instructions.md)也可能漏报。`untrack` 仅解绑，关闭追踪用 `disable`。
+
+若 `doctor` 显示围栏为 `outdated`，先用 `sitrepd init --dry-run` 预览，再用 `sitrepd init` 仅刷新围栏，或用 `sitrepd enable` 同时启用追踪。若服务版本或构建指纹与 CLI 不符，请按 `doctor` 给出的参数执行 `sitrepd restart`，在原端口和数据目录重启托管服务。
 
 ### 项目配置与 SessionStart Hook
 
@@ -146,13 +148,13 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 - **选择服务** — 固定任务的续报和简报不会从 `.sitrepd/current.json` 继承端口和目录。自定义服务请传 `--port`、`--data-dir` 或设置 `SITREPD_PORT`、`SITREPD_DATA_DIR`。服务选择顺序、阶段切换和重试规则见 [CLI 参考](./cli.md)。
 - **建单与续单** — `start` 忽略 `SITREPD_TASK`，未传 `--task` 时生成新 ID。续报前请更新旧的任务变量。`start` 可以沿用匹配指针的 `project`。如需关联同服务上的已有任务，须显式传入 `--parent-task`。双方都指定项目时项目名必须一致。任务内事件分叉用 `--parent`。
 - **保留共享绑定** — `start` 和 `use` 从 `--workspace` 或当前目录向上查找最近的 Git 根目录，并在根目录写入 `.sitrepd/current.json`。仓库外直接使用所选目录。并行任务用 `start --no-bind --task <新ID>` 保留原指针。
-- **核对历史** — `sitrepd resume --compact` 只读。用 `--recent N` 查看最近 1–20 条已采纳里程碑（默认 5 条）。单独用 `--full` 展开全部已采纳阶段明细和失败路线。查看原始事件和父节点 ID 请用 MCP `get_task`。
-- **按精简简报接力** — 运行中按提示提交 `progress`，待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
+- **核对历史** — `sitrepd resume --compact` 优先保留未解问题、待答、决策与修复。`--recent N` 选择 1–20 条已采纳里程碑（默认 5 条），优先保留有依据的进展。用 `resume --full --json` 的 `events` 或 MCP `get_task` 核对原始事件。
+- **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
 - **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。使用 `--prompt` 时分三行输入执行者、正文与下一步，都不能为空。也可去掉该选项，显式提供 `--actor`、正文和 `--next`。JSON 字段见[协议 v1](./protocol.md)。
 - **共享一个 `running` 任务** — 两个宿主须指向同一服务和任务。CLI 会话可共享工作区指针，用 `--actor codex` 或 `--actor claude-code` 标明执行者。MCP 不读取指针，两个工具都必须传入 `task_id`，`report_event` 还须传入 `actor`。
 - **子代理汇报边界** — 携带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID。子代理仅允许 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会被拒绝（HTTP 返回 `403 SUBAGENT_FORBIDDEN`），状态与版本不变（这是按声明字段约束，不是身份认证）。仅主 Agent 管理待答或结案，分支先上报进展由主 Agent 汇总。主干 `actor`、`next`、`subtopic` 不受子代理影响，分支仍推进版本、`last_event`/`updated_at` 与问题状态（不能带未解决问题 `done`）。子代理 `resolve` 没写 `outcome` 时默认已采纳，不会在活跃分支中重复出现。
 - **`waiting` 状态规则** — 仅在确需用户决定时提交 `ask`。任务处于 `waiting` 时，须在**原宿主会话**等待真实答复后再提交 `answer --ref <id>`，不准虚构答复或直接提交 `progress`。
-- **保持 `running` 与结案时机** — 迭代中单次回复、阶段交付或提交仅上报 `progress`，附 `--detail` 验证结果和 `--next`，保持任务 `running`（不要每轮开新任务）。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
+- **保持 `running` 与结案时机** — 迭代中保留 `running`，只上报实质变化，避免每轮开新任务。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
 - **解除绑定** — 运行 `sitrepd untrack` 只会移除经过校验的 `.sitrepd/current.json` 指针，项目规则、任务状态、历史记录和本地服务都会保留。显式指定目标任务（包括在 CLI 中使用 `SITREPD_TASK`）的上报仍可送达。
 
 ### 推荐分阶段命令流程
@@ -206,15 +208,28 @@ sitrepd start "新增令牌吊销接口" --project "认证服务" --parent-task 
 sitrepd disable
 ```
 
-### 五个刚性汇报节点
+### 五个核心问题
 
-跳过逐文件、逐工具刷屏，稳定覆盖以下五个关键节点：
+1. 为什么要做这项任务，怎样才算完成？
+2. 做了哪些关键决策，依据是什么？
+3. 试过哪些方案，为什么放弃？
+4. 交付了什么，如何验证？
+5. 还有哪些风险，接手的 Agent 下一步该做什么？
 
-1. **开工或续接** — 项目启用后，仅在实质工作开始时运行 `begin`。已结案时先区分关联续单和独立需求，不要每轮对话都建单。
-2. **测试、基准、阶段交付或提交后** — 用 `progress` 汇报实测增量、`--detail` 验证结果与 `--next`，保持任务 `running`，未验证不得宣称通过。
-3. **遇坑或推翻方案** — 报告 `problem`，按 `parent_id` 分叉排查，被证伪的路径标 `outcome="dropped"`，修复后用 `resolve`、`ref` 和复测 `evidence` 关闭原问题。
-4. **派发或回收子代理** — 并行分支的起点和结果填写统一的 `subagent`（CLI 必须显式指定 `--task` 或仅用于 CLI 的 `SITREPD_TASK`，MCP 直接传 `task_id`）；分支仅提交 `progress`/`problem`/`decision`/`resolve`（`ask`/`answer`/`finish` 仅由主 Agent 提交，带 `subagent` 会被拒绝），回收时标 `adopted` 或 `dropped`，主干汇总省略 `parent_id`。
-5. **明确结案** — 仅在用户明确确认结案、验收收尾或开启下个独立大阶段时由主 Agent 提交 `finish`（`done` 必须附真实 `--evidence` 且无未解问题），不要在单次回复或阶段交付时提前 `finish`。
+简单任务可能只需 2–4 个节点。只为实际排障或并行工作分叉。漏报不代表任务失败。
+
+| 场景 | 上报方式 |
+| --- | --- |
+| 目标与验收 | 主 Agent 用 `begin` 或手动 `start` 写明目标、验收条件和第一步。 |
+| 阶段成果 | 用 `progress` 记录实质变化，切换阶段时设置 `--subtopic`。关键节点用 `--detail` 写 2–4 句背景、改动和实测数据。 |
+| 关键取舍 | 单独报 `decision`，在 `--detail` 说明选择和理由。 |
+| 问题与尝试 | 先报 `problem`，每种方案用 `--parent <problem_id>` 从同一问题分叉。写明放弃原因并标记 `--outcome dropped`。 |
+| 修复与风险 | 将 `resolve` 用 `--parent <attempt_id>` 挂到成功方案下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。未解风险保留为开放的 `problem`，交代 `--next`。 |
+| 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
+| 验证与结案 | 重复测试和性能数据汇总一次。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
+| 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过审核开始、恢复会话、CI 轮询、原始 JSON、工具调用和读文件。 |
+
+续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。
 
 汇报语言应与用户当前对话保持一致（中文对话写简明中文，英文对话写简明英文）。`text` 写成画布一句话总结（建议中文 10–25 字或英语一句简短结论）。关键里程碑、问题、方案决策、修复与结案推荐通过 `detail`（上限 4000 UTF-16）填 2–4 句详细描述，交代背景、具体改动、观察到的失败或对比数据，不暴露内部推理、日志或隐私。所有事件均可选附 `files`（最多 20 个、每个最长 256 UTF-16 的非空白自报路径，纯文本不探测磁盘），单条事件仍受 16 KiB 总上限约束。仅在确需用户决定时提交 `ask`，收到原会话真实答复后再用 `answer` 和 `ref` 记录。
 

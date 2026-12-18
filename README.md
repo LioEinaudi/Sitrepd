@@ -39,12 +39,15 @@ A local-first execution canvas and structured handoff CLI for Claude Code and Co
 
 ## Why Sitrepd?
 
-Long-running coding agent sessions break down in predictable ways:
+When a new agent takes over, the history should answer five questions.
 
-- **Progress disappears into scrollback.** After dozens of tool calls, telling what is done versus what is still broken means skimming raw transcripts.
-- **Failed attempts are forgotten.** An agent hits a dead end and switches tactics, but the next session—or another agent—repeats the same mistake because the failure rationale was buried in chat history.
-- **Session resets and agent switches are noisy.** Moving an ongoing task from Claude Code to Codex, or continuing in a fresh context window, usually requires manual recap or pasting logs.
-- **Parallel sub-agents are hard to audit.** When multiple branches run checks or experiments concurrently, it is hard to see which branch succeeded, which was discarded, and what merged into the final outcome.
+1. Why did the work start, and what counts as done?
+2. Which decisions mattered, and why?
+3. What did the team try and rule out?
+4. What shipped, and how was it verified?
+5. Which risks are still open, and what should the next agent do?
+
+Simple tasks may need only 2–4 nodes. A missing report does not imply failure.
 
 Sitrepd ships as a single Rust executable with an embedded web UI that turns explicit agent reports into a local execution graph. Agents report milestones, problems, decisions, and outcomes through the CLI or MCP stdio. Sitrepd never scrapes conversations, watches shell or Git activity for progress, calls an LLM, or sends telemetry.
 
@@ -52,8 +55,9 @@ Sitrepd ships as a single Rust executable with an embedded web UI that turns exp
 
 - **Three-level visual history** — Zoom from the **L1 Project Task Map** (linked tasks) into the **L2 Execution Canvas** (stages, branches, merges) and open the **L3 Node Inspector** for details, self-reported file paths, and verification evidence.
 - **Decision & dead-end tracking** — Branch competing approaches from a `problem` node. Discarded paths remain visible as `dropped`; verified fixes close the issue with `resolve` and re-test `evidence`.
-- **Cross-session & cross-agent handoff** — Run `sitrepd resume --compact` in a new session or another agent to load a digest of stage summaries, recent adopted milestones, recent failed paths, open problems, and the next step.
-- **Multi-agent branch visualization** — Pin a task with `--task` and label a branch with `--subagent`. Labeled reports can open or resolve problems, but cannot change the main actor, next step, or stage, or finish the task. The canvas shows where adopted branches rejoin the main flow.
+- **Cross-session handoff** — `sitrepd resume --compact` highlights open problems, pending questions, decisions and verified fixes alongside milestones, dropped paths and next steps.
+- **Condensed view** — L2 groups runs of at least three plain progress updates on the trunk within a stage. Click to expand one group or switch to **Full** to see every event.
+- **Parallel agents** — Pin the task with `--task` and pair `--subagent` with `--parent` to link each branch to the dispatch. The main agent summarizes the adopted results.
 - **Strictly agent-reported events** — Records only explicit structured events under a strict v1 schema over CLI or MCP stdio. No hidden background watchers or inferred status.
 - **Local-first by design** — Binds exclusively to `127.0.0.1`, stores events in local SQLite (`WAL` + `FULL` sync), authenticates writes with a local `write.token`, keeps the browser strictly read-only, and sends zero telemetry.
 - **Single native binary** — One self-contained Rust executable (~10.6 MiB on Windows x64) with the Web Canvas, demos, and `SKILL.md` embedded. No Node.js, npm, or Python runtime required.
@@ -108,18 +112,18 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 **Claude Code** and **Codex CLI** can report to the same local service via the CLI or `sitrepd mcp` (stdio). The CLI can use a workspace pointer. MCP calls must supply `task_id` explicitly. See the [scope of host checks](docs/hosts.md#development-verification-scope).
 
-Enable tracking once in your repository. The main agent can then start or resume tasks across sessions without a personal workflow. With Git available, preview the edits first.
+With Git available, run these commands in your repository after installing the binary.
 
 ```sh
+sitrepd install-skill
 sitrepd enable --dry-run
 sitrepd enable --project my-app
-# Example for the main agent when substantive work starts
-sitrepd begin "Investigate a flaky test" --next "Reproduce locally" --actor codex --intent auto --json
+sitrepd doctor
 ```
 
-`sitrepd enable` writes `.sitrepd/config.json`, adds `/.sitrepd/` to Git `info/exclude`, and updates fenced instructions in `AGENTS.md` and `CLAUDE.md` without starting the service or creating a task. Pass `--agents` or `--claude` to select one host, and add `--hooks` for an optional read-only `SessionStart` reminder.
+`install-skill` installs the Skill for both hosts by default. `enable` writes local `.sitrepd/config.json`, excludes `/.sitrepd/` via Git's `info/exclude`, and updates the fences in `AGENTS.md` and `CLAUDE.md` without starting a service or task. Add `--hooks` for a read-only `SessionStart` reminder.
 
-Agents decide when to report. They should skip questions and chat, and may miss updates. Run `sitrepd disable` to opt out while keeping instructions, the service, and SQLite history intact.
+Check the `doctor` output and start a fresh host session. The main agent uses `sitrepd begin` to start or resume substantive work and skips routine questions and chat. Use `sitrepd disable` to opt out while keeping your history.
 
 See [Host Setup & Agent Workflow](docs/hosts.md) for `.mcp.json` / `.codex/config.toml` setup, custom ports, sub-agent reporting, and an isolated live drill.
 

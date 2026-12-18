@@ -1,7 +1,7 @@
 import type { StoredEvent } from './types.js';
 import { t } from './i18n.js';
 import { curve, type Box, type Edge, type Frame, type Tile } from './layout.js';
-import { isBranch, type TreeNode } from './tree.js';
+import { isBranch, type ProgressCluster, type TreeNode } from './tree.js';
 import { branchDuration } from './timing.js';
 import { button, el, icon, statuses, time, types } from './ui.js';
 
@@ -121,10 +121,30 @@ export function agentTag(event: StoredEvent) {
   return tag;
 }
 
+function clusterButton({ first, count, unread, expanded }: ProgressCluster, seq: number, toggle: (id: string) => void) {
+  const action = expanded ? t('收起', 'Collapse') : t('展开', 'Expand');
+  const updates = t(`${count} 条更新`, `${count} updates`);
+  const range = `#${seq}–#${seq + count - 1}`;
+  const label = action + ' ' + updates + ' · ' + range +
+    (unread ? t(` · ${unread} 条未读`, ` · ${unread} unread`) : '');
+  const caption = expanded
+    ? el('span', 'line', icon('collapse'), action)
+    : el('span', 'line', icon('stack'), '+' + updates);
+  const control = button('cluster-toggle', label, () => toggle(first), caption);
+  if (!expanded) control.append(el('span', 'line cluster-range mono', el('span', 'excerpt', range),
+    unread > 0 && el('span', 'unread', String(unread))));
+  control.title = label;
+  control.dataset.first = first;
+  control.dataset.count = String(count);
+  control.setAttribute('aria-expanded', String(expanded));
+  return control;
+}
+
 export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
-    inspect: (id: string) => void, toggle: (id: string) => void) {
+    inspect: (id: string) => void, toggle: (id: string) => void, cluster?: ProgressCluster) {
   const { node } = box;
   const { event: e } = node;
+  if (cluster && !cluster.expanded) return place(el('article', 'cluster', clusterButton(cluster, e.seq, toggle)), box);
   const unread = folded ? node.unread : Number(e.seq > seen);
   const { title, short, badge, proof } = caption(e);
   const type = kind(node);
@@ -150,6 +170,7 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   if (node.outcome) card.dataset.outcome = node.outcome;
   if ('subagent' in e && e.subagent) card.dataset.subagent = e.subagent;
   card.title = accessible;
+  if (cluster?.first === e.event_id) card.append(clusterButton(cluster, e.seq, toggle));
   if (isBranch(node)) {
     const action = (folded ? t('展开分支', 'Expand branch') : t('收起分支', 'Collapse branch')) + ' #' + e.seq;
     const n = node.children.length;

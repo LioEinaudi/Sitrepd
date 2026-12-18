@@ -248,6 +248,12 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
             if enable { "enabled" } else { "disabled" },
             file.display()
         );
+        if enable {
+            println!(
+                "请在新会话中加载项目指令。运行 sitrepd doctor{} 核对追踪设置。",
+                crate::resume::workspace_option(&root)
+            );
+        }
     }
     Ok(())
 }

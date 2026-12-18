@@ -131,6 +131,28 @@ test('opt-in and preview are independent of manual binding and daemon lifetime',
   assert.equal(json(config).enabled, true);
 });
 
+test('doctor identifies old lifecycle fences and previews targeted init and enable upgrades', async t => {
+  const { root, cli, enable, agents, doctor, config } = await fixture(t);
+  const claude = join(root, 'CLAUDE.md');
+  const old = '# Local rules\n<!-- sitrepd:begin -->\n## Sitrepd Continuous Task Tracking\n' +
+    'Use sitrepd begin and resume --compact.\n<!-- sitrepd:end -->\nUser notes\n';
+  for (const path of [agents, claude]) writeFileSync(path, old);
+  const report = await doctor();
+  assert.deepEqual(report.instructions, { agents: 'outdated', claude: 'outdated' });
+  assert.ok(report.diagnostics.some((tip: string) => tip.includes('sitrepd init') && tip.includes('sitrepd enable')));
+  const repair = report.commands.find((c: string) => c.startsWith('sitrepd init --agents --workspace-b64='));
+  assert.ok(repair);
+  assert.equal(read(agents), old);
+  await cli(...repair.split(' ').slice(1));
+  assert.equal(existsSync(config), false);
+  assert.deepEqual((await doctor()).instructions, { agents: 'current', claude: 'outdated' });
+  assert.match(await enable('--claude'), /sitrepd doctor/);
+  assert.deepEqual((await doctor()).instructions, { agents: 'current', claude: 'current' });
+  assert.equal(read(agents), read(claude));
+  assert.match(read(agents), /^# Local rules[\s\S]+--subagent[\s\S]+User notes\n$/);
+  assert.match(await enable('--claude'), /up-to-date/);
+});
+
 test('concurrent auto begins serialize, resume across agents and protect genuine pending replies', async t => {
   const { begin, cli, client, enable, pointer, doctor } = await fixture(t);
   await enable();
@@ -141,6 +163,7 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
   assert.equal((await client.list()).length, 1);
   const handoff = await begin('continue', 'Claude Code');
   assert.equal(handoff.action, 'resumed');
+  assert.match(handoff.reporting_hint, /progress.*decision.*problem.*resolve.*--subtopic.*--detail.*--subagent.*--parent/);
   assert.ok(handoff.commands[0].includes('--task=' + id));
   assert.equal((await begin('follow-up')).action, 'requires_terminal');
   await assert.rejects(cli('begin', 'wrong', '--subagent', 'child', '--next', 'Stop', '--actor', 'x'));
@@ -149,6 +172,7 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
   for (const intent of ['auto', 'continue', 'follow-up', 'new']) {
     const pending = await begin(intent);
     assert.equal(pending.action, 'waiting');
+    assert.ok(!('reporting_hint' in pending));
     assert.equal(pending.handoff.pending_ask.text, 'Proceed?');
     assert.match(pending.commands[0], /answer --ref "confirm" --task=/);
   }

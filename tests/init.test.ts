@@ -41,7 +41,15 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
   }
   assert.match(block, /sitrepd begin .*--actor .*--intent auto --json/);
   assert.ok(block.includes('.sitrepd/config.json'));
-  assert.doesNotMatch(block, /SITREPD_TASK|--(?:port|data-dir|parent-task|outcome)/);
+  const points = block.split(/\r?\n/).filter(line => line.startsWith('- '));
+  assert.ok(points.length >= 10 && points.length <= 14);
+  for (const term of ['Why this task?', 'What did we decide', 'What did we try', 'What shipped',
+    'What does the next agent need?', '--subtopic', '--detail', 'decision', '--parent <problem_id>',
+    '--outcome dropped', 'resolve --ref <problem_id> --evidence', '--subagent', '--parent <dispatch_event_id>',
+    'commits', 'pushes', 'CI polling', 'raw JSON', 'session resumes', 'tool calls', '2–4 nodes']) {
+    assert.ok(block.includes(term), term);
+  }
+  assert.doesNotMatch(block, /SITREPD_TASK|--(?:port|data-dir|parent-task)/);
   const stamp = new Date('2001-01-01T00:00:00Z');
   for (const file of [agents, claude]) utimesSync(file, stamp, stamp);
   const repeat = run('--agents', '--claude');

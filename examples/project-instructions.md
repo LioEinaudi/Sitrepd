@@ -14,13 +14,30 @@
 - **身份与服务隔离** — 显式传 `--task` 或设进程 `SITREPD_TASK`（仅用于 CLI，MCP 直接传 `task_id`）时，绝不从指针继承端口、数据目录、`actor` 或阶段。`start` 始终忽略旧 `SITREPD_TASK`，未显式传 `--task` 时总是新建任务 ID，也不从指针选服务。
 - **子代理隔离** — CLI 带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止从共享指针推断。子代理只允许 `progress`、`problem`、`decision` 与 `resolve`，给 `ask`、`answer`、`finish` 加 `subagent` 会返回 `403 SUBAGENT_FORBIDDEN`。子代理不改主干 `actor`、`next` 与 `subtopic`，未解分支问题仍阻止 `done`，待答、汇总与结案归主 Agent。
 
-### 五个刚性上报节点与格式
-- **开工或续接** — 遵循上面的接力规则。项目未启用且无指针时，仅在用户明确要求下手动 `start`。
-- **测试或基准后** — 跑完关键验证后报 `progress`，附 `--detail`、实测结果与 `--next`，未验证不得宣称通过。
-- **遇坑或推翻方案** — 关键失败先报 `problem`，原因不明写“原因待确认”，废弃路径标 `outcome="dropped"`，修复后用 `resolve`、`ref` 与复测 `evidence` 关闭。
-- **派发或回收子代理** — 派发先记主干节点，子代理按隔离规则挂接分支，回收标 `adopted` 或 `dropped` 后由主 Agent 汇总。
-- **确认结案** — 仅在用户明确结案或换大阶段时调用 `finish`，不要为逐次读文件或单次工具调用刷屏。
-- **语言与正文格式** — 汇报语言与用户当前对话一致。`text` 写画布一句话总结，关键节点用 `--detail` 写 2 到 4 句具体说明，按阶段填 `--subtopic`，可用 `--files` 标关联路径。
+### 五个核心问题
+
+1. 为什么要做这项任务，怎样才算完成？
+2. 做了哪些关键决策，依据是什么？
+3. 试过哪些方案，为什么放弃？
+4. 交付了什么，如何验证？
+5. 还有哪些风险，接手的 Agent 下一步该做什么？
+
+简单任务可能只需 2–4 个节点。只为实际排障或并行工作分叉。漏报不代表任务失败。
+
+| 场景 | 上报方式 |
+| --- | --- |
+| 目标与验收 | 主 Agent 用 `begin` 或手动 `start` 写明目标、验收条件和第一步。 |
+| 阶段成果 | 用 `progress` 记录实质变化，切换阶段时设置 `--subtopic`。关键节点用 `--detail` 写 2–4 句背景、改动和实测数据。 |
+| 关键取舍 | 单独报 `decision`，在 `--detail` 说明选择和理由。 |
+| 问题与尝试 | 先报 `problem`，每种方案用 `--parent <problem_id>` 从同一问题分叉。写明放弃原因并标记 `--outcome dropped`。 |
+| 修复与风险 | 将 `resolve` 用 `--parent <attempt_id>` 挂到成功方案下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。未解风险保留为开放的 `problem`，交代 `--next`。 |
+| 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
+| 验证与结案 | 重复测试和性能数据汇总一次。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
+| 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过审核开始、恢复会话、CI 轮询、原始 JSON、工具调用和读文件。 |
+
+续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。
+
+用用户当前对话的语言写一句话总结，可用 `--files` 标注关联路径。运行中的 `progress --prompt` 是里程碑示例。上报取舍、问题或修复时，保留任务和服务参数，改用 `decision`、`problem` 或 `resolve`，去掉 `--prompt` 并显式传入正文、`--actor`、`--next` 及必填参数。
 
 ### 跨任务父任务与任务内节点关系
 - **跨任务依赖（`--parent-task` / `parent_task`）** — 仅 `start` 可用，指向同服务已存在的前置任务以建立项目树连线，双方均写 `project` 时须同项目，否则返回 `409 INVALID_PARENT_TASK`。

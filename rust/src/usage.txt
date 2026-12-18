@@ -7,12 +7,14 @@ sitrepd down [--port 4317] [--data-dir 目录]
 sitrepd status [--workspace 目录] [--port 4317] [--data-dir 目录] [--json]
 sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--hooks] [--dry-run]
   启用项目追踪，写入 .sitrepd/config.json 并更新托管指令，可选安装只读 SessionStart Hook
+  初次使用先运行 sitrepd install-skill，再用 sitrepd enable --dry-run 预览，启用后用 sitrepd doctor 核对。
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
   关闭项目追踪并移除当前绑定，保留指令、服务与 SQLite 历史，可选移除托管 Hook
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--open|--no-open] --json
-  按项目追踪配置安全创建、续接或分支任务并返回 v1 JSON 交接信息
+  主 Agent 开始实质工作时调用。返回精简交接，正常运行时附带 reporting_hint。
 sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
   诊断配置、绑定指针、任务状态、守护进程、指令与 Hook 配置，不启动服务
+  围栏过期用 init 更新，版本或构建不匹配时按提示用 restart 在原端口和数据目录重启托管服务。
 sitrepd hook session-start [--workspace 目录] [--managed-v1]
 sitrepd init [--workspace 目录] [--agents] [--claude] [--dry-run]
   默认向 AGENTS.md 和 CLAUDE.md 写入追踪围栏，--dry-run 仅预览，不开启追踪。
@@ -21,7 +23,8 @@ sitrepd untrack [--workspace 目录] [--port 4317] [--data-dir 目录]
 sitrepd use <task_id> [--actor 名称] [--subtopic 阶段] [--workspace 目录]
 sitrepd resume | brief [task_id] [--compact [--recent N] | --full] [--json] [--workspace 目录] [--port 4317] [--data-dir 目录]
   跨 Agent 接力推荐 resume --compact。--recent 取 1–20（默认 5），单独使用时启用精简模式。
-  --full 展开所有阶段明细和失败路线。交接只读，绑定任务已结案时提示用 --parent-task 续单。
+  --compact 优先展示未解问题、待答、关键决策和修复证据，近期里程碑优先于轮询与重复进展。
+  --full 展开阶段明细、失败路线及事件顺序，配合 --json 返回完整 events。交接只读。
 sitrepd start <目标> --next <下一步> [--task ID] [--no-bind] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
   并行任务用 --no-bind 保留工作区绑定。start 忽略 SITREPD_TASK，未传 --task 时生成新 ID。
 sitrepd progress | problem | decision | ask <文本> --next <下一步>
@@ -34,7 +37,10 @@ sitrepd finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
   begin、start、progress、answer 可用 --prompt 从标准输入分三行读取身份、真实内容和下一步。
   续报依次使用 --task、SITREPD_TASK、同服务工作区绑定。resume 和 brief 的位置 ID 优先于环境变量。
   --subagent 仅限 progress、problem、decision、resolve，须用 --task 或 SITREPD_TASK 固定任务。
-  子代理不得 finish、ask 或 answer（403 SUBAGENT_FORBIDDEN）。
+  主干先派发，子代理用 --subagent <名称> --parent <派发事件ID> 分叉，结果标 --outcome adopted 或 dropped。
+  带 --subagent 却漏写 --parent 时仅在 stderr 提示。子代理不得 finish、ask 或 answer（403 SUBAGENT_FORBIDDEN）。
+  用 progress 记录阶段成果，--subtopic 切换阶段，decision 用 --detail 说明取舍。续报可加 --json 获取回执。
+  从 problem 用 --parent <问题ID> 分叉，resolve 用 --parent <方案ID> 挂接成功方案，--ref 指向原问题。
 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
 sitrepd install-skill [--claude] [--codex] [--all] [--project 目录]
 sitrepd replay 文件.ndjson [--from 1] [--to 15] [--port 4317] [--data-dir 目录]

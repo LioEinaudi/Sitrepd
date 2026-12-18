@@ -198,6 +198,10 @@ test('up 和 status 对版本或指纹缺失和不匹配提示重启，拒绝停
   const previousBuild = await fingerprint(true);
   for (running of [{}, { version: '0.2.0' }, { version: '0.2.0', build },
     { version }, { version, build: previousBuild }]) {
+    const report = JSON.parse(await cli('doctor', '--json'));
+    assert.equal(report.service.build_matches, running.build === build);
+    assert.equal(report.service.version_matches, running.version === version);
+    assert.ok(report.commands.some((c: string) => c.startsWith('sitrepd restart --port ' + target.port + ' --data-dir')));
     for (const command of ['up', 'status']) {
       const output = await cli(command);
       assert.match(output, /^Sitrepd 在线/);

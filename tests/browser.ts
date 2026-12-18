@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { chromium, type Locator, type Page } from 'playwright';
 import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
+import { noiseEvents } from './noise.js';
 import { executable } from './backend.js';
 import type { ReportEvent } from '../web/types.js';
 
@@ -155,6 +156,7 @@ async function checkTree(page: Page) {
     bounds.set(name, r);
   }
   assert.equal(await page.locator('#canvas-stage .node').count(), 15);
+  assert.equal(await page.locator('.cluster-toggle').count(), 0);
   const boxes = new Map<string, Rect>();
   for (const [index, event] of sample.entries()) {
     const id = event.event_id;
@@ -544,6 +546,130 @@ test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动�
   await page.locator('#fit').click();
   assert.deepEqual(await camera(page), initial);
   await unread(page, 56);
+});
+
+async function checkHistoryLayout(page: Page, count: number) {
+  await settled(page);
+  await checkViewport(page);
+  assert.equal(await page.locator('#minimap .map-node').count(), count);
+  const rects = (selector: string): Promise<Rect[]> => page.locator(selector).evaluateAll(els =>
+    els.map(el => el.getBoundingClientRect().toJSON()));
+  const tiles = await rects('#tiles > *');
+  assert.equal(tiles.length, count);
+  const controls = await rects('#help, #view-mode button, #spotlight, #topic-rail, #minimap:visible, .zoom-controls');
+  const { width, height } = page.viewportSize()!;
+  for (const r of controls) assert.ok(r.x >= 0 && r.y >= 0 && r.right <= width && r.bottom <= height);
+  for (const group of [tiles, controls]) {
+    for (const [i, r] of group.entries()) {
+      assert.ok(r.width > 0 && r.height > 0 && group.slice(i + 1).every(other => separate(r, other)),
+        `${width}px ${group === tiles ? '节点' : '控件'} #${i + 1} 不可见或重叠`);
+    }
+  }
+  // Compare world widths, independent of the camera's zoom and viewport.
+  return Number(await page.locator('#canvas-edges').getAttribute('width'));
+}
+
+for (const width of [320, 390, 1440]) {
+  test(`50 条汇报 · ${width}px 精简视图仅合并常规更新，可逐簇展开或还原完整历史`, async t => {
+    const { newPage, submit } = await setup(t);
+    const events = noiseEvents('tracking');
+    await submit(...events);
+    const touch = width < 640;
+    const page = await newPage(width, touch);
+    const activate = (control: Locator) => touch ? control.tap() : control.click();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await unread(page, 50);
+    const mode = page.locator('#view-mode button');
+    const active = page.locator('#view-mode [aria-pressed=true]');
+    const clusters = page.locator('.cluster-toggle[aria-expanded=false]');
+    const polls = page.locator('.cluster-toggle[data-first=e36]');
+    const ids = () => page.locator('.node').evaluateAll(ns => ns.map(n => n.getAttribute('data-event-id')));
+    const original = events.map(e => e.event_id);
+    const retained = [...original.slice(0, 18), 'e34', 'e35'];
+    assert.deepEqual(await mode.allInnerTexts(), ['精简', '完整']);
+    assert.equal(await active.innerText(), '精简');
+    assert.deepEqual(await ids(), retained);
+    assert.deepEqual(await clusters.evaluateAll(cs => cs.map(c => c.getAttribute('data-count'))), ['15', '15']);
+    assert.deepEqual(await clusters.locator('.unread').allInnerTexts(), ['15', '15']);
+    assert.equal(await page.locator('.node .unread-dot').count(), 20);
+    if (touch) await activate(page.locator('#minimap-toggle'));
+    const condensedWidth = await checkHistoryLayout(page, 22);
+    await activate(page.locator('.subtopic-go[data-subtopic=Review]'));
+    await activate(polls);
+    assert.equal(await polls.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await ids(), [...retained, ...original.slice(35)]);
+    assert.deepEqual(await clusters.locator('.unread').allInnerTexts(), ['15']);
+    await checkHistoryLayout(page, 36);
+    await activate(node(page, 'e36').locator('.node-open'));
+    const panel = await inspector(page, 'e36');
+    assert.equal(await panel.locator('.original').textContent(), events[35].text);
+    await escape(page);
+    await activate(polls);
+    assert.deepEqual(await ids(), retained);
+    assert.equal(await checkHistoryLayout(page, 22), condensedWidth);
+
+    await activate(page.locator('#lang-toggle'));
+    assert.deepEqual(await mode.allInnerTexts(), ['Condensed', 'Full']);
+    await activate(page.locator('#spotlight'));
+    assert.equal(await active.innerText(), 'Condensed');
+    await activate(page.locator('#view-mode [data-mode=full]'));
+    assert.equal(await active.innerText(), 'Full');
+    assert.equal(await page.locator('#spotlight').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await ids(), original);
+    assert.equal(await page.locator('.cluster-toggle').count(), 0);
+    const fullWidth = await checkHistoryLayout(page, 50);
+    assert.ok(condensedWidth < fullWidth * .6, `${condensedWidth} / ${fullWidth}`);
+    await activate(page.locator('#view-mode [data-mode=condensed]'));
+    assert.deepEqual(await ids(), retained);
+    assert.equal(await mark(page).innerText(), '+50 new ✓');
+    await activate(mark(page));
+    assert.ok(await mark(page).isHidden());
+    assert.equal(await page.locator('#tiles .unread, #tiles .unread-dot').count(), 0);
+    assert.deepEqual((await page.consoleMessages()).filter(m => m.type() === 'error').map(m => m.text()), []);
+  });
+}
+
+test('精简视图漫游自动展开目标，迟到的分支拆开原簇并保留未读边界', async t => {
+  const { newPage, submit } = await setup(t);
+  const events = noiseEvents('tracking');
+  await submit(...events.slice(0, 45));
+  const page = await newPage();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await unread(page, 45);
+  await page.locator('.subtopic-go[data-subtopic=Review]').click();
+  await node(page, 'e34').click();
+  await page.keyboard.press('ArrowLeft');
+  await inspector(page, 'e33');
+  assert.equal(await page.locator('.cluster-toggle[data-first=e19]').getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('ArrowRight');
+  await inspector(page, 'e34');
+  await moduleButton(page, 'problems').click();
+  await page.locator('#hud-panel [data-jump=e06]').click();
+  await inspector(page, 'e06');
+  await page.keyboard.press('ArrowLeft');
+  await inspector(page, 'e05');
+  await page.keyboard.press('ArrowUp');
+  await inspector(page, 'e04');
+  await page.keyboard.press('ArrowDown');
+  await inspector(page, 'e05');
+  await moduleButton(page, 'decisions').click();
+  await page.locator('#hud-panel [data-jump=e07]').click();
+  await inspector(page, 'e07');
+  await mark(page).click();
+  const progress = (seq: number) => ({
+    v: 1 as const, task_id: 'tracking', actor: 'lead', type: 'progress' as const, subtopic: 'Release',
+    base_version: seq - 1, event_id: 'e' + seq, text: 'Sync branch', next: 'Verify',
+  });
+  await submit(...events.slice(45), progress(51), progress(52), progress(53),
+    { ...progress(54), parent_id: 'e43', subagent: 'qa' });
+  await unread(page, 9);
+  await inspector(page, 'e07');
+  assert.equal(await edge(page, 'e43', 'e54').count(), 1);
+  assert.deepEqual(await page.locator('.cluster-toggle[aria-expanded=false]').evaluateAll(cs => cs.map(c =>
+    [c.getAttribute('data-first'), c.getAttribute('data-count'), c.querySelector('.unread')?.textContent ?? '0'])),
+    [['e36', '7', '0'], ['e44', '7', '5'], ['e51', '3', '3']]);
+  assert.equal(await page.locator('.node .unread-dot').count(), 1);
+  assert.ok(await node(page, 'e54').locator('.unread-dot').isVisible());
 });
 
 test('空白拖拽阈值、光标锚点滚轮缩放、三级 LOD、缩放控件与双击还原', async t => {
@@ -1389,6 +1515,7 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
   assert.equal(url().searchParams.get('project'), name);
   assert.equal(url().searchParams.get('task'), null);
   assert.equal(await page.locator('.project-node').count(), 4);
+  assert.ok(await page.locator('#view-mode').isHidden());
   assert.equal(await page.locator('#minimap .map-node').count(), 4);
   assert.equal(await page.locator('#links path').count(), 3);
   assert.equal(await edge(page, 'docs-move', 'docs-index').count(), 1);

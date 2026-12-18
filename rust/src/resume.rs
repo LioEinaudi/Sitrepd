@@ -22,6 +22,8 @@ pub use markdown::markdown;
 
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
+const HIGHLIGHTS: usize = 8;
+pub(crate) const REPORTING_HINT: &str = "`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，并行分叉同时用 `--subagent` 和 `--parent`。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -226,6 +228,50 @@ fn summary(event: &Value) -> Value {
     entry
 }
 
+// Select newest first within each tier, then return the selected indices in
+// execution order. Keep only the newest copy of each run at ordinary priority.
+fn recent_indices(milestones: &[&Value], limit: usize) -> Vec<usize> {
+    let mut signals = Vec::new();
+    let mut ordinary = Vec::new();
+    let mut noise = Vec::new();
+    let mut newer = None;
+    for (i, &event) in milestones.iter().enumerate().rev() {
+        if event["type"] != "progress"
+            || event["detail"].is_string()
+            || event["evidence"].is_string()
+            || !array(&event["files"]).is_empty()
+        {
+            signals.push(i);
+            if signals.len() == limit {
+                break;
+            }
+            newer = None;
+            continue;
+        }
+        let text = string(event, "text").trim();
+        let key = (stage(event), text);
+        let repeated = newer.replace(key) == Some(key);
+        let raw_json = text.starts_with(['{', '['])
+            && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
+        let tier = if repeated || raw_json {
+            &mut noise
+        } else {
+            &mut ordinary
+        };
+        if tier.len() < limit {
+            tier.push(i);
+        }
+    }
+    let mut selected: Vec<_> = signals
+        .into_iter()
+        .chain(ordinary)
+        .chain(noise)
+        .take(limit)
+        .collect();
+    selected.sort_unstable();
+    selected
+}
+
 // Build an index once. Keep only references while deciding what to include,
 // so compact mode does not clone detailed historical payloads.
 struct History<'a> {
@@ -305,8 +351,8 @@ impl<'a> History<'a> {
         item
     }
 
-    fn recent_entry(&self, event: &Value) -> Value {
-        let mut item = self.entry(event, None);
+    fn milestone(&self, event: &Value, detail_limit: Option<usize>) -> Value {
+        let mut item = self.entry(event, detail_limit);
         item["subtopic"] = stage(event).into();
         copy_fields(&mut item, event, &["outcome"]);
         item
@@ -451,7 +497,7 @@ impl<'a> History<'a> {
         brief["recent"] = self.events[self.events.len().saturating_sub(RECENT)..]
             .iter()
             .filter(|e| e["type"] != "start")
-            .map(|e| self.recent_entry(e))
+            .map(|e| self.milestone(e, None))
             .collect();
     }
 
@@ -464,6 +510,8 @@ impl<'a> History<'a> {
         };
         let mut groups = Map::new();
         let mut milestones = Vec::new();
+        let mut decisions = Vec::new();
+        let mut resolved = Vec::new();
         for event in self.events {
             let name = stage(event);
             let group = groups.entry(name).or_insert_with(
@@ -471,9 +519,15 @@ impl<'a> History<'a> {
             );
             if event["type"] == "resolve" {
                 group["resolved_count"] = (group["resolved_count"].as_u64().unwrap() + 1).into();
+                // Even a dropped route closes its ref. Retain its outcome but
+                // keep it out of the adopted milestone count and recent list.
+                resolved.push(event);
             }
             if self.accepted.contains(string(event, "event_id")) {
                 group["latest"] = conclusion(event).into();
+                if event["type"] == "decision" {
+                    decisions.push(event);
+                }
                 if event["type"] != "answer" {
                     group["progress_count"] =
                         (group["progress_count"].as_u64().unwrap() + 1).into();
@@ -481,14 +535,26 @@ impl<'a> History<'a> {
                 }
             }
         }
-        let omitted = milestones.len().saturating_sub(limit);
+        let selected = recent_indices(&milestones, limit);
+        let omitted = milestones.len() - selected.len();
         let omitted_dropped = self.dropped.len().saturating_sub(DEAD_ENDS);
         brief["mode"] = "compact".into();
         brief["full_command"] = full.into();
         brief["stage_summary"] = groups.into_iter().map(|(_, value)| value).collect();
-        brief["recent"] = milestones[omitted..]
-            .iter()
-            .map(|e| self.recent_entry(e))
+        for (key, count, entries) in [
+            ("key_decisions", "omitted_decisions", decisions),
+            ("resolved_problems", "omitted_resolved", resolved),
+        ] {
+            let skip = entries.len().saturating_sub(HIGHLIGHTS);
+            brief[key] = entries[skip..]
+                .iter()
+                .map(|e| self.milestone(e, Some(300)))
+                .collect();
+            brief[count] = skip.into();
+        }
+        brief["recent"] = selected
+            .into_iter()
+            .map(|i| self.milestone(milestones[i], None))
             .collect();
         brief["omitted_adopted"] = omitted.into();
         brief["dropped"] = self.dropped[omitted_dropped..]
@@ -603,6 +669,74 @@ mod tests {
     }
 
     #[test]
+    fn recent_fills_in_priority_order_but_displays_in_sequence() {
+        let events = [
+            json!({"type":"decision"}),
+            json!({"type":"progress","text":"Started validation"}),
+            json!({"type":"progress","text":"Checked","detail":"12 passed"}),
+            json!({"type":"progress","text":"Waiting"}),
+            json!({"type":"progress","text":"Waiting "}),
+            json!({"type":"progress","text":"Report","files":["results.csv"]}),
+            json!({"type":"progress","text":" {\"status\":\"pending\"}","files":[]}),
+            json!({"type":"progress","text":"[{\"status\":\"pending\"}]"}),
+        ];
+        let items: Vec<_> = events.iter().collect();
+        assert_eq!(recent_indices(&items, 1), [5]);
+        assert_eq!(recent_indices(&items, 3), [0, 2, 5]);
+        assert_eq!(recent_indices(&items, 4), [0, 2, 4, 5]);
+        assert_eq!(recent_indices(&items, 5), [0, 1, 2, 4, 5]);
+        assert_eq!(recent_indices(&items, 6), [0, 1, 2, 4, 5, 7]);
+        assert_eq!(recent_indices(&items, 20), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn compact_bounds_each_highlight_window_and_preserves_dropped_closures() -> Result<()> {
+        let detail = "🧭".repeat(301);
+        let mut events = vec![json!({"type":"start","event_id":"start"})];
+        for i in 1..=10 {
+            events.extend([
+                json!({"type":"decision","event_id":format!("d{i}"),"outcome":"adopted",
+                    "text":"Plan","detail":detail,"files":["plans.md"]}),
+                json!({"type":"problem","event_id":format!("p{i}"),"text":format!("Issue {i}")}),
+                json!({"type":"resolve","event_id":format!("r{i}"),"text":"Fix",
+                    "parent_id":format!("d{i}"),"ref":format!("p{i}"),"evidence":"[proof](link)\n```sh"}),
+            ]);
+        }
+        events.last_mut().unwrap()["outcome"] = "dropped".into();
+        for (i, item) in events.iter_mut().enumerate() {
+            item["seq"] = (i + 1).into();
+        }
+        let task = json!({"task_id":"test","status":"running","version":31,"events":events});
+        let brief = build(
+            &task,
+            "http://localhost/",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Compact(1),
+        )?;
+        assert_eq!(brief["omitted_adopted"], 18);
+        assert_eq!(brief["recent"][0]["detail"], detail);
+        assert_eq!(brief["omitted_decisions"], 2);
+        assert_eq!(brief["omitted_resolved"], 2);
+        let decisions = array(&brief["key_decisions"]);
+        let fixes = array(&brief["resolved_problems"]);
+        assert_eq!((decisions.len(), fixes.len()), (8, 8));
+        assert_eq!(decisions[0]["event_id"], "d3");
+        assert_eq!(decisions[0]["files"], json!(["plans.md"]));
+        assert_eq!(decisions[0]["detail"], format!("{}…", "🧭".repeat(299)));
+        assert_eq!(fixes[0]["event_id"], "r3");
+        assert_eq!(fixes[7]["reference"]["text"], "Issue 10");
+        assert_eq!(fixes[7]["outcome"], "dropped");
+        let text = markdown(&brief);
+        assert!(text.contains("路线已舍弃"));
+        assert!(!text.contains("[proof](link)"));
+        assert_eq!(text.matches("```").count(), 2);
+        assert_eq!(text.matches(&detail).count(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn demo_adoption_and_failed_routes() -> Result<()> {
         let events: Vec<Value> = include_str!("../../demo/fusion.ndjson")
             .lines()
@@ -627,6 +761,12 @@ mod tests {
             .map(|e| string(e, "event_id"))
             .collect();
         assert_eq!(ids, ["e07", "e08", "e10", "e12", "e15"]);
+        assert_eq!(array(&brief["key_decisions"]).len(), 1);
+        assert_eq!(brief["key_decisions"][0]["event_id"], "e08");
+        assert_eq!(
+            brief["resolved_problems"][0]["reference"]["event_id"],
+            "e03"
+        );
         assert_eq!(brief["dropped"][0]["context"][0]["event_id"], "e03");
         assert_eq!(brief["dropped"][1]["context"][1]["event_id"], "e13");
         assert_eq!(brief["omitted_adopted"], 1);

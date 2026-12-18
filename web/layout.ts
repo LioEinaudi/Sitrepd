@@ -1,4 +1,4 @@
-import type { EventTree, Segment, TreeNode } from './tree.js';
+import type { EventTree, ProgressCluster, Segment, TreeNode } from './tree.js';
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type Tile = Box & { node: TreeNode };
@@ -57,7 +57,8 @@ function assignInlets(group: Edge[], center: number, spine: boolean) {
   }
 }
 
-export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Set(), narrow = false, anchor?: Tile) {
+export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Set(), narrow = false,
+    anchor?: Tile, clusters?: ReadonlyMap<string, ProgressCluster>) {
   const { width, height, gap, fork, rowGap, pad, head, foot, gutter } = narrow ? compact : desktop;
   const pitch = height + rowGap;
   const tiles = new Map<string, Tile>();
@@ -67,9 +68,15 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
   const tracks = new Map<TreeNode, Track>();
   const stages: Stage[] = [];
   for (const node of tree.nodes.values()) {
+    // A collapsed run occupies the first update's slot. Its siblings are
+    // omitted before routing so edges, frames and the minimap agree.
+    const cluster = clusters?.get(node.event.event_id);
+    const collapsed = cluster && !cluster.expanded;
+    if (collapsed && cluster.first !== node.event.event_id) continue;
     const parent = node.parent && tracks.get(node.parent);
     if (node.parent && (!parent || folded.has(node.parent.event.event_id))) continue;
     const tile = { node, x: 0, y: 0, width, height };
+    if (collapsed) tile.height = narrow ? 72 : 92;
     const stage: Stage = parent?.stage ?? { tracks: [], index: stages.length, right: 0 };
     if (!parent) stages.push(stage);
     const track = { tile, parent, stage, lanes: 0, cursor: 0 };
@@ -116,7 +123,7 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
       const previous = stages[i - 1];
       root.tile.x = previous.right + (previous.tracks.length > 1 ? fork : gap);
     }
-    root.tile.y = center;
+    root.tile.y = center + (height - root.tile.height) / 2;
     root.cursor = center - (root.lanes - 1) * pitch / 2;
     for (const track of stage.tracks) {
       const { tile, parent, lanes, merge } = track;
@@ -129,7 +136,7 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
         edges.push({ from: parent.tile, to: tile, kind: branch ? 'fork' : 'step' });
       }
       stage.right = Math.max(stage.right, tile.x + width);
-      const bottom = Math.max(frame.y + frame.height, tile.y + height + foot);
+      const bottom = Math.max(frame.y + frame.height, tile.y + tile.height + foot);
       frame.y = Math.min(frame.y, tile.y - head);
       frame.height = bottom - frame.y;
       if (merge) {

@@ -21,7 +21,7 @@ export async function mcpFixture(t: TestContext, count = 2, options: { staleSeco
   await Promise.all(clients.map((client) => client.connect(new StdioClientTransport({
     command: executable,
     args: ['mcp'],
-    env: { SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir },
+    env: { HOME: dataDir, USERPROFILE: dataDir, SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir },
   }))));
 
   async function restart(whileStopped: () => Promise<void>) {

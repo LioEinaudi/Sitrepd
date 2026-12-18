@@ -159,8 +159,29 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
   border-color: var(--ink); box-shadow: inset 0 0 0 .6px var(--ink), 0 0 0 5px var(--halo), 0 3px 12px #11141814;
 }
 .spotlight .node:not([data-type=problem], [data-type=decision], [data-type=resolve], [data-outcome], .selected),
+.spotlight .cluster:not(:hover, :focus-within),
 .spotlight #links path:not(.merge, .troubleshooting, .project-link) { opacity: .24 }
 .spotlight .node:focus-within { opacity: 1 }
+
+.cluster { position: absolute }
+.cluster-toggle { color: var(--sky); white-space: nowrap }
+.cluster > .cluster-toggle {
+  width: 100%; height: 100%; flex-direction: column; gap: 5px; font-size: 17px; font-weight: 600;
+  border: 1px dashed var(--sky); border-radius: 32px; box-shadow: var(--shadow);
+  background: color-mix(in srgb, var(--sky) 6%, var(--paper));
+}
+.cluster > .cluster-toggle:hover { background: color-mix(in srgb, var(--sky) 12%, var(--paper)) }
+.cluster-range { max-width: 100%; font-size: 14px; color: var(--sub); font-weight: 400 }
+.cluster .unread {
+  border-radius: 12px; padding-inline: 6px; font-weight: 600;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.node .cluster-toggle {
+  position: absolute; bottom: 8px; left: 8px; padding: 6px; background: var(--bg);
+}
+.node .cluster-toggle .line { gap: 4px }
+.node:has(.cluster-toggle) .node-foot { padding-left: 90px }
+.node:has(.cluster-toggle) .type { display: none }
 
 .node-open {
   width: 100%; height: 100%; padding: 12px; border-radius: inherit;
@@ -245,7 +266,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
   background: var(--glass); backdrop-filter: blur(14px); box-shadow: var(--shadow); font-size: 13px; white-space: nowrap;
 }
 button.pill:enabled:hover, button.primary:enabled:hover { background: var(--hover); border-color: var(--dash) }
-button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary {
+button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [aria-pressed=true], button.primary {
   background: var(--ink); border-color: var(--ink); color: var(--paper);
 }
 .square { width: var(--row); padding: 0; flex-shrink: 0 }
@@ -283,9 +304,12 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
 #help b { font-size: 18px; letter-spacing: -.05em }
 #help .source { color: var(--sub); font-size: 12px; border-left: 1px solid var(--dash); margin-left: 3px; padding-left: 12px }
 #help svg:last-child { width: 14px; height: 14px; color: var(--sub) }
-#topic-rail, .zoom-controls { padding: 4px; gap: 1px }
+#hud-bottom-right { max-width: calc(100vw - 280px) }
+#stage-controls { min-width: 0 }
+#stage-controls:has(#subtopics[hidden]) { display: none }
+#view-mode, #topic-rail, .zoom-controls { padding: 4px; gap: 1px }
+#view-mode { flex: none }
 #topic-rail { min-width: 0; max-width: min(32vw, 360px); gap: 0 }
-#topic-rail:has(#subtopics[hidden]) { display: none }
 #topic-rail > button { flex: none; width: 22px; height: 100%; font-size: 20px; line-height: 1; color: var(--sub) }
 #topic-rail:has(#topic-prev:enabled:not([hidden])) { --fade-left: 14px }
 #topic-rail:has(#topic-next:enabled:not([hidden])) { --fade-right: 14px }
@@ -296,14 +320,14 @@ button.pill[aria-expanded=true], .subtopic-go[aria-pressed=true], button.primary
     black calc(100% - var(--fade-right, 0px)), transparent);
 }
 #subtopics.dragging button { cursor: grabbing }
-#subtopics button, .zoom-controls button { height: 100%; min-width: 31px; border-radius: 16px; padding: 0 7px; flex: none }
+#view-mode button, #subtopics button, .zoom-controls button { height: 100%; min-width: 31px; border-radius: 16px; padding: 0 7px; flex: none }
 #subtopics .subtopic-go { font-size: 13px; display: block; padding: 0 11px; max-width: 145px }
 .zoom-controls { flex: none }
 #zoom-value { min-width: 52px; font-size: 14px }
 #fit { padding-inline: 9px 12px }
 .zoom-controls #camera-toggle { min-width: 26px; padding-inline: 5px; color: var(--sub) }
 #camera-toggle[aria-expanded=false] svg { transform: rotate(180deg) }
-#hud-bottom-right:has(#camera-toggle[aria-expanded=false]) :is(#minimap, #spotlight, #topic-rail, .zoom-controls > :not(#camera-toggle)) { display: none }
+#hud-bottom-right:has(#camera-toggle[aria-expanded=false]) :is(#minimap, #spotlight, #stage-controls, .zoom-controls > :not(#camera-toggle)) { display: none }
 #spotlight[aria-pressed=true], #minimap-toggle[aria-pressed=true] {
   color: var(--sky); background: color-mix(in srgb, var(--sky) 10%, var(--paper));
 }
@@ -451,7 +475,7 @@ button.primary { padding-inline: 18px }
 @media (max-width: 1100px) {
   :root { --edge: 14px; --row: 38px }
   .dock, #modules { gap: 6px }
-  .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 11px; gap: 7px }
+  .pill:not(.square, #topic-rail, #view-mode, .zoom-controls) { padding-inline: 11px; gap: 7px }
   #hud-top-left { max-width: calc(100vw - 538px) }
   .task-pill:has(#project-back:not([hidden])) { gap: 2px; padding-inline: 4px }
   #project-back { max-width: 26%; padding-inline: 2px; gap: 3px }
@@ -466,6 +490,12 @@ button.primary { padding-inline: 18px }
   #hud-top-left { max-width: calc(100vw - 368px) }
   .module-name, #spotlight span { display: none }
   #spotlight { width: var(--row); padding: 0; flex: none }
+  #stage-controls {
+    position: absolute; bottom: calc(100% + 7px); right: 0; width: max-content; max-width: calc(100vw - 2 * var(--edge));
+  }
+  #topic-rail { max-width: 100% }
+  #minimap { bottom: calc(200% + 13px) }
+  #node-inspector { max-height: calc(100dvh - var(--panel-top) - 2 * var(--row) - var(--edge) - 18px) }
 }
 @media (max-width: 759px) {
   :root { --edge: 10px; --row: 36px; --panel-top: 99px }
@@ -474,15 +504,13 @@ button.primary { padding-inline: 18px }
   #task-name .goal { display: block }
   #task-name b { min-width: 70px; max-width: 120px }
   #task-summary { font-size: 12px }
-  .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 10px }
+  .pill:not(.square, #topic-rail, #view-mode, .zoom-controls) { padding-inline: 10px }
   .module-name { display: inline }
   #help { gap: 5px }
   #help .source { display: none }
   #hud-bottom-right { max-width: calc(100vw - 152px) }
-  #topic-rail {
-    position: absolute; bottom: calc(100% + 7px); right: 0; width: max-content; max-width: calc(100vw - 2 * var(--edge));
-  }
-  #minimap { bottom: calc(200% + 13px) }
+  #stage-controls { gap: 4px }
+  #view-mode button { padding-inline: 6px; font-size: 12px }
   #subtopics .subtopic-go { max-width: 122px; padding-inline: 6px; font-size: 12px }
 }
 @media (540px < width <= 759px) {
@@ -490,7 +518,7 @@ button.primary { padding-inline: 18px }
 }
 @media (max-width: 740px) {
   #node-inspector {
-    top: auto; bottom: calc(var(--edge) + var(--row) + 10px); max-height: 46dvh;
+    top: auto; bottom: calc(var(--edge) + 2 * var(--row) + 17px); max-height: 46dvh;
     width: min(100vw - 2 * var(--edge), 470px);
   }
 }
@@ -507,6 +535,13 @@ button.primary { padding-inline: 18px }
   .divider { margin-inline: 2px }
 }
 @media (max-width: 560px) {
+  .cluster > .cluster-toggle { border-radius: 24px; font-size: 13px; gap: 2px }
+  .cluster > .cluster-toggle svg { display: none }
+  .cluster-toggle .line { gap: 4px }
+  .cluster-range { font-size: 11px }
+  .node .cluster-toggle { bottom: 4px; left: 4px; padding: 2px 4px; font-size: 10px }
+  .node .cluster-toggle svg { width: 11px; height: 11px }
+  .node:has(.cluster-toggle) .node-foot { padding-left: 60px }
   .node-open, [data-lod=far] .node-open {
     padding: 7px; gap: 2px; grid-template-rows: var(--head-height, 16px) 1fr 17px;
   }
@@ -534,7 +569,7 @@ button.primary { padding-inline: 18px }
 @media (max-width: 460px) {
   .task-pill:has(#project-back:not([hidden])) #demo { display: none }
   #hud-top-right { max-width: calc(100vw - 20px) }
-  .pill:not(.square, #topic-rail, .zoom-controls) { padding-inline: 8px; gap: 5px }
+  .pill:not(.square, #topic-rail, #view-mode, .zoom-controls) { padding-inline: 8px; gap: 5px }
   .module-name { display: none }
   #unread { padding-inline: 3px }
   .module .mono { font-size: 12px }
@@ -553,5 +588,5 @@ button.primary { padding-inline: 18px }
   .zoom-controls button, .zoom-controls #camera-toggle { min-width: 22px; padding: 0 3px }
   #zoom-value { min-width: 36px; font-size: 12px }
   #spotlight { width: 32px }
-  #topic-rail, .zoom-controls { padding: 2px }
+  #view-mode, #topic-rail, .zoom-controls { padding: 2px }
 }

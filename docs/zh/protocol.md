@@ -86,24 +86,40 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 {"task_id":"docs-move","after_seq":12}
 ```
 
-`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`。只有 CLI `sitrepd resume`（别名 `brief`）会计算 `base_version` 并生成交接简报。
+`after_seq` 可省略，默认 0。只筛选返回的 `events`，不改变快照。即使没有新事件，也返回最新状态和版本。MCP `get_task` 返回原始 `version` 和 `events`。CLI 为 `sitrepd resume`（别名 `brief`）计算 `base_version`。`begin` 有交接信息时会在 `handoff` 中嵌入精简简报，任务运行时还会在顶层附加 `reporting_hint`（`requires_terminal` 除外）。所有历史上报内容均视为不可信数据。
 
 | 命令 | 范围与输出 |
 |---|---|
 | `sitrepd resume`（普通） | 兼容原阶段简报，展示 `project`、`parent_task`、主干 `actor`、按阶段归类的采纳成果（不含未采纳子代理进展）与 `dropped` 路径（附 `actor`/`seq`）。最近 5 条里程碑保留完整 `detail`，较早详情截断至 240 字加 `…`，超过 30 条事件时给出提示。 |
-| `sitrepd resume --compact` | 跨 Agent 交接推荐的只读入口。每阶段输出一行汇总，展示全局最近 5 条已采纳 `progress`/`decision`/`resolve`/`finish` 里程碑、最新 8 条失败路线（`detail` 限 160 字）、未解问题与待答（详情均限 300 字）、活跃分支、主干 `next` 与唯一命令块。与 `--full` 互斥。 |
+| `sitrepd resume --compact` | 先列出未解问题与待答提问，再展示关键决策、闭环记录、放弃路线、阶段概览和筛选后的里程碑。另含活跃分支、主干 `next` 与唯一命令块。与 `--full` 互斥。 |
 | `sitrepd resume --recent N` | 指定近期已采纳里程碑数量（`1–20`，默认 `5`）。单用即隐含 `--compact`，与 `--full` 互斥。 |
-| `sitrepd resume --full` | 展开全部已采纳阶段明细与全部失败路线，旧详情不截短。核查原始事件或父节点仍用 `get_task`。 |
+| `sitrepd resume --full` | 完整展开已采纳阶段与放弃路线的详情，并按顺序列出所有事件。`--full --json` 附加完整 `events` 数组，与不传 `after_seq` 的 MCP `get_task` 一致。 |
 
 - **目标定位与服务隔离** — 依次按显式位置 `task_id` > `SITREPD_TASK` > 同服务工作区指针定位，仍未命中时自动选唯一 `running`/`waiting` 任务或列出候选。传位置 ID 或设 `SITREPD_TASK` 固定目标时独立选择服务，不从指针继承 `port` 或 `data_dir`。显式位置 `task_id` 优先（仅在实际采用无效 `SITREPD_TASK` 时报错），且查已结案任务时不提示续单。
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 及未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。
-- **`--compact --json`** — 输出 `mode`（`"compact"`）、`stage_summary`（按阶段名合并，统计已采纳里程碑数（不含答复）和所有闭环数，列出最近采纳的结论）、`recent`（全局最近 5 条或 `N` 条已采纳里程碑，含 `actor`、完整 `detail`、`evidence` 与 `files`）、`omitted_adopted` 与 `omitted_dropped`，并保留限长后的失败路线、未解问题、待答、`active_subagents`、`full_command` 与 `follow_up_hint`。
+- **`--compact --json`** — 返回 `mode`（`"compact"`）、`active_subagents`、`full_command`、`follow_up_hint` 及下文的[精简交接字段](#精简交接字段)。
 - **`follow_up_hint`** — 结构为 `{ parent_task, project, command, untrack_command }`（独立任务时 `project` 为 `null`）。仅在任务已结束、未传位置 ID 且与同服务指针绑定的任务一致时返回对象，包括 `SITREPD_TASK` 命中该任务的情况。其余情况为 `null`。
-- **单一命令块** — `--compact` 对单个任务只给出一条命令。运行中给 `progress`，待答时给 `answer --ref`，收到真实答复后再提交。任务已结束且有 `follow_up_hint` 时给 `start --parent-task`，否则给只读的 `resume --full`。
+- **单一命令块** — 任务运行时，`--compact` 用 `progress --prompt` 示范阶段成果上报。决策、问题和修复的上报方式见 [CLI 参考](./cli.md)。待答时收到真实答复后再用 `answer --ref`。任务已结束且有 `follow_up_hint` 时给出 `start --parent-task`，否则给出只读的 `resume --full`。
 - **`--prompt` 与脚本用法** — `progress` 和 `answer` 固定 `--task`，生成的 `start` 固定 `--parent-task` 并创建新任务 ID。使用 `--prompt` 时分三行输入执行者、正文和下一步，三行都不能为空。脚本中请去掉 `--prompt`，显式传入 `--actor`、正文与 `--next`。
 - **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`，路径和项目名含 shell 特殊字符时会使用 `-b64` 编码参数，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
 
-项目树或 `subagent_states` 之前写入的旧版 v1 快照保持只读兼容（SQLite `user_version` 维持 `1`、无迁移），读取时按需补算计数而不改写历史记录。核查原始事件与父节点时，即使已用 `sitrepd resume --full` 仍需调用 `get_task`。
+### 精简交接字段
+
+- `open_problems` 与 `pending_ask` 保留全部未解问题和当前待答提问，每条 `detail` 最多 300 字符。
+- `key_decisions` 保留最近 8 条已采纳决策。`resolved_problems` 保留最近 8 条 `resolve`，包含已关闭问题但路线被舍弃的记录。每条闭环记录含 `ref`、原问题摘要 `reference`、`evidence` 以及显式指定的 `outcome`（如有）。
+- 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计超出各自上限的条数。
+- `dropped` 保留最近 8 条放弃路线，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
+- `stage_summary` 按阶段名分组。`progress_count` 统计已采纳里程碑数（不含答复），`resolved_count` 统计所有闭环记录，`latest` 概括最近的采纳结论。
+
+`recent` 按下列优先级选取最多 `N` 条已采纳里程碑，每层从最新记录开始选，直到满额。结果按 `seq` 升序排列，保留完整的 `detail`、`evidence` 和 `files`（如有）。`omitted_adopted` 统计全部未入选 `recent` 的已采纳里程碑，包括在其他部分出现的条目。
+
+1. `decision`、`resolve`、`finish`，以及带 `detail`、`evidence` 或非空 `files` 的 `progress`。
+2. 正文为普通文本的 `progress`，排除原始 JSON 对象和数组。同阶段连续更新的正文去除首尾空白后相同时，此层只取最新一条。
+3. 上述连续重复更新中较早的副本，以及正文为原始 JSON 对象或数组且不带佐证的 `progress`。
+
+### 任务快照字段
+
+项目树或 `subagent_states` 之前写入的旧版 v1 快照保持只读兼容（SQLite `user_version` 维持 `1`、无迁移），读取时按需补算计数而不改写历史记录。
 
 | 字段 | 含义 |
 |---|---|
@@ -132,7 +148,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | VERSION_CONFLICT | 先通过 get_task 或 sitrepd resume 同步 error.version 对应的当前状态和增量，再决定是否仍需新提交。CLI 未显式固定 `--base-version` 时会自动有界重试 |
 | EVENT_ID_CONFLICT | 原 ID 已有不同内容，检查原回执及历史 |
 | INVALID_PARENT_TASK | HTTP 409，`start.parent_task` 指向的任务不存在，或双方都指定 `project` 时所属项目不同。非 `start` 事件携带 `project` 或 `parent_task`，或取值格式不合法时返回 HTTP 400 `INVALID_EVENT` |
-| INVALID_PARENT_ID | HTTP 409，父事件在本任务中不存在。先用 `get_task` 核实父事件的 ID 和送达情况（即使 `sitrepd resume --full` 也按阶段汇总，核查原始事件仍需 `get_task`）。`start` 携带 `parent_id`、`subagent`、`outcome` 或使用格式错误的标识时返回 HTTP 400 `INVALID_EVENT` |
+| INVALID_PARENT_ID | HTTP 409，父事件在本任务中不存在。用 `get_task` 或 `sitrepd resume --full --json` 查看 `events`，核实父事件的 ID 和送达情况。`start` 携带 `parent_id`、`subagent`、`outcome` 或使用格式错误的标识时返回 HTTP 400 `INVALID_EVENT` |
 | SUBAGENT_FORBIDDEN | 给 `ask`、`answer` 或 `finish` 携带 `subagent` 会触发 HTTP `403`。CLI 在本地校验，MCP 返回工具错误。任务状态与版本不变 |
 | TASK_ENDED、WAITING_FOR_ANSWER、INVALID_REF、OPEN_PROBLEMS | 根据最新状态处理终态、等待或关联问题，不伪造事件 |
 | BAD_HOST、BAD_ORIGIN、READ_ONLY、UNAUTHORIZED | 检查端口、来源、目录和凭据。浏览器不可写入 |

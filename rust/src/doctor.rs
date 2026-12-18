@@ -61,6 +61,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let version = health.map(|h| h["version"] == env!("CARGO_PKG_VERSION"));
     let build = health.map(|h| h["build"] == BUILD);
     if build == Some(false) || version == Some(false) {
+        tips.push("The service version or build differs from the CLI. Restart the managed service on the same endpoint.");
         repairs.push(format!("sitrepd restart{flags}"));
     }
     let mut tasks = Vec::new();
@@ -100,9 +101,15 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let agents = tracking::instruction_status(&root.join("AGENTS.md"));
     let claude = tracking::instruction_status(&root.join("CLAUDE.md"));
     let hooks = hooks::statuses(&root);
+    if [agents, claude].contains(&"outdated") {
+        tips.push("Preview the outdated instructions, then run sitrepd init without --dry-run to update only the fence. Use sitrepd enable to also enable project tracking.");
+    }
     for (fence, host, flag) in [(agents, "codex", "agents"), (claude, "claude", "claude")] {
         if fence != "current" {
             repairs.push(format!("sitrepd init --{flag} --dry-run{ws}"));
+        }
+        if fence == "outdated" {
+            repairs.push(format!("sitrepd init --{flag}{ws}"));
         }
         if hooks[host] == "outdated" && state == "enabled" {
             repairs.push(format!("sitrepd enable --hooks --{flag} --dry-run{ws}"));

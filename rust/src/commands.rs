@@ -37,10 +37,8 @@ pub(crate) fn decode_options(args: &mut [String]) -> Result<()> {
 
 pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut args = args.to_owned();
-    if matches!(
-        command,
-        "resume" | "brief" | "use" | "untrack" | "init" | "start" | "progress" | "answer"
-    ) {
+    // Any follow-up may reuse the encoded endpoint from a compact handoff.
+    if command != "install-skill" {
         decode_options(&mut args)?;
     }
     match command {
@@ -274,6 +272,9 @@ fn report_options(command: &str, args: &[String]) -> Result<Args> {
     if command == "start" {
         flags.extend(["open", "no-open", "no-bind"]);
         strings.extend(["project", "parent-task"]);
+    } else {
+        // Follow-up reports already print just the JSON receipt.
+        flags.push("json");
     }
     let opts = Args::parse(args, &strings, &flags)?;
     if opts.has("prompt") {
@@ -446,6 +447,11 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
     }
     let ack = submit(&client, event.clone(), automatic, stage.is_none()).await?;
     println!("{ack}");
+    if opts.has("subagent") && !opts.has("parent") {
+        eprintln!(
+            "简报已送达。下次使用 --subagent 时请加 --parent <派发或分支事件ID>，让画布显示分叉。"
+        );
+    }
     if start {
         after_start(&opts, &client, &event, previous.as_ref()).await?;
     } else if let (Some(expected), Some(stage)) = (expected, stage)
@@ -596,7 +602,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         },
     };
     ensure!(valid_id(&id), "无效的 task_id。");
-    let task = client.get(&id, None).await?;
+    let mut task = client.get(&id, None).await?;
     let url = client.dashboard(&id);
     if rebind {
         bind(
@@ -620,7 +626,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         .or_else(|| (compact && from_binding).then_some("."))
         .map(|p| absolute(Path::new(p)))
         .transpose()?;
-    let brief = resume::build(
+    let mut brief = resume::build(
         &task,
         &url,
         from_binding,
@@ -628,6 +634,10 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         workspace.as_deref(),
         mode,
     )?;
+    if mode == Mode::Full {
+        // Transfer the complete stream without cloning its payloads again.
+        brief["events"] = task["events"].take();
+    }
     if as_json {
         println!("{brief}");
     } else {

@@ -6,7 +6,7 @@ import { seen } from './preferences.js';
 import { layoutProject, projectEdge, projectTile } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
-import { buildTree, parallel } from './tree.js';
+import { buildTree, parallel, progressClusters } from './tree.js';
 import { button, type Detail, type Summary } from './ui.js';
 
 const narrow = matchMedia('(max-width: 560px)');
@@ -14,6 +14,8 @@ const byId = (id: string) => document.getElementById(id)!;
 
 export class TreeCanvas {
   private tree = buildTree([]);
+  private condensed = true;
+  private clusters = progressClusters(this.tree);
   private folded = new Set<string>();
   private foldAnchor?: string;
   private scene = layoutTree(this.tree);
@@ -44,6 +46,22 @@ export class TreeCanvas {
     },
       () => { dismiss(); this.closeInspector(); }, () => this.fitTree(), view => this.minimap.update(view));
     byId('fit').onclick = () => this.fitTree();
+    for (const option of byId('view-mode').querySelectorAll('button')) {
+      option.onclick = () => {
+        const condensed = option.dataset.mode === 'condensed';
+        if (this.condensed === condensed) return;
+        this.dismiss();
+        this.condensed = condensed;
+        this.clusters = condensed ? progressClusters(this.tree) : new Map();
+        if (!condensed) {
+          this.folded.clear();
+          this.foldAnchor = undefined;
+        }
+        if (this.target === 'manual' && this.inspector.hidden) this.target = 'all';
+        this.draw();
+        this.center(true);
+      };
+    }
     document.addEventListener('keydown', e => {
       if (this.inspector.hidden || e.isComposing || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey ||
           e.shiftKey || document.querySelector('dialog[open]') ||
@@ -73,6 +91,7 @@ export class TreeCanvas {
       this.elements.clear();
       this.events = [];
       this.tree = buildTree([]);
+      this.clusters.clear();
       this.scene = layoutTree(this.tree);
     }
     this.project = { tasks, open, preview };
@@ -94,6 +113,7 @@ export class TreeCanvas {
     const changed = this.events !== task?.events;
     this.events = task?.events ?? [];
     this.tree = buildTree(this.events, read);
+    if (this.condensed) this.clusters = progressClusters(this.tree, reset ? undefined : this.clusters);
     const firstYear = new Date(this.events[0]?.received_at).getFullYear();
     this.year = this.events.some(e => new Date(e.received_at).getFullYear() !== firstYear);
     this.read = read;
@@ -114,6 +134,11 @@ export class TreeCanvas {
     stage.dataset.level = this.project ? 'project' : 'task';
     stage.dataset.layout = compact ? 'compact' : 'desktop';
     byId('spotlight').hidden = !!this.project;
+    const modes = byId('view-mode');
+    modes.hidden = !this.events.length;
+    for (const option of modes.querySelectorAll('button')) {
+      option.setAttribute('aria-pressed', String(option.dataset.mode === (this.condensed ? 'condensed' : 'full')));
+    }
     if (this.project) {
       const { tasks, open, preview } = this.project;
       const map = layoutProject(tasks, compact);
@@ -127,7 +152,10 @@ export class TreeCanvas {
       return;
     }
     const anchor = this.foldAnchor ? this.scene.tiles.get(this.foldAnchor) : undefined;
-    this.scene = layoutTree(this.tree, this.folded, compact, anchor);
+    // New arrivals can make a previously short run long enough to collapse.
+    const active = this.clusters.get(this.inspector.dataset.eventId ?? '');
+    if (active) active.expanded = true;
+    this.scene = layoutTree(this.tree, this.folded, compact, anchor, this.clusters);
     const { frames, tiles, edges, bounds } = this.scene;
     this.minimap.draw(this.scene);
     byId('frames').replaceChildren(...frames.map(f => frame(f, this.year)));
@@ -135,7 +163,7 @@ export class TreeCanvas {
     this.elements.clear();
     const nodes = document.createDocumentFragment();
     for (const [id, box] of tiles) {
-      const card = tile(box, this.read, this.folded.has(id), this.year, this.inspect, this.toggle);
+      const card = tile(box, this.read, this.folded.has(id), this.year, this.inspect, this.toggle, this.clusters.get(id));
       card.classList.toggle('selected', id === this.inspector.dataset.eventId);
       this.elements.set(id, card);
       nodes.append(card);
@@ -170,12 +198,17 @@ export class TreeCanvas {
 
   private toggle = (id: string) => {
     this.camera.hold();
-    this.foldAnchor = id;
-    if (this.folded.has(id)) this.folded.delete(id);
-    else this.folded.add(id);
+    const cluster = this.clusters.get(id);
+    if (cluster) cluster.expanded = !cluster.expanded;
+    else {
+      this.foldAnchor = id;
+      if (this.folded.has(id)) this.folded.delete(id);
+      else this.folded.add(id);
+    }
     this.dismiss();
     this.closeInspector();
     this.draw();
+    this.elements.get(id)?.querySelector<HTMLButtonElement>('.cluster-toggle, .branch-toggle')?.focus({ preventScroll: true });
   };
 
   private center(animate: boolean, entryScale?: number) {
@@ -232,7 +265,11 @@ export class TreeCanvas {
     this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
-    if (!this.elements.has(id)) {
+    const cluster = this.clusters.get(id);
+    if (cluster && !cluster.expanded) {
+      cluster.expanded = true;
+      this.draw();
+    } else if (!this.elements.has(id)) {
       for (let p = node.parent; p; p = p.parent) this.folded.delete(p.event.event_id);
       this.draw();
     }

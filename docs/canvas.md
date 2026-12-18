@@ -19,6 +19,14 @@ The embedded web UI provides a read-only browser view organized into three level
 | **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight troubleshooting & decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
 
+## Condensed and Full Views
+
+L2 opens in **Condensed** mode on each page load. It groups three or more consecutive main-path `progress` events in the same stage. A child branch or any of `parent_id`, `subagent`, `outcome`, `detail`, `evidence` or `files` keeps an event separate.
+
+Each group shows the sequence range, total updates and any unread count. Click to expand it in place. Open any original node in L3 or click **Collapse** on the first node to regroup it. Keyboard navigation and record jumps automatically reveal hidden targets.
+
+Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues and decisions independently in either view. Switching views leaves the stored history and read cursor unchanged.
+
 ## Stages, Durations & Live Polling
 
 - **Stages & Durations** — Stage frames group consecutive main events by `subtopic`, falling back to legacy `session`, then the default stage (`默认阶段`). An unnamed stage and an adjacent explicit `默认阶段` share a frame. Branches stay in their parent's frame, even after the main task moves on. Parentless `subagent` reports join the current frame. Both keep their own `subtopic`. Each dashed frame shows a name and time range. Non-overlapping branches reuse lanes. The browser shows server receipt times in local time, including years across calendar boundaries and seconds in the Node Inspector. `⏱` measures time from a `problem` or dispatch node to its `resolve` or latest branch event.

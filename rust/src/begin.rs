@@ -127,6 +127,9 @@ fn handoff(action: &str, client: &Client, root: &Path, task: &Value, bound: bool
     out["task_id"] = id.into();
     out["bound"] = bound.into();
     out["status"] = task["status"].clone();
+    if task["status"] == "running" && action != "requires_terminal" {
+        out["reporting_hint"] = resume::REPORTING_HINT.into();
+    }
     if let Some(command) = brief["handoff_command"].as_str() {
         out["commands"] = json!([command]);
     } else if bound {
