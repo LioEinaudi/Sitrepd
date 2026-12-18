@@ -21,9 +21,11 @@ The embedded web UI provides a read-only browser view organized into three level
 
 ## Condensed and Full Views
 
-L2 opens in **Condensed** mode on each page load. It groups three or more consecutive main-path `progress` events in the same stage. A child branch or any of `parent_id`, `subagent`, `outcome`, `detail`, `evidence` or `files` keeps an event separate.
+L2 opens in **Condensed** mode on each page load. It groups three or more consecutive main-path `progress` events from the same actor in the same stage when their titles match after trimming, folding case, collapsing whitespace and replacing digit runs with a common marker. A node with children or any of `parent_id`, `subagent`, `outcome`, `detail`, `evidence` or `files` stays separate.
 
-Each group shows the sequence range, total updates and any unread count. Click to expand it in place. Open any original node in L3 or click **Collapse** on the first node to regroup it. Keyboard navigation and record jumps automatically reveal hidden targets.
+For example, “Completed Pattern Rewrite”, “Passed 50 tests” and “Measured a 1.8× speedup” stay visible as three results. Three numbered CI waits form one group. Titles that differ only in numbers can also group.
+
+Each group previews the latest original title alongside the sequence range, total updates and unread count. Click to expand it in place. Open any original node in L3 or click **Collapse** on the first node to regroup. Keyboard navigation and record jumps automatically reveal hidden targets.
 
 Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues and decisions independently in either view. Switching views leaves the stored history and read cursor unchanged.
 

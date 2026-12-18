@@ -165,7 +165,7 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 - **选择服务** — 固定任务的续报和简报不会从 `.sitrepd/current.json` 继承端口和目录。自定义服务请传 `--port`、`--data-dir` 或设置 `SITREPD_PORT`、`SITREPD_DATA_DIR`。服务选择顺序、阶段切换和重试规则见 [CLI 参考](./cli.md)。
 - **建单与续单** — `start` 忽略 `SITREPD_TASK`，未传 `--task` 时生成新 ID。续报前请更新旧的任务变量。`start` 可以沿用匹配指针的 `project`。如需关联同服务上的已有任务，须显式传入 `--parent-task`。双方都指定项目时项目名必须一致。任务内事件分叉用 `--parent`。
 - **保留共享绑定** — `start` 和 `use` 从 `--workspace` 或当前目录向上查找最近的 Git 根目录，并在根目录写入 `.sitrepd/current.json`。仓库外直接使用所选目录。并行任务用 `start --no-bind --task <新ID>` 保留原指针。
-- **核对历史** — `sitrepd resume --compact` 优先保留未解问题、待答、决策与修复。`--recent N` 选择 1–20 条已采纳里程碑（默认 5 条），优先保留有依据的进展。用 `resume --full --json` 的 `events` 或 MCP `get_task` 核对原始事件。
+- **核对历史** — `sitrepd resume --compact` 和 MCP `get_handoff` 共用 14,000 个 UTF-16 码元的简报上限。超出预算时，查看 `notice` 和 `omitted_*` 计数。需要全部事件时，用 `sitrepd resume --full --json`、省略 `recent` 与 `actor` 的 `get_handoff`（`mode="full"`），或不带 `after_seq` 的 `get_task`。
 - **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
 - **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。`begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文与下一步两行。否则先读执行者，共三行。`begin --prompt` 始终读取执行者、目标与下一步三行。非交互会话请去掉 `--prompt` 并显式传参。JSON 字段见[协议 v1](./protocol.md)。
 - **共享一个 `running` 任务** — 两个宿主须指向同一服务。CLI 续报时固定 `--task`，用 `--actor codex` 或 `--actor claude-code` 标明各自身份。CLI 固定任务后上报新事件若省略执行者，默认使用 `agent`。通过 MCP 续报时固定 `task_id`，每次调用 `report_update` 或 `report_event` 都要传入自己的 `actor`。

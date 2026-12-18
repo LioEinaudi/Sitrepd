@@ -168,17 +168,23 @@ When `begin` returns a compact `handoff` for a running task, it includes a top-l
 
 ### Compact Handoff Fields
 
-- `open_problems` and `pending_ask` retain all current blockers and the pending question, with `detail` capped at 300 characters each.
-- `key_decisions` keeps the latest 8 adopted decisions. `resolved_problems` keeps the latest 8 `resolve` events, including dropped resolutions that still closed a problem. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
-- Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count entries beyond each limit.
-- `dropped` keeps the latest 8 rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
+A single `sitrepd resume --compact` or MCP `get_handoff` compact brief has a **14,000 UTF-16 code unit budget**. Both escaped Markdown and compact JSON must fit, including one unit for the final newline. For MCP, count the serialized `structuredContent` once, excluding the RPC envelope and duplicate text.
+
+The selection protects the goal and status, current blockers and pending question, then the main agent’s `next` step and pinned commands. It allocates space to decisions and verified fixes, recent milestones and active branches, then dropped paths and finally stage summaries. It keeps summaries ahead of long details. Long text can end in `…`, and file lists or route context can be omitted. Commands stay intact. If the required commands alone cannot fit, use full mode.
+
+Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` and `omitted_stages`. All omission counts include rows excluded by the budget. Use `sitrepd resume --full --json`, `get_handoff` with `mode="full"` (omit `recent` and `actor`), or `get_task` without `after_seq` to read every event.
+
+- `open_problems` and `pending_ask` summarize current blockers and the pending question, with up to 300 characters of `detail` each.
+- `key_decisions` and `resolved_problems` independently select up to 8 recent adopted decisions and 8 resolutions, including dropped resolutions that still closed a problem. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
+- Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count excluded entries.
+- `dropped` keeps up to 8 recent rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
 - `stage_summary` groups events by stage name. `progress_count` counts adopted milestones excluding answers, `resolved_count` counts all resolutions, and `latest` summarizes the latest adopted conclusion.
 
-`recent` selects up to `N` adopted milestones, taking the newest in each tier until the window is full. It returns the selection in ascending `seq` order with full `detail`, `evidence`, and `files` when present. `omitted_adopted` counts all adopted milestones outside `recent`, including those shown in other sections.
+`recent` selects up to `N` adopted milestones, newest first within each tier, then displays them in ascending `seq` order. It includes `detail`, `evidence` and `files` when available and space permits. `omitted_adopted` counts every adopted milestone outside `recent`, including those shown in other sections.
 
-1. `decision`, `resolve`, `finish`, and `progress` with `detail` or non-empty `files`. While waiting, this tier also includes adopted `subagent` progress received after the current `ask`, even without details or files.
-2. Ordinary `progress` text, excluding raw JSON objects and arrays. For consecutive updates with the same trimmed text and stage, this tier keeps the newest copy.
-3. Earlier copies in those runs and bare `progress` text containing a raw JSON object or array.
+1. Prefer `decision`, `resolve`, `finish`, substantive detailed progress, non-empty `files` and adopted branch results received after the pending `ask`.
+2. Ordinary progress comes next. Consecutive identical reports in one stage and branch count once here. Common English and Chinese polling titles differing in counters, case or punctuation also keep only the latest report, even when `detail` changes. Different numeric results or details under a non-polling title remain distinct.
+3. Raw JSON polling and earlier copies of plain non-polling updates can fill spare slots. Earlier polling copies and repeated detailed reports never fill those slots.
 
 ### Task Snapshot Fields
 
