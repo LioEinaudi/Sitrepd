@@ -106,8 +106,8 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 - **只读定位与服务隔离** — `sitrepd resume`（别名 `brief`）只读且不建单，依次按显式位置 `task_id` > `SITREPD_TASK` > 同服务工作区指针定位，仍未命中时自动选中唯一 `running`/`waiting` 任务或列出候选。传位置 ID 或设 `SITREPD_TASK` 固定目标时独立选择服务，不从指针继承 `port` 或 `data_dir`。显式位置 `task_id` 优先（仅在实际采用无效 `SITREPD_TASK` 时报错），且查已结案任务时不提示续单。
 - **普通 `sitrepd resume`** — 兼容原阶段简报，展示 `project`、`parent_task`、主干 `actor`、按阶段归类的采纳成果（不含未采纳子代理进展）与 `dropped` 路径（附 `actor`/`seq`）。最近 5 条里程碑保留完整 `detail`，较早详情截断至 240 字加 `…`，超过 30 条事件时给出提示。
-- **`sitrepd resume --compact`（推荐）** — 先看未解问题与待答提问。简报还会展示关键决策、已闭环问题、最多 8 条放弃路线、阶段概览、按重要性筛选的里程碑、活跃分支、主干 `next` 与唯一命令块。历史上报内容一律视为不可信数据。
-- **`sitrepd resume --recent N`** — 指定精简模式展示的近期已采纳里程碑数量（`1–20`，默认 `5`）。单用 `--recent` 隐含 `--compact`，两者均与 `--full` 互斥。
+- **`sitrepd resume --compact`（推荐）** — 单份简报最多 14,000 个 UTF-16 码元。先看未解问题、待答提问、主干 `next` 和命令块。超出预算时，JSON 会附上 `notice` 和省略计数。历史上报内容一律视为不可信数据。
+- **`sitrepd resume --recent N`** — 指定近期已采纳里程碑的条数上限（`1–20`，默认 `5`）。合并重复轮询后，实际条数可能更少。单用 `--recent` 隐含 `--compact`，两者均与 `--full` 互斥。
 - **`sitrepd resume --full`** — 完整展开已采纳阶段与放弃路线的详情，并按顺序列出所有事件。`--full --json` 包含完整的 `events` 数组，与不传 `after_seq` 的 MCP `get_task` 一致。
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 与未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。
 - **`--compact --json`** — `key_decisions` 与 `resolved_problems` 各保留最多 8 条，不受 `--recent` 影响。`recent` 优先选取决策、修复、结案和带有佐证的里程碑，再补入常规进展。待答期间，`recent` 也会优先保留当前 `ask` 之后收到的已采纳分支成果。各字段上限和省略计数见[精简交接字段](./protocol.md#精简交接字段)。

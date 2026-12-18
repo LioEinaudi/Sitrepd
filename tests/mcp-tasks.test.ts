@@ -130,6 +130,85 @@ test('report_update shares v1 history and preserves retry identity across a phas
   assert.equal((await pointer()).subtopic, 'Delivery');
 });
 
+test('detailed CI polls leave room for real milestones in both compact handoffs', async t => {
+  const { start, cli, call } = await fixture(t);
+  const { task_id } = await call('begin_task', start);
+  assert.ok(typeof task_id === 'string');
+  const update = (args: Args) => call('report_update', { task_id, actor: 'lead', next: 'Verify', ...args });
+  await update({ type: 'decision', event_id: 'plan', text: 'Preserve anchors' });
+  await update({ type: 'problem', event_id: 'broken', text: 'Anchor missing' });
+  await update({ type: 'resolve', event_id: 'fix', ref: 'broken', text: 'Restored anchor', evidence: 'HTTP 200' });
+  await update({ type: 'progress', event_id: 'tested', text: 'Checked all links', detail: '50 passed' });
+  for (let i = 1; i <= 8; i++) {
+    await update({ type: 'progress', event_id: `poll-${i}`, text: `Waiting for CI #${Math.ceil(i / 2)}`,
+      detail: `Still pending after ${i} minutes` });
+  }
+  const compact = JSON.parse(await cli('resume', task_id, '--compact', '--json'));
+  assert.deepEqual(await call('get_handoff', { task_id }), compact);
+  assert.deepEqual(compact.recent.map((e: { event_id: string }) => e.event_id), ['plan', 'fix', 'tested', 'poll-8']);
+  assert.equal(compact.omitted_adopted, 7);
+  assert.equal(compact.key_decisions[0].event_id, 'plan');
+  assert.equal(compact.resolved_problems[0].evidence, 'HTTP 200');
+  assert.partialDeepStrictEqual(await call('get_handoff', { task_id, recent: 1 }), { recent: [{ event_id: 'tested' }] });
+
+  for (const n of [50, 75]) {
+    await update({ type: 'progress', text: JSON.stringify({ tests_passed: n }), detail: `Verified batch ${n}` });
+  }
+  const results = JSON.parse(await cli('resume', task_id, '--recent=2', '--json'));
+  assert.deepEqual(await call('get_handoff', { task_id, recent: 2 }), results);
+  assert.deepEqual(results.recent.map((e: { text: string }) => JSON.parse(e.text).tests_passed), [50, 75]);
+});
+
+test('dense handoffs share one UTF-16 budget while full reads preserve every event', async t => {
+  const { clients: [client], start, cli, call, http } = await fixture(t);
+  const { task_id } = await call('begin_task', start);
+  assert.ok(typeof task_id === 'string');
+  const detail = '🧪["]'.repeat(700); // JSON and Markdown escape different characters.
+  const next = 'Wait for release approval';
+  const update = (args: Args) => call('report_update', { task_id, actor: 'lead', next, detail, ...args });
+  await update({ type: 'decision', text: 'Keep stable IDs' });
+  await update({ type: 'problem', event_id: 'broken', text: 'Redirect loop' });
+  await update({ type: 'resolve', ref: 'broken', text: 'Fixed redirect', evidence: 'HTTP 200' });
+  for (let i = 1; i <= 8; i++) {
+    const stage = { type: 'progress', subtopic: `Batch ${i}` };
+    await update({ ...stage, text: `Rejected route ${i} ` + 'x'.repeat(850), outcome: 'dropped' });
+    await update({ ...stage, text: `Verified batch ${i}` });
+  }
+  await update({ type: 'problem', event_id: 'block', text: 'Missing signature ' + 'y'.repeat(850) });
+  await update({ type: 'ask', event_id: 'approve', text: 'Publish now?' });
+
+  const actor = 'r'.repeat(64);
+  const args = ['resume', task_id, '--compact', '--recent', '20', '--actor', actor];
+  const json = await cli(...args, '--json');
+  const markdown = await cli(...args);
+  const compact = JSON.parse(json);
+  const mcp = await call('get_handoff', { task_id, mode: 'compact', recent: 20, actor });
+  assert.deepEqual(mcp, compact);
+  for (const output of [json, markdown, JSON.stringify(mcp)]) {
+    assert.ok(output.length <= 14_000, `Compact handoff used ${output.length} UTF-16 units`);
+  }
+  assert.partialDeepStrictEqual(compact, {
+    goal: start.goal, status: 'waiting', next, prompt_actor: actor, open_problems: [{ event_id: 'block' }],
+    pending_ask: { event_id: 'approve' }, key_decisions: [{ text: 'Keep stable IDs' }],
+    resolved_problems: [{ evidence: 'HTTP 200' }],
+  });
+  assert.match(compact.handoff_command, /answer --ref "approve"/);
+  assert.equal(compact.recent.at(-1).text, 'Verified batch 8');
+  assert.equal(compact.omitted_adopted + compact.recent.length, 10);
+  assert.equal(compact.omitted_dropped + compact.dropped.length, 8);
+  for (const hint of ['--full', 'get_handoff', 'get_task']) assert.ok(compact.notice.includes(hint), hint);
+  for (const text of [start.goal, 'Missing signature', 'Publish now?', next, compact.handoff_command,
+    'Keep stable IDs', 'HTTP 200', 'Verified batch 8', '--full']) assert.ok(markdown.includes(text), text);
+
+  const { events } = await http.get(task_id);
+  assert.equal(events.length, 22);
+  assert.equal(events[1].detail, detail);
+  assert.equal((compact.omitted_stages ?? 0) + compact.stage_summary.length, new Set(events.map(e => e.subtopic)).size);
+  assert.deepEqual(JSON.parse(await cli('resume', task_id, '--full', '--json')).events, events);
+  assert.deepEqual((await call('get_handoff', { task_id, mode: 'full' })).events, events);
+  assert.deepEqual((await readTask(client, task_id)).events, events);
+});
+
 test('report_update accepts branch facts while waiting and reserves control for the main agent', async t => {
   const { clients: [client], start, call } = await fixture(t);
   const { task_id } = await call('begin_task', start);

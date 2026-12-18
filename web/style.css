@@ -166,11 +166,16 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
 .cluster { position: absolute }
 .cluster-toggle { color: var(--sky); white-space: nowrap }
 .cluster > .cluster-toggle {
-  width: 100%; height: 100%; flex-direction: column; gap: 5px; font-size: 17px; font-weight: 600;
-  border: 1px dashed var(--sky); border-radius: 32px; box-shadow: var(--shadow);
+  width: 100%; height: 100%; display: grid; grid-template: 20px 1fr 20px / 100%; justify-items: center;
+  gap: 5px; font-size: 15px; font-weight: 600;
+  border: 1px dashed var(--sky); border-radius: 17px; box-shadow: var(--shadow);
   background: color-mix(in srgb, var(--sky) 6%, var(--paper));
 }
 .cluster > .cluster-toggle:hover { background: color-mix(in srgb, var(--sky) 12%, var(--paper)) }
+.cluster-title {
+  max-width: 100%; color: var(--ink); font-size: 17px; line-height: 1.3; white-space: normal;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
 .cluster-range { max-width: 100%; font-size: 14px; color: var(--sub); font-weight: 400 }
 .cluster .unread {
   border-radius: 12px; padding-inline: 6px; font-weight: 600;
@@ -535,7 +540,8 @@ button.primary { padding-inline: 18px }
   .divider { margin-inline: 2px }
 }
 @media (max-width: 560px) {
-  .cluster > .cluster-toggle { border-radius: 24px; font-size: 13px; gap: 2px }
+  .cluster > .cluster-toggle { font-size: 13px; gap: 2px }
+  .cluster-title { font-size: 13px; line-height: 1.28 }
   .cluster > .cluster-toggle svg { display: none }
   .cluster-toggle .line { gap: 4px }
   .cluster-range { font-size: 11px }

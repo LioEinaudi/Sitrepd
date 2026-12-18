@@ -55,8 +55,8 @@ Sitrepd ships as a single Rust executable with an embedded web UI that turns exp
 
 - **Three-level visual history** — Zoom from the **L1 Project Task Map** (linked tasks) into the **L2 Execution Canvas** (stages, branches, merges) and open the **L3 Node Inspector** for details, self-reported file paths, and verification evidence.
 - **Decision & dead-end tracking** — Branch competing approaches from a `problem` node. Discarded paths remain visible as `dropped`; verified fixes close the issue with `resolve` and re-test `evidence`.
-- **Cross-session handoff** — `sitrepd resume --compact` highlights open problems, pending questions, decisions and verified fixes alongside milestones, dropped paths and next steps.
-- **Condensed view** — L2 groups runs of at least three plain progress updates on the trunk within a stage. Click to expand one group or switch to **Full** to see every event.
+- **Cross-session handoff** — `sitrepd resume --compact` and MCP `get_handoff` prioritize blockers, decisions, verified fixes and next steps within 14,000 UTF-16 code units.
+- **Condensed view** — L2 groups repeated updates and previews the latest title. Click to expand a group or switch to **Full** to see every event.
 - **Parallel agents** — Pin the task with `--task` and pair `--subagent` with `--parent` to link each branch to the dispatch. The main agent summarizes the adopted results.
 - **Strictly agent-reported events** — Records only explicit structured events under a strict v1 schema over CLI or MCP stdio. No hidden background watchers or inferred status.
 - **Local-first by design** — Binds exclusively to `127.0.0.1`, stores events in local SQLite (`WAL` + `FULL` sync), authenticates writes with a local `write.token`, keeps the browser strictly read-only, and sends zero telemetry.

@@ -121,18 +121,20 @@ export function agentTag(event: StoredEvent) {
   return tag;
 }
 
-function clusterButton({ first, count, unread, expanded }: ProgressCluster, seq: number, toggle: (id: string) => void) {
+function clusterButton({ first, latestTitle, count, unread, expanded }: ProgressCluster, seq: number, toggle: (id: string) => void) {
   const action = expanded ? t('收起', 'Collapse') : t('展开', 'Expand');
   const updates = t(`${count} 条更新`, `${count} updates`);
   const range = `#${seq}–#${seq + count - 1}`;
   const label = action + ' ' + updates + ' · ' + range +
-    (unread ? t(` · ${unread} 条未读`, ` · ${unread} unread`) : '');
+    (unread ? t(` · ${unread} 条未读`, ` · ${unread} unread`) : '') + ' · ' + latestTitle;
   const caption = expanded
     ? el('span', 'line', icon('collapse'), action)
     : el('span', 'line', icon('stack'), '+' + updates);
   const control = button('cluster-toggle', label, () => toggle(first), caption);
-  if (!expanded) control.append(el('span', 'line cluster-range mono', el('span', 'excerpt', range),
-    unread > 0 && el('span', 'unread', String(unread))));
+  if (!expanded) control.append(
+    el('span', 'cluster-title', latestTitle),
+    el('span', 'line cluster-range mono', el('span', 'excerpt', range),
+      unread > 0 && el('span', 'unread', String(unread))));
   control.title = label;
   control.dataset.first = first;
   control.dataset.count = String(count);
@@ -155,9 +157,11 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   const outcome = outcomeTag(node);
   const head = el('span', 'line node-head', el('span', 'point', icon(symbols[color])),
     el('span', 'seq', '#' + e.seq), time(e.received_at, year), unread > 0 && el('i', 'unread-dot'));
+  // Let the two-line clamp use the available space for main-path results.
+  const preview = e.type === 'progress' && !node.parent && !e.subagent ? title : short;
   const body = el('span', 'node-body',
     (agent || duration) && el('span', 'line node-context', agent, duration && el('span', 'duration mono', '⏱ ' + duration)),
-    el('span', 'node-title', title), el('span', 'node-short', short));
+    el('span', 'node-title', title), el('span', 'node-short', preview));
   const foot = el('span', 'line node-foot', el('span', 'type', type), outcome,
     !outcome && badge && el('span', 'line metric mono' + (proof ? ' verified' : ''), proof && icon('tick'), badge));
   const accessible = [full, agent?.textContent, outcome?.textContent].filter(Boolean).join(' · ');

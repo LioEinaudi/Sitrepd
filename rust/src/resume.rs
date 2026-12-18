@@ -17,6 +17,7 @@ use crate::{
     protocol::{DEFAULT_STAGE, stage_name, valid_id},
 };
 
+mod budget;
 mod markdown;
 pub use markdown::markdown;
 
@@ -132,7 +133,7 @@ pub(crate) fn workspace_option(root: &Path) -> String {
 
 /// Only pin the caller's declared identity, never a previous author's name
 /// from the snapshot or from a shared workspace pointer.
-pub(crate) fn pin_actor(brief: &mut Value, actor: &str) {
+fn pin_actor(brief: &mut Value, actor: &str) {
     let command = if brief["ended"] == true {
         brief.pointer_mut("/follow_up_hint/command")
     } else {
@@ -242,53 +243,108 @@ fn summary(event: &Value) -> Value {
     entry
 }
 
-// Select newest first within each tier, then return the selected indices in
-// execution order. Keep only the newest copy of each run at ordinary priority.
+// Require an explicit poll field or waiting state before treating numbers
+// in structured reports as counters. They may be independent measurements.
+fn json_poll(text: &str) -> bool {
+    static POLL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"(?i)"(?:poll|polling)"\s*:|"(?:status|state|ci|状态)"\s*:\s*"#,
+            r#""(?:pending|running|queued|waiting|in[ _-]?progress|等待|排队|运行中|检查中|进行中)""#,
+        )).unwrap()
+    });
+    POLL.is_match(text)
+}
+
+fn polling_title(text: &str) -> bool {
+    if raw_json(text) {
+        return json_poll(text);
+    }
+    static POLL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\b(wait(ing)?|poll(ing)?|pending|queued|in[ _-]?progress)\b",
+            r"|\bci[\s:_-]+(is |still )?(running|status)\b",
+            r"|等待|轮询|排队|运行中|检查中|进行中|ci\s*状态",
+        ))
+        .unwrap()
+    });
+    POLL.is_match(text)
+}
+
+fn raw_json(text: &str) -> bool {
+    text.starts_with(['{', '[']) && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+}
+
+// Ignore changing counters and punctuation only in polling titles. Two test
+// counts or timings can be distinct results even with otherwise identical text.
+fn same_update(a: &Value, b: &Value) -> bool {
+    fn normalized(text: &str) -> impl Iterator<Item = char> {
+        text.chars()
+            .filter(|c| c.is_alphabetic() || matches!(c, '[' | ']' | '{' | '}'))
+            .map(|c| c.to_ascii_lowercase())
+    }
+    if stage(a) != stage(b)
+        || a["subagent"] != b["subagent"]
+        || a["parent_id"] != b["parent_id"]
+        || matches!((a["seq"].as_u64(), b["seq"].as_u64()), (Some(x), Some(y)) if x.checked_add(1) != Some(y))
+    {
+        return false;
+    }
+    let left = string(a, "text").trim();
+    let right = string(b, "text").trim();
+    if left == right {
+        return a["detail"] == b["detail"] || polling_title(left);
+    }
+    polling_title(left) && polling_title(right) && normalized(left).eq(normalized(right))
+}
+
+// Return indices in retention order, newest first within each tier. The
+// caller restores execution order after applying the overall budget.
 fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>) -> Vec<usize> {
     let mut signals = Vec::new();
     let mut ordinary = Vec::new();
     let mut noise = Vec::new();
-    let mut newer = None;
-    for (i, &event) in milestones.iter().enumerate().rev() {
+    let protected = |event: &Value| {
         // Completed branches leave active_subagents. Keep their adopted results
         // ahead of older detailed reports while the main agent awaits a reply.
         let arrived_while_waiting = event["subagent"].is_string()
             && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq));
-        if event["type"] != "progress"
+        event["type"] != "progress"
             || arrived_while_waiting
-            || event["detail"].is_string()
             || event["evidence"].is_string()
             || !array(&event["files"]).is_empty()
+    };
+    let runs = milestones.chunk_by(|a, b| !protected(a) && !protected(b) && same_update(a, b));
+    let mut end = milestones.len();
+    for run in runs.rev() {
+        let i = end - 1;
+        end -= run.len();
+        let event = milestones[i];
+        let text = string(event, "text").trim();
+        let json = raw_json(text);
+        if protected(event)
+            || (run.len() == 1 && event["detail"].is_string() && !(json && json_poll(text)))
         {
             signals.push(i);
             if signals.len() == limit {
                 break;
             }
-            newer = None;
             continue;
         }
-        let text = string(event, "text").trim();
-        let key = (stage(event), text);
-        let repeated = newer.replace(key) == Some(key);
-        let raw_json = text.starts_with(['{', '['])
-            && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
-        let tier = if repeated || raw_json {
-            &mut noise
-        } else {
-            &mut ordinary
-        };
+        let tier = if json { &mut noise } else { &mut ordinary };
         if tier.len() < limit {
             tier.push(i);
         }
+        // Bare repeats remain a last-resort fallback, except for polls.
+        if run.len() > 1 && !event["detail"].is_string() && !polling_title(text) {
+            noise.extend((end..i).rev().take(limit - noise.len()));
+        }
     }
-    let mut selected: Vec<_> = signals
+    signals
         .into_iter()
         .chain(ordinary)
         .chain(noise)
         .take(limit)
-        .collect();
-    selected.sort_unstable();
-    selected
+        .collect()
 }
 
 // Build an index once. Keep only references while deciding what to include,
@@ -591,6 +647,7 @@ pub fn build(
     endpoint: &Endpoint,
     workspace: Option<&Path>,
     mode: Mode,
+    actor: Option<&str>,
 ) -> Result<Value> {
     ensure!(valid_id(string(task, "task_id")), "无效的 task_id。");
     let history = History::new(array(&task["events"]));
@@ -626,7 +683,18 @@ pub fn build(
         brief["service_hint"] = hint.into();
     }
     match mode {
-        Mode::Compact(limit) => history.compact(&mut brief, limit, &options),
+        Mode::Compact(limit) => {
+            history.compact(&mut brief, limit, &options);
+            if let Some(actor) = actor {
+                pin_actor(&mut brief, actor);
+            }
+            budget::apply(&mut brief)?;
+            // Budget in selection order, present the survivors in execution order.
+            brief["recent"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|e| e["seq"].as_u64());
+        }
         _ => history.detailed(&mut brief, mode == Mode::Full),
     }
     Ok(brief)
@@ -677,6 +745,7 @@ mod tests {
             &Endpoint::defaults(),
             None,
             Mode::Default,
+            None,
         )?;
         assert_eq!(
             brief["adopted"][0]["events"][0]["detail"],
@@ -688,13 +757,13 @@ mod tests {
     }
 
     #[test]
-    fn recent_fills_in_priority_order_but_displays_in_sequence() {
+    fn recent_fills_in_priority_order() {
         let events = [
             json!({"type":"decision"}),
             json!({"type":"progress","text":"Started validation"}),
             json!({"type":"progress","text":"Checked","detail":"12 passed"}),
-            json!({"type":"progress","text":"Waiting"}),
-            json!({"type":"progress","text":"Waiting "}),
+            json!({"type":"progress","text":"Updated"}),
+            json!({"type":"progress","text":"Updated "}),
             json!({"type":"progress","text":"Report","files":["results.csv"]}),
             json!({"type":"progress","text":" {\"status\":\"pending\"}","files":[]}),
             json!({"type":"progress","text":"[{\"status\":\"pending\"}]"}),
@@ -702,11 +771,86 @@ mod tests {
         let items: Vec<_> = events.iter().collect();
         let recent = |limit| recent_indices(&items, limit, None);
         assert_eq!(recent(1), [5]);
-        assert_eq!(recent(3), [0, 2, 5]);
-        assert_eq!(recent(4), [0, 2, 4, 5]);
-        assert_eq!(recent(5), [0, 1, 2, 4, 5]);
-        assert_eq!(recent(6), [0, 1, 2, 4, 5, 7]);
-        assert_eq!(recent(20), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(recent(3), [5, 2, 0]);
+        assert_eq!(recent(4), [5, 2, 0, 4]);
+        assert_eq!(recent(5), [5, 2, 0, 4, 1]);
+        assert_eq!(recent(6), [5, 2, 0, 4, 1, 7]);
+        assert_eq!(recent(20), [5, 2, 0, 4, 1, 7, 6, 3]);
+    }
+
+    #[test]
+    fn poll_runs_keep_only_the_last_update_below_detailed_results() {
+        for title in [
+            "Waiting for CI",
+            "Waiting for CI #{}",
+            "CI status #{}",
+            "CI running {}/6",
+            "等待 CI 第 {} 轮",
+            "检查 CI 状态 #{}",
+            r#"{"state":"pending","poll":{}}"#,
+            r#"{"check":"ci","status":"running","tick":{}}"#,
+        ] {
+            let mut events = vec![
+                json!({"type":"progress","text":"完成 Pattern Rewrite"}),
+                json!({"type":"progress","text":"通过 50 项测试","detail":"全量校验通过"}),
+                json!({"type":"progress","text":"测得 1.8× 加速"}),
+            ];
+            for n in 1..=12 {
+                events.push(json!({
+                    "type":"progress","text":title.replace("{}", &n.to_string()),
+                    "detail":format!("CI check {n} of 12")
+                }));
+            }
+            let check = |events: &[Value]| {
+                let items: Vec<_> = events.iter().collect();
+                assert_eq!(recent_indices(&items, 1, None), [1], "{title}");
+                let mut selected = recent_indices(&items, 20, None);
+                selected.sort_unstable();
+                assert_eq!(selected, [0, 1, 2, 14], "{title}");
+            };
+            check(&events);
+            for event in &mut events[3..] {
+                event.as_object_mut().unwrap().remove("detail");
+            }
+            check(&events);
+        }
+    }
+
+    #[test]
+    fn json_measurements_keep_their_values_and_distinct_details() {
+        for title in [r#"{"tests_passed":N}"#, "[50,N]", r#"{"pending":N}"#] {
+            let mut events = [50, 75].map(|n| {
+                json!({
+                    "type":"progress", "text":title.replace('N', &n.to_string()),
+                })
+            });
+            assert_eq!(
+                recent_indices(&events.iter().collect::<Vec<_>>(), 5, None),
+                [1, 0]
+            );
+            events[0]["detail"] = "Unit tests".into();
+            events[1]["detail"] = "Integration tests".into();
+            assert_eq!(
+                recent_indices(&events.iter().collect::<Vec<_>>(), 5, None),
+                [1, 0]
+            );
+        }
+    }
+
+    #[test]
+    fn poll_matching_respects_stage_boundaries_and_distinct_results() {
+        let events = [
+            json!({"type":"progress","text":"Waiting for CI","detail":"pending","subtopic":"A"}),
+            json!({"type":"progress","text":"Waiting for CI","detail":"pending","subtopic":"B"}),
+            json!({"type":"progress","text":"通过 12 项测试","detail":"通过"}),
+            json!({"type":"progress","text":"通过 20 项测试","detail":"通过"}),
+            json!({"type":"progress","text":"Performance","detail":"1.5×"}),
+            json!({"type":"progress","text":"Performance","detail":"1.8×"}),
+            json!({"type":"progress","text":"Waiting","detail":"pending","seq":12}),
+            json!({"type":"progress","text":"Waiting","detail":"pending","seq":14}),
+        ];
+        let items: Vec<_> = events.iter().collect();
+        assert_eq!(recent_indices(&items, 20, None), [7, 6, 5, 4, 3, 2, 1, 0]);
     }
 
     #[test]
@@ -734,6 +878,7 @@ mod tests {
             &Endpoint::defaults(),
             None,
             Mode::Compact(1),
+            None,
         )?;
         assert_eq!(brief["omitted_adopted"], 18);
         assert_eq!(brief["recent"][0]["detail"], detail);
@@ -775,6 +920,7 @@ mod tests {
             &Endpoint::defaults(),
             None,
             Mode::Compact(5),
+            None,
         )?;
         let ids: Vec<_> = array(&brief["recent"])
             .iter()
@@ -822,6 +968,7 @@ mod tests {
                 &Endpoint::defaults(),
                 None,
                 Mode::Default,
+                None,
             )
         };
         let mut fixed = snapshot(LEGACY, 5, |event| {
@@ -876,6 +1023,7 @@ mod tests {
                 endpoint,
                 Some(dir),
                 Mode::Default,
+                None,
             )
         };
         // These endpoints are used solely to format commands, without connecting or opening a store.

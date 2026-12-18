@@ -101,17 +101,19 @@ export function buildTree(events: StoredEvent[], seen = 0) {
 
 export type EventTree = ReturnType<typeof buildTree>;
 
-export type ProgressCluster = { first: string; count: number; unread: number; expanded: boolean };
+export type ProgressCluster = { first: string; latestTitle: string; count: number; unread: number; expanded: boolean };
 
 // Inspect the complete tree, even when some branches are folded. A late child
 // can turn an earlier update into a dispatch point and split an existing run.
 export function progressClusters(tree: EventTree, previous?: ReadonlyMap<string, ProgressCluster>) {
   const clusters = new Map<string, ProgressCluster>();
   const run: TreeNode[] = [];
+  let previousTitle = '';
   function flush() {
     if (run.length >= 3) {
       const cluster = {
         first: run[0].event.event_id,
+        latestTitle: run.at(-1)!.event.text,
         count: run.length,
         unread: run.reduce((sum, n) => sum + n.unread, 0),
         expanded: run.some(n => previous?.get(n.event.event_id)?.expanded),
@@ -124,8 +126,13 @@ export function progressClusters(tree: EventTree, previous?: ReadonlyMap<string,
     const e = node.event;
     const plain = e.type === 'progress' && !e.parent_id && !node.parent && !node.children.length &&
       !e.subagent && !node.outcome && !e.detail && !e.files && !('evidence' in e);
-    if (run.length && (!plain || run[0].segment !== node.segment)) flush();
+    // Numbered chores and poll counters vary even when the report repeats.
+    // Compare only the template, keeping every original title for display.
+    const title = plain ? e.text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/\d+/g, '0') : '';
+    if (run.length && (!plain || run[0].segment !== node.segment ||
+        run[0].event.actor !== e.actor || previousTitle !== title)) flush();
     if (plain) run.push(node);
+    previousTitle = title;
   }
   flush();
   return clusters;

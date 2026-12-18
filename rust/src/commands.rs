@@ -649,10 +649,15 @@ pub(crate) fn handoff_value(
     actor: Option<&str>,
 ) -> Result<Value> {
     let url = client.dashboard(task["task_id"].as_str().context("Missing task ID")?);
-    let mut brief = resume::build(&task, &url, from_binding, &client.endpoint, workspace, mode)?;
-    if let Some(actor) = actor {
-        resume::pin_actor(&mut brief, actor);
-    }
+    let mut brief = resume::build(
+        &task,
+        &url,
+        from_binding,
+        &client.endpoint,
+        workspace,
+        mode,
+        actor,
+    )?;
     if mode == Mode::Full {
         // Transfer the complete stream without cloning its payloads again.
         brief["events"] = task["events"].take();

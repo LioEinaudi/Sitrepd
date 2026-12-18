@@ -569,6 +569,45 @@ async function checkHistoryLayout(page: Page, count: number) {
   return Number(await page.locator('#canvas-edges').getAttribute('width'));
 }
 
+test('精简视图保留三条不同成果，轮询簇直接展示最新标题并可原地展开与收起', async t => {
+  const { newPage, submit } = await setup(t);
+  const goals = ['完成 Pattern Rewrite', '通过 50 项正确性测试', '测得 1.8× 加速'];
+  const polls = [1, 2, 3].map(i => `等待 CI 第 ${i} 轮`);
+  await submit(...['优化重写性能', ...goals, ...polls].map((text, i): ReportEvent => ({
+    v: 1, task_id: 'rewrite', actor: 'lead', event_id: 'e' + (i + 1), base_version: i,
+    text, type: i ? 'progress' : 'start', next: '检查 CI',
+  })));
+  const page = await newPage();
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+  await unread(page, 7);
+  const titles = page.locator('.node[data-type=progress] :is(.node-title, .node-short):visible');
+  const group = page.locator('.cluster-toggle[data-first=e5]');
+  const preview = group.locator('.cluster-title');
+  assert.deepEqual(await titles.allTextContents(), goals);
+  assert.equal(await preview.innerText(), polls[2]);
+  assert.equal(await group.locator('.unread').innerText(), '3');
+  assert.equal(await group.getAttribute('aria-label'), '展开 3 条更新 · #5–#7 · 3 条未读 · ' + polls[2]);
+  const initial = await camera(page);
+  await group.click();
+  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await titles.allTextContents(), [...goals, ...polls]);
+  assert.equal(await group.getAttribute('aria-expanded'), 'true');
+  await group.click();
+  assert.deepEqual(await camera(page), initial);
+  assert.equal(await preview.innerText(), polls[2]);
+  await page.locator('#lang-toggle').click();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  assert.equal(await group.getAttribute('aria-label'), 'Expand 3 updates · #5–#7 · 3 unread · ' + polls[2]);
+  for (const width of [1440, 1024, 760, 561, 560, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkHistoryLayout(page, 5);
+    assert.deepEqual(await titles.allTextContents(), goals);
+    const title = await box(preview);
+    assert.ok(separate(title, await box(group.locator('.line').first())));
+    assert.ok(separate(title, await box(group.locator('.cluster-range'))));
+  }
+});
+
 for (const width of [320, 390, 1440]) {
   test(`50 条汇报 · ${width}px 精简视图仅合并常规更新，可逐簇展开或还原完整历史`, async t => {
     const { newPage, submit } = await setup(t);
@@ -591,6 +630,7 @@ for (const width of [320, 390, 1440]) {
     assert.deepEqual(await ids(), retained);
     assert.deepEqual(await clusters.evaluateAll(cs => cs.map(c => c.getAttribute('data-count'))), ['15', '15']);
     assert.deepEqual(await clusters.locator('.unread').allInnerTexts(), ['15', '15']);
+    assert.deepEqual(await clusters.locator('.cluster-title').allTextContents(), [events[32].text, events[49].text]);
     assert.equal(await page.locator('.node .unread-dot').count(), 20);
     if (touch) await activate(page.locator('#minimap-toggle'));
     const condensedWidth = await checkHistoryLayout(page, 22);

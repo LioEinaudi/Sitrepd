@@ -160,17 +160,23 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 ### 精简交接字段
 
-- `open_problems` 与 `pending_ask` 保留全部未解问题和当前待答提问，每条 `detail` 最多 300 字符。
-- `key_decisions` 保留最近 8 条已采纳决策。`resolved_problems` 保留最近 8 条 `resolve`，包含已关闭问题但路线被舍弃的记录。每条闭环记录含 `ref`、原问题摘要 `reference`、`evidence` 以及显式指定的 `outcome`（如有）。
-- 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计超出各自上限的条数。
-- `dropped` 保留最近 8 条放弃路线，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
+单份 `sitrepd resume --compact` 或 MCP `get_handoff` 精简简报的总预算为 **14,000 个 UTF-16 码元**。转义后的 Markdown 和紧凑序列化的 JSON 都要满足上限，包含为末尾换行预留的 1 个码元。MCP 只计算一次序列化后的 `structuredContent`，不计 RPC 外层结构和重复文本。
+
+筛选时优先保留目标与状态、未解问题与待答提问、主干 `next` 与固定参数的命令。接下来依次保留关键决策与已验证修复、近期成果与活跃分支、放弃路线，最后保留阶段概览。摘要优先于冗长详情。过长文本会用 `…` 标示截断，文件列表或路线背景也可能省略。命令始终保持完整。若必需命令本身就超出预算，请使用完整模式。
+
+因总预算裁剪时，简报会增加 `notice`、`omitted_open_problems`、`omitted_active_subagents` 和 `omitted_stages`。各项省略计数都包含预算裁掉的条目。需要全部事件时，使用 `sitrepd resume --full --json`、省略 `recent` 与 `actor` 的 `get_handoff`（`mode="full"`），或不带 `after_seq` 的 `get_task`。
+
+- `open_problems` 与 `pending_ask` 概括当前未解问题和待答提问，每条 `detail` 最多 300 字符。
+- `key_decisions` 与 `resolved_problems` 分别选取最近的已采纳决策与闭环记录，各最多 8 条。闭环记录包括已关闭问题但路线被舍弃的 `resolve`，保留 `ref`、原问题摘要 `reference`、`evidence` 和显式指定的 `outcome`（如有）。
+- 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计省略的条数。
+- `dropped` 保留最近的放弃路线，最多 8 条，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
 - `stage_summary` 按阶段名分组。`progress_count` 统计已采纳里程碑数（不含答复），`resolved_count` 统计所有闭环记录，`latest` 概括最近的采纳结论。
 
-`recent` 按下列优先级选取最多 `N` 条已采纳里程碑，每层从最新记录开始选，直到满额。结果按 `seq` 升序排列，保留完整的 `detail`、`evidence` 和 `files`（如有）。`omitted_adopted` 统计全部未入选 `recent` 的已采纳里程碑，包括在其他部分出现的条目。
+`recent` 按优先级选取最多 `N` 条已采纳里程碑，每层从新到旧选取，最终按 `seq` 升序展示。预算允许时保留原有 `detail`、`evidence` 和 `files`。`omitted_adopted` 统计全部未入选 `recent` 的已采纳里程碑，包括在其他部分出现的条目。
 
-1. `decision`、`resolve`、`finish`，以及带 `detail` 或非空 `files` 的 `progress`。待答期间，当前 `ask` 之后收到的已采纳子代理 `progress` 即使没有详情或文件，也进入这一层。
-2. 正文为普通文本的 `progress`，排除原始 JSON 对象和数组。同阶段连续更新的正文去除首尾空白后相同时，此层只取最新一条。
-3. 上述连续重复更新中较早的副本，以及正文为原始 JSON 对象或数组且不带佐证的 `progress`。
+1. 优先选取 `decision`、`resolve`、`finish`，以及带有实质详情或非空 `files` 的进展。待答时，当前 `ask` 之后收到的已采纳分支成果也进入这一层。
+2. 其次选取普通进展。同阶段、同分支连续出现的相同汇报只取最新一条。常见中英文轮询标题若仅计数、大小写或标点变化，即使 `detail` 不同也只取最新一条。非轮询标题下的不同数值成果或不同详情仍分别保留。
+3. 原始 JSON 轮询和非轮询普通文本的较早副本可补足空位。更早的轮询副本和重复的带详情记录不会补位。
 
 ### 任务快照字段
 

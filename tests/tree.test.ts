@@ -24,7 +24,7 @@ test('连续的常规更新满三条才合并，阶段、分支与结构化字�
     ...update, ...row, seq: i + 2, event_id: 'p' + (i + 2), base_version: i + 1,
   }))]));
   for (const marker of [
-    { subtopic: 'QA' }, { session: 'old' }, { subagent: 'qa' }, { parent_id: 'e01' },
+    { subtopic: 'QA' }, { session: 'old' }, { actor: 'other' }, { subagent: 'qa' }, { parent_id: 'e01' },
     { outcome: 'adopted' }, { outcome: 'dropped' }, { detail: 'Verified' }, { files: ['README.md'] }, { files: [] },
   ] satisfies Fields[]) {
     assert.equal(runs({}, {}, marker, {}, {}).size, 0, JSON.stringify(marker));
@@ -33,7 +33,26 @@ test('连续的常规更新满三条才合并，阶段、分支与结构化字�
   const clusters = runs({}, {}, {}, stage, stage, stage, {}, {});
   assert.deepEqual([...clusters.values()].map(c => c.first), ['p2', 'p2', 'p2', 'p5', 'p5', 'p5']);
   assert.equal(clusters.get('p2'), clusters.get('p4'));
-  assert.deepEqual(clusters.get('p5'), { first: 'p5', count: 3, unread: 3, expanded: false });
+  assert.deepEqual(clusters.get('p5'), { first: 'p5', latestTitle: update.text, count: 3, unread: 3, expanded: false });
+});
+
+test('不同成果各自保留，连续轮询按原文预览最新一条并沿用展开状态', () => {
+  const titles = ['完成 Pattern Rewrite', '通过 50 项正确性测试', '测得 1.8× 加速',
+    'Waiting for CI 1', 'waiting  for CI 2', 'Waiting for CI 12', 'Waiting for CI 13', 'CI passed'];
+  const history = (count: number) => buildTree(titles.slice(0, count).map((text, i) => ({
+    ...legacy[1], text, event_id: 'p' + i, seq: i + 1, base_version: i,
+  })), 4);
+  assert.equal(progressClusters(history(3)).size, 0);
+  const clusters = progressClusters(history(6));
+  assert.deepEqual([...clusters.keys()], ['p3', 'p4', 'p5']);
+  const group = clusters.get('p3')!;
+  assert.deepEqual(group, { first: 'p3', latestTitle: titles[5], count: 3, unread: 2, expanded: false });
+  group.expanded = true;
+  const updated = progressClusters(history(8), clusters);
+  assert.deepEqual(updated.get('p6'), { ...group, latestTitle: titles[6], count: 4, unread: 3 });
+  assert.ok(!updated.has('p7'));
+  updated.get('p3')!.expanded = false;
+  assert.equal(progressClusters(history(8), updated).get('p6')?.expanded, false);
 });
 
 test('阶段按主干分段，分叉按直接子节点计数，未读沿祖先汇总', () => {
