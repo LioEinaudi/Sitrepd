@@ -51,7 +51,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 
 ## MCP 任务工具
 
-按 `tools/list` 的 `nextCursor` 翻页。若宿主只列出首页的 `report_event` 和 `get_task`，可用这两个显式指定 `task_id` 的工具或 CLI。不要重复走两个通道。
+一次 `tools/list` 请求即可获取全部五个 MCP 工具。同一事件选用 CLI 或 MCP，避免跨通道重复上报。
 
 - 主 Agent 可用 `begin_task` 代替 `sitrepd begin`，传入 `goal`、`next`、`actor` 和目标 `workspace`（默认适配器工作目录）。按上面的 `action` 规则处理。目标不一致时先停下续报，确认意图后带上 `expect_task` 和 `intent`。重试创建时复用原 `request_id`。
 - `report_update` 和 `get_handoff` 需要 `task_id` 或显式 `workspace`。并行任务与子代理固定传 `task_id`。MCP 不读取 `SITREPD_TASK`。工作区须为已有的本地目录，路径不能含符号链接或 `..`。不要传 `write.token`。

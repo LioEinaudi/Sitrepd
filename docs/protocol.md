@@ -4,7 +4,7 @@ English | [简体中文](zh/protocol.md)
 
 Sitrepd accepts structured facts explicitly reported by agents. The CLI and MCP stdio adapter share one local HTTP service and the v1 event schema. The adapter reads `write.token` locally. Never include it in tool arguments.
 
-The first `tools/list` page keeps the original `report_event` and `get_task` definitions. Pass `nextCursor` as `cursor` to list the [task tools](#mcp-task-tools) `begin_task`, `report_update`, and `get_handoff`. All five accept flat JSON objects and are callable by name. Read `structuredContent`. If `isError` is `true`, inspect `structuredContent.error.code`. `content` also contains the same JSON as text.
+A single `tools/list` response contains all five tools (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`). See [MCP task tools](#mcp-task-tools) for workspace and reporting options. Each accepts a flat JSON object. Read `structuredContent`. If `isError` is `true`, inspect `structuredContent.error.code`. `content` also contains the same JSON as text.
 
 HTTP request bodies must be UTF-8 JSON conforming to RFC 8259. Sitrepd requires valid Unicode scalar values. Invalid UTF-8 and unpaired UTF-16 surrogate escapes such as `\uD800` return `400 INVALID_JSON`. A valid surrogate pair is accepted and counts as two UTF-16 code units toward field limits.
 
@@ -227,7 +227,7 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `REQUIRES_TERMINAL` | The bound task must end before a `follow-up`. |
 | `SERVICE_OFFLINE`, `SERVICE_UNAVAILABLE`, `INVALID_RESPONSE`, `READ_FAILED` | Verify service health and the configured endpoint. Reads never start a daemon. |
 | `DELIVERY_UNCONFIRMED` | Tell the host that delivery is uncertain. `report_update` returns `task_id`, `event_id`, and `base_version` inside `error`. `begin_task` returns them at the top level. Check `get_task` before retrying with the same identity and payload. |
-| `UNKNOWN_TOOL` | Verify the tool name across both `tools/list` pages. |
+| `UNKNOWN_TOOL` | Check the tool name against the `tools/list` response. |
 
 ## Local HTTP API
 

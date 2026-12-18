@@ -113,7 +113,7 @@ sitrepd install-skill --all
 
 ### 发现和使用 MCP 工具
 
-`tools/list` 第一页返回 `report_event` 和 `get_task`。将返回的 `nextCursor` 作为下一次请求的 `cursor`，即可获取 `begin_task`、`report_update` 和 `get_handoff`。适配器支持按名称直接调用全部五个工具。如果宿主只显示第一页，可以使用 CLI，或显式传入 `task_id` 调用原有的两个工具。
+发送一次 `tools/list` 请求，确认响应中同时包含 `report_event`、`get_task`、`begin_task`、`report_update` 和 `get_handoff` 这五个工具。
 
 1. 调用 `begin_task`，传入 `goal`、`next` 和 `actor`。如果适配器在项目外启动，请指定 `workspace`。返回 `disabled` 或 `not_enabled` 时停止上报。若返回 `needs_intent` 且 `reason` 为 `goal_mismatch`，先核对目标，再用返回的任务 ID 设置 `expect_task`，将 `intent` 设为 `continue`、`new` 或 `parallel` 后重新调用。
 2. 调用 `report_update`，传入自己的 `actor`、事件类型 `type`、正文 `text` 及该类型的[必填字段](./protocol.md)。支持 `progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 和 `finish`。省略 `base_version` 时，适配器会读取版本并在版本冲突时有限重试。

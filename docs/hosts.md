@@ -113,7 +113,7 @@ Open a fresh session from the root of the target project. Inspect config files, 
 
 ### Discover and use the MCP tools
 
-`tools/list` returns `report_event` and `get_task` on the first page. Send its `nextCursor` as `cursor` in the next request to discover `begin_task`, `report_update` and `get_handoff`. The adapter accepts all five tools by name. If your host displays only the first page, use the CLI or the original two tools with an explicit `task_id`.
+Send one `tools/list` request and check that the response includes all five tools (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`).
 
 1. Call `begin_task` with `goal`, `next` and `actor`. Set `workspace` if the adapter starts outside the project. Stop reporting on `disabled` or `not_enabled`. On `needs_intent` with `reason` set to `goal_mismatch`, check the goal and call again with `intent` set to `continue`, `new` or `parallel` and `expect_task` set to the returned task ID.
 2. Call `report_update` with your own `actor`, the event `type`, `text` and any [required event fields](protocol.md). It accepts `progress`, `decision`, `problem`, `resolve`, `ask`, `answer` and `finish`. Omit `base_version` to let the adapter read the version and retry conflicts within limits.

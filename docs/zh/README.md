@@ -112,7 +112,7 @@ sitrepd serve --temp --demo --seed
 
 **Claude Code** 和 **Codex CLI** 均可通过 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。详见[宿主验证范围](./hosts.md#开发自测范围)。
 
-用 `begin_task` 核对工作区，再向 `report_update` 和 `get_handoff` 传入 `task_id` 或显式指定 `workspace`。并行工作与子代理上报时固定 `task_id`。[宿主只显示两个工具怎么办？](./hosts.md#发现和使用-mcp-工具)
+用 `begin_task` 核对工作区，再向 `report_update` 和 `get_handoff` 传入 `task_id` 或显式指定 `workspace`。并行工作与子代理上报时固定 `task_id`。详见 [MCP 工具发现](./hosts.md#发现和使用-mcp-工具)。
 
 安装后，在目标仓库中运行以下命令。请确保 Git 可用。
 

@@ -112,7 +112,7 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 **Claude Code** and **Codex CLI** can report to the same local service via the CLI or `sitrepd mcp` (stdio). See the [scope of host checks](docs/hosts.md#development-verification-scope).
 
-Use `begin_task` to check the workspace, then pass `task_id` or an explicit `workspace` to `report_update` and `get_handoff`. Pin `task_id` for parallel work and sub-agents. [What if my host shows only two tools?](docs/hosts.md#discover-and-use-the-mcp-tools)
+Use `begin_task` to check the workspace, then pass `task_id` or an explicit `workspace` to `report_update` and `get_handoff`. Pin `task_id` for parallel work and sub-agents. See [MCP tool discovery](docs/hosts.md#discover-and-use-the-mcp-tools).
 
 With Git available, run these commands in your repository after installing the binary.
 

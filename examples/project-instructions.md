@@ -14,7 +14,7 @@
 ### 通道、命令与指针边界
 - **统一通道与建单** — 主 Agent 与子 Agent 均可用 Sitrepd CLI（不在 PATH 时用 `/path/to/sitrepd`）或 MCP 走本机 HTTP 与 `write.token` 上报。手动建单用 `sitrepd start <目标> --next <第一步>`，切任务用 `sitrepd use <task_id>`，并行任务用 `start --no-bind` 配新 `--task` 保留主绑定。
 - **MCP 任务工具** — 主 Agent 可用 `begin_task` 代替 `begin`，按同样的规则处理 `action`，目标不一致时先确认 `intent` 并保留 `expect_task`。用 `report_update` 续报，遇到 `DELIVERY_UNCONFIRMED` 先核实再按原事件 ID 重试。只读恢复用 `get_handoff`（默认 `compact`）。
-- **MCP 目标** — `report_update` 与 `get_handoff` 传 `task_id` 或显式 `workspace`（已有本地目录，路径不含符号链接或 `..`）。并行任务与子代理固定传 `task_id`，子代理用 `subagent` 和 `parent_id` 标明归属。不要传 `write.token`。若宿主仅发现 `report_event` 和 `get_task`，两者都需显式 `task_id`。
+- **MCP 目标** — `report_update` 与 `get_handoff` 传 `task_id` 或显式 `workspace`（已有本地目录，路径不含符号链接或 `..`）。并行任务与子代理固定传 `task_id`，子代理用 `subagent` 和 `parent_id` 标明归属。不要传 `write.token`。调用底层工具 `report_event` 和 `get_task` 时，始终需要显式传入 `task_id`。
 - **身份与服务隔离** — 显式传 `--task` 或设进程 `SITREPD_TASK`（仅用于 CLI）时，绝不从指针继承端口、数据目录、`actor` 或阶段。`start` 始终忽略旧 `SITREPD_TASK`，未显式传 `--task` 时总是新建任务 ID，也不从指针选服务。
 - **子代理隔离** — CLI 带 `--subagent` 必须显式指定 `--task` 或 `SITREPD_TASK`，禁止从共享指针推断。子代理只允许 `progress`、`problem`、`decision` 与 `resolve`，给 `ask`、`answer`、`finish` 加 `subagent` 会返回 `403 SUBAGENT_FORBIDDEN`。子代理不改主干 `actor`、`next` 与 `subtopic`，未解分支问题仍阻止 `done`，待答、汇总与结案归主 Agent。
 

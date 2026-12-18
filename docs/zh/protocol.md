@@ -4,7 +4,7 @@
 
 服务只接受 Agent 主动提交的结构化事实。CLI 与 MCP stdio 适配器共用本机 HTTP 服务和 v1 事件校验规则。适配器在本地读取 `write.token`，切勿通过工具参数传入凭据。
 
-`tools/list` 第一页保留原有的 `report_event` 与 `get_task` 定义。将 `nextCursor` 作为 `cursor` 继续请求，即可列出[任务工具](#mcp-任务工具) `begin_task`、`report_update` 和 `get_handoff`。五个工具都可按名称直接调用，参数为扁平 JSON 对象。读取 `structuredContent`，若 `isError=true`，检查 `structuredContent.error.code`。`content` 同时提供相同的文本 JSON。
+一次 `tools/list` 请求即可返回全部五个工具，包括 `report_event`、`get_task` 和三个[任务工具](#mcp-任务工具) `begin_task`、`report_update`、`get_handoff`。每个工具都接受扁平 JSON 对象作为参数。读取 `structuredContent`，若 `isError=true`，检查 `structuredContent.error.code`。`content` 同时提供相同的文本 JSON。
 
 HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由有效的 Unicode 标量值组成。非法 UTF-8 或未配对的 UTF-16 代理项转义（例如 `\uD800`）返回 `400 INVALID_JSON`。合法代理对可正常提交，字段长度按两个 UTF-16 码元计算。
 
@@ -217,7 +217,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | REQUIRES_TERMINAL | 只有绑定任务已结束时才可用 `follow-up`。 |
 | SERVICE_OFFLINE、SERVICE_UNAVAILABLE、INVALID_RESPONSE、READ_FAILED | 核实服务健康状态和端点配置。只读操作不会拉起服务。 |
 | DELIVERY_UNCONFIRMED | 向宿主说明送达尚未确认。`report_update` 在 `error` 内返回 `task_id`、`event_id`、`base_version`，`begin_task` 在顶层返回这些字段。先通过 `get_task` 核实，再按原身份和载荷重试。 |
-| UNKNOWN_TOOL | 核对 `tools/list` 两页中的工具名。 |
+| UNKNOWN_TOOL | 对照 `tools/list` 的响应核对工具名。 |
 
 ## 本机 HTTP 接口
 
