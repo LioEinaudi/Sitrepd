@@ -74,20 +74,28 @@ impl ServerHandler for Adapter {
         };
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),
-            Err(AppError {
-                status,
-                code,
-                message,
-                version,
-            }) => {
-                let mut error = json!({"status":status,"code":code,"message":message});
-                if let Some(v) = version {
-                    error["version"] = v.into()
-                }
-                CallToolResult::structured_error(json!({"error":error}))
-            }
+            Err(app) => failure(json!({"error":public_error(&app)})),
         })
     }
+}
+
+fn public_error(app: &AppError) -> Value {
+    let mut obj = json!({"status":app.status,"code":app.code,"message":app.message});
+    if let Some(version) = app.version {
+        obj["version"] = version.into();
+    }
+    obj
+}
+
+// Includes retry coordinates and structured begin diagnostics, not just
+// messages returned by the transport.
+fn failure(value: Value) -> CallToolResult {
+    let safe = if crate::security::auth::any_string(&value, &crate::security::unsafe_diagnostic) {
+        json!({"error":{"status":502,"code":"INVALID_RESPONSE","message":"本地服务返回异常错误信息。"}})
+    } else {
+        value
+    };
+    CallToolResult::structured_error(safe)
 }
 
 pub async fn run(argv: &[String]) -> Result<()> {

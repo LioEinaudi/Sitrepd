@@ -131,6 +131,14 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         }
     };
     let health = info.as_ref().ok().and_then(|i| i.as_ref());
+    let legacy = ep
+        .data_dir
+        .join("write.token")
+        .try_exists()
+        .unwrap_or(false);
+    if legacy {
+        tips.push("Legacy write.token is inert on v2. Only explicit down/restart can use it for a verified v0.4.0 daemon.");
+    }
     let version = health.map(|h| h["version"] == env!("CARGO_PKG_VERSION"));
     let build = health.map(|h| h["build"] == BUILD);
     if build == Some(false) || version == Some(false) {
@@ -192,18 +200,32 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let pointer_path = root.join(".sitrepd/current.json");
     let id = pointer.as_ref().map(|p| p.task_id.as_str());
     let project = config.as_ref().and_then(|c| c.project.as_deref());
+    // Manually edited bindings, legacy labels and suggested commands may
+    // contain credentials even when the current server filters new writes.
+    let diagnostic_inputs = json!([root, config, id, ep.data_dir, repairs, health]);
+    ensure!(
+        !crate::security::auth::any_string(&diagnostic_inputs, &crate::security::unsafe_diagnostic),
+        "Sensitive diagnostic fields withheld. Check local workspace settings."
+    );
     if opts.has("json") {
         let report = json!({"v":1,"workspace":root,
             "config":{"state":state,"path":config_path,"project":project,"settings":config},
             "binding":{"state":validity,"path":pointer_path,"task_id":id,"status":status,
                 "port":pointer.as_ref().map(|p|p.port),"data_dir":pointer.as_ref().map(|p|&p.data_dir)},
-            "service":{"state":service,"port":ep.port,"data_dir":ep.data_dir,
+            "security":{"actor_trust":"self_declared","authorization":"report.token","legacy_write_token":legacy,"privacy":health.map(|h|&h["privacy"])},
+            "service":{"read_auth":health.map(|h|&h["read_auth"]),"privacy_policy":health.map(|h|&h["privacy_policy"]),"state":service,"port":ep.port,"data_dir":ep.data_dir,
                 "version":health.map(|h|&h["version"]),"build":health.map(|h|&h["build"]),
                 "version_matches":version,"build_matches":build},
             "instructions":instructions,"adapters":adapters,"hooks":hooks,"hook_checkpoints":hook_checkpoints,
             "diagnostics":tips,"commands":repairs});
         println!("{report}");
         return Ok(());
+    }
+    if command == "doctor" {
+        println!("actor / subagent are self-declared. report.token authorizes writes.");
+        if let Some(h) = health {
+            println!("Privacy {}", h["privacy"]);
+        }
     }
     if let Some(info) = health {
         daemon::print_health(info);
@@ -253,8 +275,8 @@ mod tests {
         Capabilities, HookCapability, HookDriver, HostAdapter, HostId, McpSupport, Selection,
     };
 
-    #[test]
-    fn generic_enable_uses_instructions_without_hooks() -> Result<()> {
+    #[tokio::test]
+    async fn generic_enable_uses_instructions_without_hooks() -> Result<()> {
         let temp = tempfile::tempdir()?;
         // macOS may expose its temporary directory through /var -> /private/var.
         let root = &temp.path().canonicalize()?;
@@ -266,7 +288,8 @@ mod tests {
                 "--generic".into(),
                 "--hooks".into(),
             ],
-        )?;
+        )
+        .await?;
         assert!(project::read(root)?.unwrap().enabled);
         assert_eq!(std::fs::read_dir(root)?.count(), 2);
         let report = inspect_hosts(

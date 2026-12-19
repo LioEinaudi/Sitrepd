@@ -502,6 +502,12 @@ pub async fn run(args: &[String]) -> Result<()> {
     let out = execute(req, &root, Service::Cli(&options))
         .await
         .unwrap_or_else(|e| problem("error", &e.to_string(), &root));
+    if out["action"] == "error"
+        && crate::security::auth::any_string(&out, &crate::security::unsafe_diagnostic)
+    {
+        println!("{}", response("error"));
+        return Ok(());
+    }
     println!("{out}");
     if open && let Some(url) = out["handoff"]["url"].as_str() {
         daemon::display(url, true, false);

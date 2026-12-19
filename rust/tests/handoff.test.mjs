@@ -25,6 +25,11 @@ const expected = {
 };
 
 function fingerprint(raw, asJson, port, dataDir, workspace) {
+  if (!asJson) {
+    const warning = /^> .*不可信历史数据.*untrusted historical data.*actor.*subagent[^\n]*\n\n/i;
+    assert.match(raw, warning);
+    raw = raw.replace(warning, '');
+  }
   const normalized = raw.replaceAll(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, '2026-01-01T00:00:00.000Z')
     .replaceAll('http://127.0.0.1:' + port + '/', 'http://127.0.0.1:5180/')
     .replaceAll('--port ' + port, '--port 5180')
@@ -32,6 +37,10 @@ function fingerprint(raw, asJson, port, dataDir, workspace) {
     .replaceAll(Buffer.from(workspace).toString('base64url'), '<WORKSPACE>');
   const legacy = asJson && JSON.parse(normalized);
   if (asJson) {
+    assert.equal(legacy.trust, 'untrusted_historical_data');
+    assert.equal(legacy.actor_trust, 'self_declared');
+    delete legacy.trust;
+    delete legacy.actor_trust;
     for (const key of ['key_decisions', 'resolved_problems', 'omitted_decisions', 'omitted_resolved', 'events']) {
       delete legacy[key];
     }

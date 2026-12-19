@@ -519,7 +519,17 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         raw = parse_event(&raw)?;
         daemon::ensure_daemon(&client.endpoint).await?;
         if !opts.has("project") {
-            let mut project = previous.as_ref().and_then(|p| p.project.clone());
+            let mut project = previous
+                .as_ref()
+                .and_then(|p| p.project.clone())
+                .or_else(|| {
+                    let root = workspace::root(ws).ok()?;
+                    crate::project::read(&root)
+                        .ok()
+                        .flatten()
+                        .filter(|c| c.enabled && c.privacy.is_some() && c.matches(&client.endpoint))
+                        .and_then(|c| c.project)
+                });
             if requested.is_some() && target.is_some() {
                 match client.get(&id, Some(MAX_SAFE)).await {
                     Ok(original) => project = original["project"].as_str().map(str::to_owned),

@@ -43,7 +43,8 @@ async fn run() -> anyhow::Result<()> {
             hooks::run(args);
             Ok(())
         }
-        "enable" | "disable" => project::configure(command == "enable", args),
+        "enable" | "disable" => project::configure(command == "enable", args).await,
+        "privacy" => project::privacy(args).await,
         "open" | "pair" => daemon::pair(command, args).await,
         "serve" => server::serve(args).await,
         "begin" => begin::run(args).await,
