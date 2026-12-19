@@ -206,3 +206,47 @@ test('offline enable saves preferences, managed service flags override environme
   await run(['restart', '--privacy', 'minimal', '--no-open']);
   assert.equal((await client.report({ ...start, project: config.project, files: ['.env'] })).seq, 1);
 });
+
+test('new starts use workspace privacy ahead of previous bindings and retries keep the original project', async t => {
+  const { cli, client, workspace, reject } = await fixture(t);
+  const open = (id: string, ...args: string[]) => cli('start', id, '--task', id,
+    '--event-id', 'open', '--next', 'review', ...args);
+  await open('older', '--project', 'legacy');
+  await cli('enable', '--agents', '--privacy', 'strict');
+  const config = JSON.parse(await readFile(join(workspace, '.sitrepd/config.json'), 'utf8'));
+  await open('newer');
+  assert.equal((await client.get('newer')).project, config.project);
+  await reject({ ...update, task_id: 'newer', text: 'Review /tmp/private' }, 'PRIVACY_BLOCKED');
+  await open('older');
+  assert.equal((await client.get('older')).project, 'legacy');
+});
+
+test('enable transfers existing project restrictions to a new project and endpoint', async t => {
+  const { cli, reject, workspace } = await fixture(t);
+  await cli('enable', '--agents', '--project', 'alpha', '--privacy', 'strict');
+  await cli('enable', '--agents', '--project', 'beta');
+  const event = { ...start, project: 'beta', next: 'Check /home/test' };
+  await reject(event, 'PRIVACY_BLOCKED');
+  const other = await fixture(t);
+  await promisify(execFile)(executable, ['enable', '--agents', '--workspace', workspace,
+    '--port', String(other.client.endpoint.port), '--data-dir', other.dataDir],
+    { cwd: workspace, windowsHide: true, timeout: 15000 });
+  await other.reject(event, 'PRIVACY_BLOCKED');
+});
+
+test('follow-ups cannot inherit a stale project to bypass workspace privacy', async t => {
+  const { cli, client, reject } = await fixture(t);
+  await cli('start', 'previous', '--task', 'before', '--project', 'old', '--next', 'Verify');
+  await cli('finish', 'Done', '--evidence', 'OK');
+  await cli('enable', '--agents', '--project', 'current', '--privacy', 'strict');
+  const begin = async (intent: string) => JSON.parse((await cli('begin', 'Follow up', '--intent', intent,
+    '--actor', 'tester', '--next', 'Review', '--json')).stdout);
+  // The v1 parent link requires both named projects to match.
+  const blocked = await begin('follow-up');
+  assert.equal(blocked.action, 'error');
+  assert.match(blocked.diagnostic, /INVALID_PARENT_TASK/);
+  assert.equal((await client.list()).length, 1);
+  const { task_id } = await begin('new');
+  assert.equal((await client.get(task_id)).project, 'current');
+  await reject({ ...update, task_id, text: 'Review /tmp/example' }, 'PRIVACY_BLOCKED');
+});

@@ -377,7 +377,10 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         }
         if intent == "follow-up" {
             event["parent_task"] = json!(p.task_id);
-            if event.get("project").is_none() && current["project"].is_string() {
+            if event.get("project").is_none()
+                && current["project"].is_string()
+                && config.as_ref().is_none_or(|c| c.privacy.is_none())
+            {
                 event["project"] = current["project"].clone();
             }
         }

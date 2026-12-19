@@ -273,7 +273,7 @@ pub async fn configure(enable: bool, args: &[String]) -> Result<()> {
             file.display()
         );
         if enable {
-            if opts.has("privacy") {
+            if config.privacy.is_some() {
                 sync_privacy(&root, &opts, &config, true).await?;
             }
             println!(
