@@ -1,6 +1,6 @@
 English | [简体中文](zh/hosts.md)
 
-# Using Sitrepd with Claude Code, Codex CLI, and Antigravity
+# Using Sitrepd with agent hosts
 
 Run Sitrepd and the host CLI on the same development machine under the same OS account. The main agent and sub-agents can report through the CLI or MCP over stdio. Both send explicit reports to the same HTTP service on `127.0.0.1`. The service authenticates writes using `write.token` and is the only writer to SQLite. The embedded Web canvas is read-only. Anyone with local access to the service can read reports, so keep secrets out of them.
 
@@ -37,6 +37,22 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 ```
 
 Open [the local canvas](http://127.0.0.1:4317/) while the tunnel is active. If you changed the service port, use it on both sides of the tunnel and in the browser URL so the HTTP `Host` check succeeds.
+
+## Other hosts (`--generic`)
+
+Sitrepd has four built-in host adapters. Each declares its instruction file, Skill paths, MCP setup and optional hook driver. Codex CLI, Claude Code and Antigravity are selected by default. Use `--generic` alone for another host that reads `AGENTS.md`.
+
+Run `sitrepd init --generic` to refresh only the managed instructions. To preview and enable project tracking, run these commands from the project root.
+
+```sh
+sitrepd enable --generic --dry-run
+sitrepd enable --generic
+sitrepd doctor --json
+```
+
+If your host supports Skills, run `sitrepd install-skill --generic --project .` to sync `.agents/skills/agent-report/SKILL.md`. Omit `--project .` for the same path under your home directory. Start a fresh session to load the instructions.
+
+`sitrepd enable --generic --hooks` succeeds with a notice and leaves hook settings untouched. The agent follows the project instructions and reports explicitly through the CLI or MCP. For MCP, configure the host to launch `sitrepd mcp` over stdio manually.
 
 ## Configure the MCP Adapter
 
@@ -109,8 +125,8 @@ Run this command from any directory to sync the bundled `agent-report` Skill for
 sitrepd install-skill --all
 ```
 
-- **Host selection** — `sitrepd install-skill` defaults to `--all`. Select one or more hosts with `--claude`, `--codex`, or `--agy`.
-- **Project scope** — With `--project <dir>`, Claude Code uses `<dir>/.claude/skills/agent-report/SKILL.md`. Codex CLI and Antigravity share `<dir>/.agents/skills/agent-report/SKILL.md`. Selecting both writes and prints that path once. `sitrepd start --project <name>` takes a logical project name.
+- **Host selection** — `sitrepd install-skill` defaults to `--all`. Select one or more hosts with `--claude`, `--codex`, `--agy` or `--generic`.
+- **Project scope** — With `--project <dir>`, Claude Code uses `<dir>/.claude/skills/agent-report/SKILL.md`. Codex CLI, Antigravity and Generic share `<dir>/.agents/skills/agent-report/SKILL.md`. Each path is written and printed once. `sitrepd start --project <name>` takes a logical project name.
 - **Safe updates** — Prints `installed`, `updated`, or `up-to-date` for each target. `install-skill` installs or updates only the same-named `SKILL.md` file. It never modifies other Skills, host configs, or project instructions (`AGENTS.md` / `CLAUDE.md`), and does not start tracking.
 
 | Host | MCP configuration | Global [Skill](../skills/agent-report/SKILL.md) path | Using the Skill |
@@ -172,12 +188,12 @@ Check `sitrepd doctor --json`. Claude Code and Codex CLI list `session-start`, `
 ### Initialize Project Instructions (`sitrepd init`)
 
 ```sh
-sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--dry-run]
+sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run]
 ```
 
 - **Target resolution** — Walks upward from `--workspace <dir>` (or the current directory) to the nearest Git root. If no Git repository is found, uses the selected directory.
 - **In-place fenced updates** — Creates, appends to, or updates in place the `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block in both `AGENTS.md` and `CLAUDE.md` by default. Re-run `sitrepd init` in repositories with an existing fenced block to update it to the current project tracking rules. It skips files already up to date and preserves all other project rules. Use `--dry-run` to preview the edits.
-- **Host selection** — Antigravity discovers `AGENTS.md` and `GEMINI.md` up to the repository root and deduplicates by path. `init` and `enable` use `AGENTS.md` once for `--agents` and `--agy`, even together. They never create `GEMINI.md`. `--claude` selects `CLAUDE.md`.
+- **Host selection** — Antigravity discovers `AGENTS.md` and `GEMINI.md` up to the repository root and deduplicates by path. `init` and `enable` use `AGENTS.md` once for any combination of `--agents`, `--agy` and `--generic`. They never create `GEMINI.md`. `--claude` selects `CLAUDE.md`.
 - **Boundaries & Git** — `AGENTS.md` and `CLAUDE.md` are regular project files. You decide whether to commit them. `init` never creates `.sitrepd/current.json` or starts tracking, and `install-skill` installs only the Skill.
 
 ### Handoff, Shared Service, Follow-Up Chaining & Untracking

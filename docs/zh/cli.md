@@ -4,15 +4,15 @@
 
 CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP 服务（每个数据目录一个服务），并使用 `write.token` 提交写入凭据。CLI 支持通过工作区指针定位目标任务。MCP 的 `report_event` 和 `get_task` 需要显式传入 `task_id`。[任务工具](./protocol.md) `report_update` 和 `get_handoff` 也接受显式指定的 `workspace`，该工作区须已绑定同一服务上的任务。
 
-Claude Code、Codex CLI 与 Antigravity 的配置见[宿主接入说明](./hosts.md)。守护进程、安全边界与冷备恢复见[运维、安全与持久化](./operations.md)。协议字段与错误码见[事件协议 v1](./protocol.md)。
+内置适配器和 `--generic` 的用法见[宿主接入说明](./hosts.md)。守护进程、安全边界与冷备恢复见[运维、安全与持久化](./operations.md)。协议字段与错误码见[事件协议 v1](./protocol.md)。
 
 ## 命令一览
 
 | 命令 | 用途 |
 |---|---|
 | `sitrepd up` / `restart` / `status` / `down` | 按需启动托管服务或复用匹配的服务、离线直接启动或在线重启核验后的托管实例、查看状态与版本指纹提示、核对身份后停止托管实例 |
-| `sitrepd install-skill [--all\|--claude\|--codex\|--agy] [--project <目录>]` | 仅同步内嵌的 `agent-report` Skill，默认覆盖三个宿主。`--agy` 写入 `~/.gemini/config/skills/agent-report/SKILL.md`。指定 `--project <目录>` 后，Codex 与 Antigravity 共用 `.agents/skills/agent-report/SKILL.md`，只写入和输出一次。`start --project <项目名>` 使用逻辑项目名。 |
-| `sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--dry-run]` | 在最近 Git 根（无 Git 则用所选目录）创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏追踪指令，跳过已最新内容并保留其余规则。`--agents` 与 `--agy` 共用 `AGENTS.md`，只处理一次。`--claude` 选择 `CLAUDE.md`。用 `--dry-run` 预览。`init` 不创建指针也不启动追踪。 |
+| `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <目录>]` | 仅同步内嵌的 `agent-report` Skill，默认覆盖三个宿主。`--agy` 写入 `~/.gemini/config/skills/agent-report/SKILL.md`。指定 `--project <目录>` 后，Codex、Antigravity 和 Generic 共用 `.agents/skills/agent-report/SKILL.md`，只写入和输出一次。全局安装时，Generic 与 Codex 共用 `~/.agents/skills/agent-report/SKILL.md`。`start --project <项目名>` 使用逻辑项目名。 |
+| `sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run]` | 在最近 Git 根（无 Git 则用所选目录）创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏追踪指令，跳过已最新内容并保留其余规则。`--agents`、`--agy` 和 `--generic` 共用 `AGENTS.md`，只处理一次。`--claude` 选择 `CLAUDE.md`。用 `--dry-run` 预览。`init` 不创建指针也不启动追踪。 |
 | `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--no-bind] [--open]` | 按需拉起服务，永远忽略 `SITREPD_TASK`，仅显式传 `--task` 时指定 ID，否则总是新建，可选归入项目或关联前置任务，并绑定 `.sitrepd/current.json`。并行任务传 `--no-bind` 与新 `--task` 保留主绑定 |
 | `sitrepd use <task_id> [--actor <名>] [--subtopic <阶段>]` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
@@ -29,7 +29,7 @@ Claude Code、Codex CLI 与 Antigravity 的配置见[宿主接入说明](./hosts
 项目追踪在最近的 Git 根目录（若不在仓库内则为指定目录）写入 `.sitrepd/config.json`（版本 1，包含 `enabled` 以及可选的 `project`、`port` 和绝对路径 `data_dir`）。每个 worktree 拥有独立的配置与 `.sitrepd/current.json` 绑定，Git 公共目录的 `info/exclude` 会忽略 `/.sitrepd/`。
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
@@ -40,6 +40,10 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 `sitrepd enable` 写入 `.sitrepd/config.json` 并按 `init` 的规则更新项目指令，不创建任务也不启动服务。用 `sitrepd enable --dry-run` 预览改动。若只需刷新过期指令，先用 `sitrepd init --dry-run` 预览，再执行 `sitrepd init`。
 
 `--hooks` 默认安装或更新三个宿主的[生命周期提醒](./hosts.md#项目配置与生命周期-hook)。用 `--agents` 选 Codex CLI，`--claude` 选 Claude Code，`--agy` 选 Antigravity。Antigravity 上报时建议使用 `--actor agy`。
+
+在 `init`、`enable` 或 `install-skill` 中单独指定 `--generic` 可排除三个默认宿主。组合多个宿主选项时，共享路径只处理和输出一次。`sitrepd enable --generic --hooks` 会给出提示并成功退出，沿用项目指令，不改动 Hook 设置。如需 MCP，请手动配置 `sitrepd mcp`（stdio）。
+
+`sitrepd doctor --json` 在 `adapters` 中列出各宿主的指令文件、Skill 目录、MCP 配置方式、Hook 支持与状态以及会话能力。通用适配器的 `adapters.generic.hook_status` 为 `unsupported`，`adapters.generic.mcp.kind` 为 `manual_stdio`。原有的 `instructions`、`hooks` 和 `hook_checkpoints` 映射保持不变。
 
 `sitrepd enable --hooks --agy` 管理 `.agents/hooks.json` 中的 `sitrepd` 条目。Antigravity 从 `.agents` 目录运行 `SessionStart`，`--workspace ..` 在非 Git 目录下也能定位项目根目录。Hook 通过 `injectSteps[0].systemMessage.systemMessage` 返回固定提醒，未启用、已禁用或指针异常时返回 `{}`。由于 `Stop` 注入提醒会强制追加一轮模型调用，Sitrepd 不为此宿主安装 `Stop`。用 `sitrepd doctor --json` 查看 `hooks.agy` 和 `hook_checkpoints.agy` 中唯一的 `session-start` 项。
 
