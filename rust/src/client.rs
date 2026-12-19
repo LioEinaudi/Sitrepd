@@ -1,46 +1,26 @@
 //! The CLI and MCP share a loopback-only transport. Version rebasing belongs
 //! to the shared reporting layer: a transport retry never changes a report.
 use crate::{
-    config::{Endpoint, read_token},
+    config::Endpoint,
     daemon,
     protocol::{AppError, safe_integer, valid_id, valid_text},
+    security::auth::Scope,
+    transport::Connection,
 };
-use reqwest::{header::CONTENT_TYPE, redirect::Policy};
 use serde_json::Value;
-use std::{error::Error, io, time::Duration};
-use tokio::time::sleep;
-
-fn is_refused(err: &reqwest::Error) -> bool {
-    let mut cause = err.source();
-    while let Some(e) = cause {
-        if e.downcast_ref::<io::Error>()
-            .is_some_and(|io| io.kind() == io::ErrorKind::ConnectionRefused)
-        {
-            return true;
-        }
-        cause = e.source();
-    }
-    false
-}
+use std::time::Duration;
+use tokio::time::{sleep, timeout};
 
 pub struct Client {
     pub endpoint: Endpoint,
     auto_start: bool,
-    http: reqwest::Client,
 }
 
 impl Client {
     pub fn new(endpoint: Endpoint, auto_start: bool) -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(2))
-            .build()
-            .expect("HTTP client");
         Self {
             endpoint,
             auto_start,
-            http,
         }
     }
     fn url(&self, path: &str) -> String {
@@ -79,7 +59,7 @@ impl Client {
     }
     pub async fn list(&self) -> Result<Value, AppError> {
         let mut index = self
-            .request("api/tasks", None, |v| {
+            .request("/api/tasks", None, |v| {
                 v["tasks"]
                     .as_array()
                     .is_some_and(|rows| rows.iter().all(valid_row))
@@ -102,7 +82,7 @@ impl Client {
                 "无效的 task_id 或 after_seq",
             ));
         }
-        let mut path = format!("api/tasks/{}", id.replace(':', "%3A"));
+        let mut path = format!("/api/tasks/{}", id.replace(':', "%3A"));
         if let Some(n) = after {
             path.push_str(&format!("?after_seq={n}"));
         }
@@ -130,7 +110,7 @@ impl Client {
     pub async fn report(&self, event: &Value) -> Result<Value, AppError> {
         let seq = event["base_version"].as_u64().unwrap_or_default() + 1;
         let mut receipt = self
-            .request("api/events", Some(event.to_string()), |v| {
+            .request("/api/events", Some(event), |v| {
                 v["task_id"] == event["task_id"]
                     && v["event_id"] == event["event_id"]
                     && v["seq"] == seq
@@ -154,45 +134,63 @@ impl Client {
             });
         Ok(receipt)
     }
-    async fn send(&self, url: &str, body: Option<&str>) -> anyhow::Result<reqwest::Response> {
-        let request = match body {
-            None => self.http.get(url),
-            Some(s) => self
-                .http
-                .post(url)
-                .bearer_auth(read_token(&self.endpoint.data_dir)?)
-                .header(CONTENT_TYPE, "application/json")
-                .body(s.to_owned()),
+    async fn send(
+        &self,
+        scope: Scope,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(hyper::StatusCode, Value), AppError> {
+        let exchange = async {
+            let Some(mut connection) = Connection::connect(self.endpoint.port).await? else {
+                return Ok::<_, anyhow::Error>(None);
+            };
+            connection
+                .authorized(&self.endpoint, scope, path, body)
+                .await
+                .map(Some)
         };
-        Ok(request.send().await?)
+        match timeout(Duration::from_secs(3), exchange).await {
+            Ok(Ok(Some(value))) => Ok(value),
+            Ok(Ok(None)) => Err(AppError::new(
+                503,
+                "SERVICE_OFFLINE",
+                "服务离线，请先启动服务。",
+            )),
+            _ => Err(AppError::new(
+                503,
+                "SERVICE_UNAVAILABLE",
+                "无法验证服务或凭据。",
+            )),
+        }
+    }
+    pub async fn admin(&self, path: &str, body: &Value) -> Result<Value, AppError> {
+        let (status, value) = self.send(Scope::Admin, path, Some(body)).await?;
+        if status.is_success() {
+            Ok(value)
+        } else {
+            Err(response_error(status, &value))
+        }
     }
     async fn request(
         &self,
         path: &str,
-        body: Option<String>,
+        body: Option<&Value>,
         valid: impl Fn(&Value) -> bool,
     ) -> Result<Value, AppError> {
         let mut bootstrap = self.auto_start && body.is_some();
-        let url = self.url(path);
+        let scope = if body.is_some() {
+            Scope::Report
+        } else {
+            Scope::Read
+        };
         for delay in [0, 150, 450] {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let res = match self.send(&url, body.as_deref()).await {
-                Ok(r) => r,
+            let (status, data) = match self.send(scope, path, body).await {
+                Ok(value) => value,
                 Err(e) => {
-                    if bootstrap
-                        && delay != 450
-                        && (e
-                            .downcast_ref::<io::Error>()
-                            .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
-                            || e.downcast_ref::<reqwest::Error>().is_some_and(|err| {
-                                // Winsock can take >2s to report connection refusal.
-                                // ensure_daemon performs its own longer health probe
-                                // and only launches on an explicit ECONNREFUSED.
-                                is_refused(err) || (cfg!(windows) && err.is_timeout())
-                            }))
-                    {
+                    if bootstrap && e.code == "SERVICE_OFFLINE" && delay != 450 {
                         bootstrap = false;
                         if daemon::ensure_daemon(&self.endpoint).await.is_err() {
                             break;
@@ -201,19 +199,8 @@ impl Client {
                     continue;
                 }
             };
-            let status = res.status();
-            let Ok(data) = res.json::<Value>().await else {
-                continue;
-            };
             if status.is_client_error() {
-                let e = &data["error"];
-                if let (Some(code), Some(msg)) = (e["code"].as_str(), e["message"].as_str())
-                    && optional(e, "version", Value::is_u64)
-                {
-                    let mut error = AppError::new(status.as_u16(), code, msg);
-                    error.version = e["version"].as_u64();
-                    return Err(error);
-                }
+                return Err(response_error(status, &data));
             } else if status.is_success() && valid(&data) {
                 return Ok(data);
             }
@@ -228,6 +215,20 @@ impl Client {
             AppError::new(503, "READ_FAILED", "读取失败，请检查本地汇报服务。")
         })
     }
+}
+
+fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
+    let e = &data["error"];
+    if let (Some(code), Some(message)) = (e["code"].as_str(), e["message"].as_str())
+        && optional(e, "version", Value::is_u64)
+        && !crate::security::unsafe_diagnostic(code)
+        && !crate::security::unsafe_diagnostic(message)
+    {
+        let mut error = AppError::new(status.as_u16(), code, message);
+        error.version = e["version"].as_u64();
+        return error;
+    }
+    AppError::new(502, "INVALID_RESPONSE", "本地服务返回异常错误信息。")
 }
 
 // Match the reference client's public projection. Never forward extra server

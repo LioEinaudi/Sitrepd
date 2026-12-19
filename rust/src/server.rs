@@ -1,5 +1,10 @@
 use std::{convert::Infallible, io, net::Ipv4Addr, sync::Arc, time::Duration};
 
+use crate::security::{
+    auth::{self, Keys, Scope},
+    privacy::Registry,
+    web::Sessions,
+};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     body::{Body, to_bytes},
@@ -15,7 +20,6 @@ use hyper_util::{
 };
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
-use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
     sync::{Mutex, Notify},
@@ -40,7 +44,10 @@ const START_ERROR: &str =
 
 struct Server {
     port: u16,
-    token: String,
+    keys: Keys,
+    public: Value,
+    seeded: bool,
+    sessions: Mutex<Sessions>,
     health: Value,
     stale: u64,
     demo: bool,
@@ -48,7 +55,16 @@ struct Server {
     store: Arc<Mutex<Store>>,
 }
 
-fn guard(req: &Request, port: u16, token: &str) -> Result<(), AppError> {
+fn browser_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/web-auth/start" | "/api/web-auth/poll" | "/api/web-auth/logout"
+    )
+}
+fn unauthorized() -> AppError {
+    AppError::new(401, "UNAUTHORIZED", "需要有效凭据")
+}
+fn guard(req: &Request, port: u16) -> Result<(), AppError> {
     let headers = req.headers();
     let host = headers
         .get(header::HOST)
@@ -65,30 +81,50 @@ fn guard(req: &Request, port: u16, token: &str) -> Result<(), AppError> {
         return Err(AppError::new(403, "BAD_HOST", "仅允许本机访问"));
     }
     let origin = headers.get(header::ORIGIN);
-    let site = headers.get("sec-fetch-site").filter(|v| !v.is_empty());
+    let site = headers.get("sec-fetch-site");
+    let web_post = req.method() == Method::POST && browser_route(req.uri().path());
+    if req.method() == Method::POST && !web_post && (origin.is_some() || site.is_some()) {
+        return Err(AppError::new(403, "READ_ONLY", "浏览器只读"));
+    }
+    let bad = || AppError::new(403, "BAD_ORIGIN", "不允许跨站访问");
+    let expected = format!("http://{host}");
     if headers.get_all(header::ORIGIN).iter().count() > 1
         || headers.get_all("sec-fetch-site").iter().count() > 1
-        || origin.is_some_and(|v| v != format!("http://{host}").as_str())
-        || site.is_some_and(|v| v != "same-origin" && v != "none")
+        || origin.is_some_and(|o| o != expected.as_str())
+        || site.is_some_and(|s| s != "same-origin" && s != "none")
+        || (web_post
+            && (!origin.is_some_and(|o| o == expected.as_str())
+                || !site.is_some_and(|s| s == "same-origin")
+                || !headers.get("x-sitrepd-web-auth").is_some_and(|v| v == "1")))
     {
-        return Err(AppError::new(403, "BAD_ORIGIN", "不允许跨站访问"));
+        return Err(bad());
     }
-    if req.method() == Method::POST {
-        if origin.is_some() || site.is_some() {
-            return Err(AppError::new(403, "READ_ONLY", "浏览器只读"));
+    for name in [
+        "authorization",
+        "cookie",
+        "content-type",
+        "x-sitrepd-tab",
+        "x-sitrepd-web-auth",
+        "x-sitrepd-read-proof",
+        "x-sitrepd-privacy",
+    ] {
+        if headers.get_all(name).iter().count() > 1 {
+            return Err(unauthorized());
         }
-        let provided = headers
-            .get(header::AUTHORIZATION)
-            .map_or(&[][..], HeaderValue::as_bytes);
-        let expected = format!("Bearer {token}");
-        if !bool::from(provided.ct_eq(expected.as_bytes())) {
-            return Err(AppError::new(401, "UNAUTHORIZED", "需要有效的写入凭据"));
-        }
+    }
+    if headers.contains_key(header::AUTHORIZATION)
+        && (headers.contains_key(header::COOKIE)
+            || headers.contains_key("x-sitrepd-tab")
+            || headers.contains_key("x-sitrepd-web-auth")
+            || origin.is_some()
+            || site.is_some())
+    {
+        return Err(unauthorized());
     }
     Ok(())
 }
 
-async fn event_body(request: Request, token: &str) -> Result<Value, AppError> {
+async fn json_body(request: Request) -> Result<Value, AppError> {
     let media_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -119,17 +155,6 @@ async fn event_body(request: Request, token: &str) -> Result<Value, AppError> {
     let value: Value =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
             .map_err(|_| AppError::new(400, "INVALID_JSON", "请提交 UTF-8 JSON"))?;
-    let contains = |v: &Value| v.as_str().is_some_and(|text| text.contains(token));
-    if value.as_object().is_some_and(|o| {
-        o.values()
-            .any(|v| contains(v) || v.as_array().is_some_and(|a| a.iter().any(contains)))
-    }) {
-        return Err(AppError::new(
-            400,
-            "INVALID_EVENT",
-            "请勿在简报中包含写入凭据",
-        ));
-    }
     Ok(value)
 }
 
@@ -214,8 +239,50 @@ impl Server {
             .map_err(|_| AppError::internal())?
     }
 
+    fn require(&self, h: &HeaderMap, scopes: &[Scope]) -> Result<(), AppError> {
+        let key = h.get(header::AUTHORIZATION).ok_or_else(unauthorized)?;
+        let scope = self
+            .keys
+            .identify(key.as_bytes())
+            .ok_or_else(unauthorized)?;
+        if !scopes.contains(&scope) {
+            return Err(AppError::new(403, "FORBIDDEN", "凭据权限不足。"));
+        }
+        Ok(())
+    }
+    async fn read(&self, h: &HeaderMap) -> Result<(), AppError> {
+        if h.contains_key(header::AUTHORIZATION) {
+            return self.require(h, &[Scope::Read]);
+        }
+        if self.seeded {
+            return Ok(());
+        }
+        self.sessions.lock().await.access(h, self.port, false)
+    }
+    fn proof(&self, url: &Url) -> Result<Response, AppError> {
+        let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid proof request");
+        let mut scope = None;
+        let mut nonce = None;
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "scope" if scope.is_none() => {
+                    scope = Some(Scope::parse(&value).ok_or_else(invalid)?)
+                }
+                "nonce" if nonce.is_none() && auth::hex(&value, 32) => nonce = Some(value),
+                _ => return Err(invalid()),
+            }
+        }
+        let scope = scope.ok_or_else(invalid)?;
+        let proof = auth::proof(
+            self.keys.key(scope),
+            scope,
+            &nonce.ok_or_else(invalid)?,
+            self.port,
+        );
+        Ok(json_response(&json!({"proof":proof})))
+    }
     async fn route(&self, req: Request) -> Result<Response, AppError> {
-        guard(&req, self.port, &self.token)?;
+        guard(&req, self.port)?;
         let uri = req.uri();
         let raw = uri.path_and_query().map_or("", |path| path.as_str());
         let invalid = || AppError::new(400, "INVALID_PATH", "请求路径无效");
@@ -227,9 +294,63 @@ impl Server {
         {
             return Err(invalid());
         }
-        if req.method() == Method::POST && raw == "/api/events" {
-            let body = event_body(req, &self.token).await?;
-            return Ok(json_response(&self.query(move |s| s.report(&body)).await?));
+        if req.method() == Method::POST {
+            if browser_route(raw) {
+                let headers = req.headers().clone();
+                let path = raw.to_owned();
+                if !json_body(req).await?.is_object() {
+                    return Err(AppError::new(400, "INVALID_JSON", "Expected JSON object"));
+                }
+                return self
+                    .sessions
+                    .lock()
+                    .await
+                    .browser(&path, &headers, self.port);
+            }
+            if raw == "/api/events" {
+                self.require(req.headers(), &[Scope::Report])?;
+                if self.seeded {
+                    return Err(AppError::new(403, "READ_ONLY", "演示数据只读。"));
+                }
+                let hint = req
+                    .headers()
+                    .get("x-sitrepd-privacy")
+                    .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+                let body = json_body(req).await?;
+                self.keys.reject_credentials(&body)?;
+                return Ok(json_response(
+                    &self
+                        .query(move |s| s.report_with_policy(&body, hint.as_deref()))
+                        .await?,
+                ));
+            }
+            self.require(req.headers(), &[Scope::Admin])?;
+            if raw == "/api/privacy/policy" {
+                let body = json_body(req).await?;
+                self.keys.reject_credentials(&body)?;
+                return Ok(json_response(
+                    &self.query(move |s| s.privacy.apply(body)).await?,
+                ));
+            }
+            if matches!(
+                raw,
+                "/api/web-auth/approve" | "/api/web-auth/pending" | "/api/web-auth/revoke-all"
+            ) {
+                let headers = req.headers().clone();
+                let path = raw.to_owned();
+                let body = if path == "/api/web-auth/approve" {
+                    json_body(req).await?
+                } else {
+                    Value::Null
+                };
+                return Ok(json_response(
+                    &self
+                        .sessions
+                        .lock()
+                        .await
+                        .admin(&path, &body, &headers, self.port, &self.keys)?,
+                ));
+            }
         }
         if req.method() == Method::POST
             && raw == "/api/shutdown"
@@ -257,8 +378,15 @@ impl Server {
             return Err(AppError::new(405, "METHOD_NOT_ALLOWED", "请求方法无效"));
         }
         match raw {
-            "/api/health" => return Ok(json_response(&self.health)),
+            "/api/health" => return Ok(json_response(&self.public)),
+            "/api/health/full" => {
+                self.require(req.headers(), &[Scope::Read, Scope::Admin])?;
+                let mut full = self.health.clone();
+                full["privacy"] = self.store.lock().await.privacy.metadata();
+                return Ok(json_response(&full));
+            }
             "/api/tasks" => {
+                self.read(req.headers()).await?;
                 let tasks = self.query(|s| s.list()).await?;
                 let mut index = json!({
                     "stale_seconds": self.stale,
@@ -272,11 +400,15 @@ impl Server {
             _ => {}
         }
         let url = Url::parse(&format!("http://127.0.0.1{raw}")).map_err(|_| invalid())?;
+        if url.path() == "/api/auth/proof" {
+            return self.proof(&url);
+        }
         if let Some(encoded) = url
             .path()
             .strip_prefix("/api/tasks/")
             .filter(|id| !id.is_empty() && !id.contains('/'))
         {
+            self.read(req.headers()).await?;
             let (id, after) = task_query(&url, encoded)?;
             return Ok(json_bytes(
                 self.query(move |s| s.detail_json(&id, after)).await?,
@@ -344,7 +476,7 @@ async fn listen(listener: TcpListener, server: Arc<Server>, stop: Arc<Notify>) -
 pub async fn serve(args: &[String]) -> Result<()> {
     let opts = Args::parse(
         args,
-        &["port", "data-dir", "stale-seconds", "lang"],
+        &["port", "data-dir", "stale-seconds", "lang", "privacy"],
         &["temp", "seed", "demo", "daemon"],
     )
     .map_err(|_| anyhow::anyhow!(START_ERROR))?;
@@ -373,7 +505,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            // init_data_dir cannot set the mode on an existing directory.
+            // prepare_dir cannot set the mode on an existing directory.
             dir.permissions(std::fs::Permissions::from_mode(0o700));
         }
         endpoint.data_dir = dir.tempdir().context(START_ERROR)?.keep();
@@ -386,27 +518,52 @@ pub async fn serve(args: &[String]) -> Result<()> {
         }
         result => result.context(START_ERROR)?,
     };
-    let token = config::init_data_dir(&endpoint.data_dir).context(START_ERROR)?;
-    let store = match Store::open(&endpoint.data_dir.join("sitrepd.sqlite"), true) {
+    auth::prepare_dir(&endpoint.data_dir).context(START_ERROR)?;
+    for name in [
+        "sitrepd.sqlite",
+        "sitrepd.sqlite-wal",
+        "sitrepd.sqlite-shm",
+        "sitrepd.sqlite-journal",
+    ] {
+        let path = endpoint.data_dir.join(name);
+        if let Some(meta) = crate::workspace::entry(&path)? {
+            ensure!(crate::workspace::single_file(&path, &meta)?, START_ERROR);
+        }
+    }
+    let mut store = match Store::open(&endpoint.data_dir.join("sitrepd.sqlite"), true) {
         Err(e) if e.code == "STORE_BUSY" => {
             bail!("数据目录已被其他服务占用，请复用已有服务或指定其他 --data-dir。")
         }
         result => result.context(START_ERROR)?,
     };
+    let keys = Keys::init(&endpoint.data_dir).context(START_ERROR)?;
+    store.privacy = Registry::load(&endpoint.data_dir, opts.get("privacy")).context(START_ERROR)?;
+    let english = lang == Some("en");
+    if seed {
+        replay::seed(&mut store, english)?;
+    }
     let started_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let _owner = daemon
         .then(|| Registration::new(&endpoint, &started_at))
         .transpose()
         .context(START_ERROR)?;
-    let health = json!({
-        "ok": true, "pid": std::process::id(), "port": port, "data_dir": endpoint.data_dir,
+    let public = json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"build":config::BUILD,"demo":demo,"auth_v":2,"read_auth":!seed});
+    let mut health = json!({
+        "privacy_policy":store.privacy.floor(),
+        "pid": std::process::id(), "port": port, "data_dir": endpoint.data_dir,
         "instance": Uuid::new_v4().to_string(), "started_at": started_at,
-        "version": env!("CARGO_PKG_VERSION"), "build": config::BUILD
     });
+    health
+        .as_object_mut()
+        .unwrap()
+        .extend(public.as_object().unwrap().clone());
     let stop = Arc::new(Notify::new());
     let server = Arc::new(Server {
         port,
-        token,
+        keys,
+        public,
+        seeded: seed,
+        sessions: Mutex::default(),
         health,
         stale,
         demo,
@@ -414,12 +571,6 @@ pub async fn serve(args: &[String]) -> Result<()> {
         store: Arc::new(Mutex::new(store)),
     });
     let task = tokio::spawn(listen(listener, server, stop.clone()));
-    let english = lang == Some("en");
-    if seed && let Err(err) = replay::seed(&endpoint, english).await {
-        stop.notify_one();
-        task.await??;
-        return Err(err);
-    }
     println!(
         "Agent 简报  http://127.0.0.1:{port}/\n数据目录  {}",
         endpoint.data_dir.display()
@@ -449,20 +600,21 @@ mod tests {
             .header(header::HOST, "localhost:1234")
             .body(Body::empty())
             .unwrap();
-        let denied = |r: &Request| guard(r, 1234, "secret").unwrap_err().code;
-        assert_eq!(denied(&req), "UNAUTHORIZED");
+        let denied = |r: &Request| guard(r, 1234).unwrap_err().code;
+        guard(&req, 1234).unwrap();
         req.headers_mut().insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer secret"),
         );
-        guard(&req, 1234, "secret").unwrap();
+        guard(&req, 1234).unwrap();
         req.headers_mut().insert(
             header::ORIGIN,
             HeaderValue::from_static("http://localhost:1234"),
         );
         assert_eq!(denied(&req), "READ_ONLY");
         *req.method_mut() = Method::GET;
-        guard(&req, 1234, "secret").unwrap();
+        req.headers_mut().remove(header::AUTHORIZATION);
+        guard(&req, 1234).unwrap();
         req.headers_mut()
             .insert("sec-fetch-site", HeaderValue::from_static("same-site"));
         assert_eq!(denied(&req), "BAD_ORIGIN");
@@ -473,7 +625,7 @@ mod tests {
             .header(header::HOST, "127.0.0.1")
             .body(Body::empty())
             .unwrap();
-        guard(&std_port, 80, "secret").unwrap();
+        guard(&std_port, 80).unwrap();
     }
 
     #[test]
@@ -507,13 +659,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn body_validates_utf8_byte_boundary_and_credential_leaks() {
+    async fn body_validates_utf8_byte_boundary() {
         let parse = |bytes: Vec<u8>| {
             let req = Request::builder()
                 .header(header::CONTENT_TYPE, "Application/JSON; charset=utf-8")
                 .body(Body::from(bytes))
                 .unwrap();
-            event_body(req, "secret")
+            json_body(req)
         };
         let mut payload = b"\xef\xbb\xbf{}".to_vec();
         payload.resize(MAX_BYTES, b' ');
@@ -527,17 +679,5 @@ mod tests {
                 .code,
             "INVALID_JSON"
         );
-        for report in [
-            json!({"text":"secret"}),
-            json!({"files":["x","secret/abc"]}),
-        ] {
-            assert_eq!(
-                parse(report.to_string().into_bytes())
-                    .await
-                    .unwrap_err()
-                    .code,
-                "INVALID_EVENT"
-            );
-        }
     }
 }

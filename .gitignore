@@ -4,6 +4,6 @@ dist/
 .scratch/
 .sitrepd/
 *.sqlite*
-write.token
+*.token
 *.tsbuildinfo
 test-results/

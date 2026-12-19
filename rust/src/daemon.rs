@@ -1,13 +1,17 @@
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
+use crate::{
+    client::Client,
+    security::auth::{self, Scope},
+    transport::Connection,
+};
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Client as Http, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::sleep;
@@ -15,7 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     args::Args,
-    config::{BUILD, Endpoint, read_token, same_dir},
+    config::{BUILD, Endpoint, same_dir},
     protocol::MAX_SAFE,
 };
 
@@ -52,15 +56,12 @@ impl Owner {
 
 fn read_owner(path: &Path) -> Result<Option<Owner>> {
     let invalid = "无法读取 daemon.json，请检查数据目录和守护进程状态。";
-    match fs::read(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        result => {
-            let owner: Owner =
-                serde_json::from_slice(&result.context(invalid)?).context(invalid)?;
-            ensure!(owner.valid(), invalid);
-            Ok(Some(owner))
-        }
-    }
+    let Some(bytes) = auth::read_private(path).context(invalid)? else {
+        return Ok(None);
+    };
+    let owner: Owner = serde_json::from_slice(&bytes).context(invalid)?;
+    ensure!(owner.valid(), invalid);
+    Ok(Some(owner))
 }
 
 /// Held only by a managed server, from after the exclusive database lock until
@@ -79,10 +80,9 @@ impl Registration {
             started_at: started_at.into(),
         };
         let path = endpoint.data_dir.join("daemon.json");
-        let mut tmp = tempfile::NamedTempFile::new_in(&endpoint.data_dir)?;
-        serde_json::to_writer(&mut tmp, &owner)?;
-        tmp.write_all(b"\n")?;
-        tmp.persist(&path)?;
+        let mut bytes = serde_json::to_vec(&owner)?;
+        bytes.push(b'\n');
+        auth::write_private(&path, &bytes)?;
         Ok(Self { path, owner })
     }
 }
@@ -93,13 +93,6 @@ impl Drop for Registration {
             let _ = fs::remove_file(&self.path);
         }
     }
-}
-
-fn http() -> Result<Http> {
-    Ok(Http::builder()
-        .no_proxy()
-        .redirect(Policy::none())
-        .build()?)
 }
 
 fn valid_health(info: &Value, target: &Endpoint) -> bool {
@@ -117,74 +110,18 @@ fn valid_health(info: &Value, target: &Endpoint) -> bool {
             .all(|key| info.get(*key).is_none_or(Value::is_string))
 }
 
-// The Windows default retries even a refused loopback SYN for about two
-// seconds. Only change this health socket. An unsupported ioctl falls back
-// to Winsock defaults, and the longer Windows deadline still applies.
-#[cfg(windows)]
-fn fast_loopback(socket: &tokio::net::TcpSocket) {
-    use std::{os::windows::io::AsRawSocket, ptr};
-    use windows_sys::Win32::Networking::WinSock::{
-        SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
-        WSAIoctl,
-    };
-    let params = TCP_INITIAL_RTO_PARAMETERS {
-        Rtt: u16::MAX,
-        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
-    };
-    let mut count = 0;
-    // SAFETY: synchronous call, borrowed live socket and ABI parameters.
-    // Both buffers outlive the call. No callback or overlapped state.
-    unsafe {
-        WSAIoctl(
-            socket.as_raw_socket() as usize,
-            SIO_TCP_INITIAL_RTO,
-            ptr::from_ref(&params).cast(),
-            size_of_val(&params) as u32,
-            ptr::null_mut(),
-            0,
-            &mut count,
-            ptr::null_mut(),
-            None,
-        );
-    }
-}
-
-async fn health_request(port: u16) -> Result<Option<Value>> {
-    use axum::body::{Body, to_bytes};
-    use hyper::{Request, client::conn::http1};
-    use hyper_util::rt::TokioIo;
-    let socket = tokio::net::TcpSocket::new_v4()?;
-    #[cfg(windows)]
-    fast_loopback(&socket);
-    let stream = match socket.connect(([127, 0, 0, 1], port).into()).await {
-        Ok(stream) => stream,
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    let host = if port == 80 {
-        "127.0.0.1".to_owned()
-    } else {
-        format!("127.0.0.1:{port}")
-    };
-    let request = Request::get("/api/health")
-        .header("host", host)
-        .header("connection", "close")
-        .body(Body::empty())?;
-    let response = sender.send_request(request).await?;
-    ensure!(response.status().is_success(), "health");
-    let body = to_bytes(Body::new(response.into_body()), 256 * 1024).await?;
-    Ok(Some(serde_json::from_slice(&body)?))
-}
-
 // A timeout or malformed response is never a reason to bootstrap another
 // daemon or to send credentials to whatever happens to own the port.
 async fn probe(endpoint: &Endpoint, timeout: Duration) -> Result<Option<Value>> {
     let port = endpoint.port;
-    match tokio::time::timeout(timeout, health_request(port)).await {
+    let probe = async {
+        let Some(mut conn) = Connection::connect(port).await? else {
+            return Ok::<_, anyhow::Error>(None);
+        };
+        let info = conn.health(endpoint, Scope::Read).await?;
+        Ok(Some(info))
+    };
+    match tokio::time::timeout(timeout, probe).await {
         Ok(Ok(None)) => Ok(None),
         Ok(Ok(Some(info))) if valid_health(&info, endpoint) => Ok(Some(info)),
         _ => bail!("端口 {port} 已占用或服务与数据目录不匹配，请检查 --data-dir 或改用 --port。"),
@@ -215,17 +152,14 @@ fn detach_pipes() {
     }
 }
 
-fn launch(endpoint: &Endpoint, stale: u64) -> Result<Child> {
-    let mut dir = fs::DirBuilder::new();
+fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>) -> Result<Child> {
+    auth::prepare_dir(&endpoint.data_dir).context("请检查 --data-dir 权限。")?;
     let mut log = fs::OpenOptions::new();
     let mut command = Command::new(env::current_exe()?);
     #[cfg(unix)]
     {
-        use std::os::unix::{
-            fs::{DirBuilderExt, OpenOptionsExt},
-            process::CommandExt,
-        };
-        dir.mode(0o700);
+        use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
+
         log.mode(0o600);
         command.process_group(0);
     }
@@ -236,7 +170,13 @@ fn launch(endpoint: &Endpoint, stale: u64) -> Result<Child> {
         // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         command.creation_flags(0x00000008 | 0x00000200);
     }
-    dir.recursive(true).create(&endpoint.data_dir)?;
+    if let Some(policy) = privacy {
+        command.env("SITREPD_PRIVACY", policy);
+    }
+    let path = endpoint.data_dir.join("daemon.log");
+    if let Some(meta) = crate::workspace::entry(&path)? {
+        ensure!(crate::workspace::single_file(&path, &meta)?);
+    }
     let fd = log
         .create(true)
         .append(true)
@@ -258,11 +198,19 @@ fn launch(endpoint: &Endpoint, stale: u64) -> Result<Child> {
 }
 
 pub async fn ensure_daemon(endpoint: &Endpoint) -> Result<Value> {
-    ensure_with_stale(endpoint, 1800).await
+    ensure_with_stale(endpoint, 1800, None).await
 }
 
-async fn ensure_with_stale(endpoint: &Endpoint, stale: u64) -> Result<Value> {
+async fn ensure_with_stale(
+    endpoint: &Endpoint,
+    stale: u64,
+    privacy: Option<&str>,
+) -> Result<Value> {
     if let Some(info) = get_health(endpoint).await? {
+        ensure!(
+            privacy.is_none_or(|p| info["privacy_policy"] == p),
+            "请使用 sitrepd restart --privacy 更改在线服务的隐私策略。"
+        );
         return Ok(info);
     }
     if let Some(owner) = read_owner(&endpoint.data_dir.join("daemon.json"))? {
@@ -271,7 +219,7 @@ async fn ensure_with_stale(endpoint: &Endpoint, stale: u64) -> Result<Value> {
             "daemon.json 数据目录不匹配。"
         );
     }
-    let mut child = launch(endpoint, stale)?;
+    let mut child = launch(endpoint, stale, privacy)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         // Observe exit first. A refusal seen before a rival binds can be stale
@@ -287,6 +235,10 @@ async fn ensure_with_stale(endpoint: &Endpoint, stale: u64) -> Result<Value> {
         if let Some(info) = info
             && (info["pid"] == child.id() || exited)
         {
+            ensure!(
+                privacy.is_none_or(|p| info["privacy_policy"] == p),
+                "隐私策略与启动参数不一致。"
+            );
             return Ok(info);
         }
         if exited {
@@ -300,45 +252,76 @@ async fn ensure_with_stale(endpoint: &Endpoint, stale: u64) -> Result<Value> {
     )
 }
 
-async fn stop(endpoint: &Endpoint) -> Result<()> {
-    let path = endpoint.data_dir.join("daemon.json");
-    let owner = read_owner(&path)?;
-    let info = get_health(endpoint).await?;
+async fn request_stop(endpoint: &Endpoint, restart: bool) -> Result<Option<Owner>> {
+    let owner = read_owner(&endpoint.data_dir.join("daemon.json"))?;
     let refused = "daemon.json 与在线服务的 PID、端口或数据目录不匹配，拒绝停止。";
-    let (owner, info) = match (owner, info) {
-        (None, None) => return Ok(()),
-        (Some(owner), Some(info)) => (owner, info),
-        _ => bail!(refused),
+    let Some(mut conn) = Connection::connect(endpoint.port).await? else {
+        ensure!(restart || owner.is_none(), refused);
+        return Ok(None);
+    };
+    let owner = owner.context(refused)?;
+    ensure!(owner.matches(endpoint), refused);
+    let public = conn.public_health().await.context(refused)?;
+    let legacy = public.get("auth_v").is_none();
+    let info = if legacy {
+        ensure!(public["version"] == "0.4.0", refused);
+        public
+    } else {
+        ensure!(public["auth_v"] == 2 && public["ok"] == true, refused);
+        conn.health(endpoint, Scope::Admin).await.context(refused)?
     };
     ensure!(
-        owner.matches(endpoint)
+        valid_health(&info, endpoint)
             && info["pid"] == owner.pid
             && info["started_at"] == owner.started_at,
         refused
     );
-    let reject = "服务拒绝停止，请核对实例与凭据。";
-    let response = http()?
-        .post(format!("http://127.0.0.1:{}/api/shutdown", endpoint.port))
-        .timeout(Duration::from_secs(2))
-        .bearer_auth(read_token(&endpoint.data_dir)?)
-        .header(
-            "x-sitrepd-instance",
-            info["instance"].as_str().context(reject)?,
-        )
-        .send()
+    conn.shutdown(
+        endpoint,
+        legacy,
+        info["instance"].as_str().context(refused)?,
+    )
+    .await
+    .context("服务拒绝停止，请核对实例与凭据。")?;
+    Ok(Some(owner))
+}
+
+fn database_released(dir: &Path) -> Result<bool> {
+    let path = dir.join("sitrepd.sqlite");
+    let Some(info) = crate::workspace::entry(&path)? else {
+        return Ok(true);
+    };
+    ensure!(crate::workspace::single_file(&path, &info)?);
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::ZERO)?;
+    Ok(db.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;").is_ok())
+}
+
+async fn stop(endpoint: &Endpoint, restart: bool) -> Result<()> {
+    let Some(owner) = tokio::time::timeout(START_TIMEOUT, request_stop(endpoint, restart))
         .await
-        .context(reject)?;
-    ensure!(
-        response.status().is_success()
-            && response.json::<Value>().await.context(reject)?["instance"] == info["instance"],
-        reject
-    );
+        .context("等待服务响应超时。")??
+    else {
+        return Ok(());
+    };
+    let path = endpoint.data_dir.join("daemon.json");
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         sleep(Duration::from_millis(50)).await;
-        if read_owner(&path)?.as_ref() != Some(&owner) {
+        let current = read_owner(&path)?;
+        if current.is_none()
+            && database_released(&endpoint.data_dir)?
+            && tokio::time::timeout(HEALTH_TIMEOUT, Connection::connect(endpoint.port))
+                .await??
+                .is_none()
+        {
             return Ok(());
         }
+        ensure!(
+            current.as_ref().is_none_or(|o| o == &owner),
+            "服务实例已变更。"
+        );
     }
     bail!("等待守护进程退出超时，请检查 daemon.json 与 daemon.log。")
 }
@@ -396,14 +379,7 @@ pub(crate) fn display(address: &str, open: bool, output: bool) {
     if output {
         println!("{address}");
     }
-    let remote = ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
-        .iter()
-        .any(|key| env::var_os(key).is_some());
-    let desktop = cfg!(any(windows, target_os = "macos"))
-        || ["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
-    if remote || !desktop {
+    if !desktop_available() {
         if !output {
             return;
         }
@@ -425,6 +401,101 @@ pub(crate) fn display(address: &str, open: bool, output: bool) {
     } else if open {
         open_url(address);
     }
+}
+
+fn desktop_available() -> bool {
+    let remote = ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
+        .iter()
+        .any(|key| env::var_os(key).is_some());
+    let desktop = cfg!(any(windows, target_os = "macos"))
+        || ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
+    !remote && desktop
+}
+
+pub async fn pair(command: &str, args: &[String]) -> Result<()> {
+    let open = command == "open";
+    let opts = Args::parse(args, &["port", "data-dir", "task"], &[])?;
+    ensure!(
+        if open {
+            opts.pos.is_empty()
+        } else {
+            opts.pos.len() == 1 && !opts.has("task")
+        },
+        "Usage: sitrepd open [--task ID] | sitrepd pair CODE"
+    );
+    let endpoint = Endpoint::resolve(opts.get("port"), opts.get("data-dir"), None)?;
+    let client = Client::new(endpoint.clone(), false);
+    let code = if open {
+        let address = if let Some(id) = opts.get("task") {
+            ensure!(
+                crate::protocol::valid_id(id) && !crate::security::unsafe_diagnostic(id),
+                "无效的 task_id。"
+            );
+            client.dashboard(id)
+        } else {
+            format!("http://127.0.0.1:{}/", endpoint.port)
+        };
+        let interactive =
+            desktop_available() && io::stdin().is_terminal() && io::stdout().is_terminal();
+        if !interactive {
+            show_dashboard(&address, false);
+            println!(
+                "sitrepd pair <code> --port {} --data-dir \"{}\"",
+                endpoint.port,
+                endpoint.data_dir.display()
+            );
+            return Ok(());
+        }
+        let health = get_health(&endpoint).await?.context("服务离线。")?;
+        let pending = || async {
+            client
+                .admin("/api/web-auth/pending", &serde_json::json!({}))
+                .await
+        };
+        if health["read_auth"] == false {
+            show_dashboard(&address, true);
+            return Ok(());
+        }
+        let prior = pending().await?;
+        show_dashboard(&address, true);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let code = loop {
+            ensure!(Instant::now() < deadline, "配对超时。");
+            sleep(Duration::from_millis(500)).await;
+            let current = pending().await?;
+            if let Some(code) = current["codes"]
+                .as_array()
+                .and_then(|codes| {
+                    codes.iter().find(|item| {
+                        !prior["codes"]
+                            .as_array()
+                            .is_some_and(|old| old.contains(item))
+                    })
+                })
+                .and_then(Value::as_str)
+            {
+                break crate::security::web::normalize(code)?;
+            }
+        };
+        print!("Confirm code {code} matches browser [Enter to approve / Ctrl+C to cancel] ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        ensure!(
+            io::stdin().read_line(&mut line)? > 0 && matches!(line.as_str(), "\n" | "\r\n"),
+            "未确认配对。"
+        );
+        code
+    } else {
+        crate::security::web::normalize(&opts.pos[0])?
+    };
+    let result = client
+        .admin("/api/web-auth/approve", &serde_json::json!({"code":code}))
+        .await?;
+    ensure!(result["ok"] == true, "未确认配对。");
+    println!("Read-only access approved.");
+    Ok(())
 }
 
 fn printable(text: &str, limit: usize) -> String {
@@ -469,7 +540,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let start = matches!(command, "up" | "restart");
     let mut strings = vec!["port", "data-dir", "workspace"];
     if start {
-        strings.push("stale-seconds");
+        strings.extend(["stale-seconds", "privacy"]);
     }
     let options = Args::parse(
         args,
@@ -487,13 +558,19 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         let message = "--stale-seconds 须为正整数，--open 和 --no-open 互斥。";
         let stale = stale_seconds(options.get("stale-seconds")).context(message)?;
         ensure!(!(options.has("open") && options.has("no-open")), message);
-        if command == "restart" && get_health(&endpoint).await?.is_some() {
-            stop(&endpoint).await?;
+        let env_policy = env::var("SITREPD_PRIVACY").ok();
+        let policy = options.get("privacy").or(env_policy.as_deref());
+        ensure!(
+            matches!(policy, None | Some("standard" | "strict" | "minimal")),
+            "Invalid --privacy"
+        );
+        if command == "restart" {
+            stop(&endpoint, true).await?;
         }
-        print_health(&ensure_with_stale(&endpoint, stale).await?);
+        print_health(&ensure_with_stale(&endpoint, stale, policy).await?);
         show_dashboard(&address, options.has("open"));
     } else {
-        stop(&endpoint).await?;
+        stop(&endpoint, false).await?;
         println!("Sitrepd 已离线 · {address}");
     }
     Ok(())
@@ -537,6 +614,12 @@ mod tests {
             port: 1111,
             data_dir: dir.path().to_owned(),
         };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        auth::prepare_dir(dir.path()).unwrap();
         let path = dir.path().join("daemon.json");
         let old = Registration::new(&endpoint, "2025-01-01T00:00:00.000Z").unwrap();
         let new = Registration::new(&endpoint, "2025-01-01T00:00:00.001Z").unwrap();

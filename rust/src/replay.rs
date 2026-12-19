@@ -1,4 +1,5 @@
-//! Both demos and external NDJSON go through a real, independent MCP process.
+//! External NDJSON uses a real MCP process. Only bundled fixtures are
+//! seeded in-process, before accepting connections.
 use crate::{
     args::Args,
     config::Endpoint,
@@ -14,26 +15,20 @@ use std::{
     io::{BufRead, BufReader},
 };
 
-pub async fn seed(ep: &Endpoint, english: bool) -> Result<()> {
-    const EN: &str = include_str!("../../demo/project-en.ndjson");
-    if english {
-        replay(ep, EN.as_bytes(), 1, None).await
+pub fn seed(store: &mut crate::store::Store, english: bool) -> Result<()> {
+    let reports = if english {
+        include_str!("../../demo/project-en.ndjson")
     } else {
-        replay(
-            ep,
-            include_bytes!("../../demo/fusion.ndjson").as_slice(),
-            1,
-            None,
+        concat!(
+            include_str!("../../demo/fusion.ndjson"),
+            "\n",
+            include_str!("../../demo/project-zh.ndjson")
         )
-        .await?;
-        replay(
-            ep,
-            include_bytes!("../../demo/project-zh.ndjson").as_slice(),
-            1,
-            None,
-        )
-        .await
+    };
+    for line in reports.lines().filter(|s| !s.trim().is_empty()) {
+        store.report(&serde_json::from_str(line)?)?;
     }
+    Ok(())
 }
 
 pub async fn run(argv: &[String]) -> Result<()> {
