@@ -4,15 +4,15 @@ English | [简体中文](zh/cli.md)
 
 Both the CLI and the MCP stdio adapter send events to one local HTTP service per data directory on `127.0.0.1` and authenticate writes with `write.token`. The CLI can resolve the target task from a workspace pointer. MCP `report_event` and `get_task` require an explicit `task_id`. The [task tools](protocol.md) `report_update` and `get_handoff` also accept an explicit `workspace` bound to a task on the same service.
 
-For host setup (Claude Code, Codex CLI, and Antigravity), see [Host Setup & Agent Workflow](hosts.md). For managed daemon operations, security, and backup procedures, see [Daemon, Security & Storage](operations.md). For wire schemas and HTTP/error codes, see [Event Protocol v1](protocol.md).
+For the built-in adapters and `--generic` setup, see [Host Setup & Agent Workflow](hosts.md). For managed daemon operations, security, and backup procedures, see [Daemon, Security & Storage](operations.md). For wire schemas and HTTP/error codes, see [Event Protocol v1](protocol.md).
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
 | `sitrepd up` / `restart` / `status` / `down` | Start a managed daemon or reuse a matching service, restart a verified managed daemon (or start when offline), inspect status with version and build fingerprint notices, or stop only the managed instance. |
-| `sitrepd install-skill [--all\|--claude\|--codex\|--agy] [--project <dir>]` | Sync only the bundled `agent-report` Skill. The default is all three hosts. `--agy` targets `~/.gemini/config/skills/agent-report/SKILL.md`. With `--project <dir>`, Codex and Antigravity share `.agents/skills/agent-report/SKILL.md`, written and printed once. `start --project <name>` takes a logical project name. |
-| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--dry-run]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). `--agents` and `--agy` select `AGENTS.md` once. `--claude` selects `CLAUDE.md`. `--dry-run` previews the edits. `init` never binds a task or enables tracking. |
+| `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <dir>]` | Sync only the bundled `agent-report` Skill. The default is all three hosts. `--agy` targets `~/.gemini/config/skills/agent-report/SKILL.md`. With `--project <dir>`, Codex, Antigravity and Generic share `.agents/skills/agent-report/SKILL.md`, written and printed once. Globally, Generic shares `~/.agents/skills/agent-report/SKILL.md` with Codex. `start --project <name>` takes a logical project name. |
+| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). `--agents`, `--agy` and `--generic` select `AGENTS.md` once. `--claude` selects `CLAUDE.md`. `--dry-run` previews the edits. `init` never binds a task or enables tracking. |
 | `sitrepd start <text> --next <step> [--task <id>] [--project <name>] [--parent-task <task_id>] [--actor <name>] [--subtopic <stage>] [--no-bind] [--open]` | Start the service on demand, ignore `SITREPD_TASK` and generate a new task ID unless `--task` is given, optionally attach `--project` / `--parent-task`, and bind `.sitrepd/current.json`. Pass `--no-bind` with a new `--task` for parallel tasks. |
 | `sitrepd use <task_id> [--actor <name>] [--subtopic <stage>]` | Bind the workspace pointer `.sitrepd/current.json` to an existing task and remember its `project`. |
 | `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` | Verify the binding against `--port` and `--data-dir` (when given) and remove only the validated `.sitrepd/current.json` pointer; keeps project rules, service data, history, and task state intact. |
@@ -29,7 +29,7 @@ For host setup (Claude Code, Codex CLI, and Antigravity), see [Host Setup & Agen
 Project tracking stores opt-in settings in `.sitrepd/config.json` (version 1 with `enabled`, optional `project`, `port`, and absolute `data_dir`) at the nearest Git root, or in the selected directory outside Git. Each worktree maintains its own config and `.sitrepd/current.json` binding, and `/.sitrepd/` is added to the Git common directory `info/exclude`.
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
@@ -40,6 +40,10 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 `sitrepd enable` writes `.sitrepd/config.json` and updates the same rules as `init` without creating a task or starting the service. Preview with `sitrepd enable --dry-run`. To refresh instructions alone, preview `sitrepd init --dry-run`, then run `sitrepd init`.
 
 `--hooks` installs or updates [lifecycle reminders](hosts.md#project-setup-and-lifecycle-hooks) for all three hosts by default. Use `--agents` for Codex CLI, `--claude` for Claude Code, or `--agy` for Antigravity. For Antigravity reports, use `--actor agy`.
+
+Passing only `--generic` to `init`, `enable` or `install-skill` excludes the three default hosts. Combined selectors process and print each shared path once. `sitrepd enable --generic --hooks` succeeds with a notice, uses project instructions and leaves hook settings untouched. For MCP, configure `sitrepd mcp` over stdio manually.
+
+`sitrepd doctor --json` lists each host's instruction file, Skill directories, MCP setup, hook support and status, and session capabilities under `adapters`. For Generic, `adapters.generic.hook_status` is `unsupported` and `adapters.generic.mcp.kind` is `manual_stdio`. The existing `instructions`, `hooks` and `hook_checkpoints` maps are unchanged.
 
 `sitrepd enable --hooks --agy` manages the `sitrepd` entry in `.agents/hooks.json`. Antigravity runs `SessionStart` from `.agents`, so `--workspace ..` selects the project even outside Git. The hook returns fixed text in `injectSteps[0].systemMessage.systemMessage` or `{}` if tracking is off, unconfigured, or the pointer is invalid. A `Stop` reminder would force another model turn, so Sitrepd omits it. In `sitrepd doctor --json`, check `hooks.agy` and the sole `session-start` entry in `hook_checkpoints.agy`.
 

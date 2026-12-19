@@ -1,11 +1,84 @@
 //! Read-only inspection. An offline service cannot prove that a binding is
 //! stale. Host configuration also cannot prove a hook has been trusted.
 use crate::{
-    args::Args, client::Client, commands, config::BUILD, daemon, hooks, project, resume, tracking,
-    workspace,
+    adapter::AdapterRegistry, args::Args, client::Client, commands, config::BUILD, daemon, hooks,
+    project, resume, tracking, workspace,
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+use std::path::Path;
+
+struct HostReport {
+    instructions: Value,
+    instruction_line: String,
+    hooks: Value,
+    hook_checkpoints: Value,
+    adapters: Value,
+}
+
+fn inspect_hosts(
+    registry: &AdapterRegistry,
+    root: &Path,
+    enabled: bool,
+    ws: &str,
+    tips: &mut Vec<&'static str>,
+    repairs: &mut Vec<String>,
+) -> HostReport {
+    let mut instructions = json!({});
+    let mut lines = Vec::new();
+    let mut outdated = false;
+    for target in registry.instructions(registry.hosts()) {
+        let (flag, file) = (target.flag, target.file);
+        let fence = tracking::instruction_status(&root.join(file));
+        instructions[flag] = fence.into();
+        lines.push(format!("{file} {fence}"));
+        if fence != "current" {
+            repairs.push(format!("sitrepd init --{flag} --dry-run{ws}"));
+        }
+        if fence == "outdated" {
+            outdated = true;
+            repairs.push(format!("sitrepd init --{flag}{ws}"));
+        }
+    }
+    if outdated {
+        tips.push("Preview the outdated instructions, then run sitrepd init without --dry-run to update only the fence. Use sitrepd enable to also enable project tracking.");
+    }
+
+    let (hooks, hook_checkpoints) = hooks::statuses(root, registry);
+    let mut adapters = json!({});
+    let mut fallback = false;
+    for host in registry.hosts() {
+        let name = host.name();
+        let caps = host.capabilities();
+        let status = hooks[name].as_str().unwrap_or("unsupported");
+        if enabled && status == "outdated" {
+            let flag = host.project_flag();
+            repairs.push(format!("sitrepd enable --hooks --{flag} --dry-run{ws}"));
+        }
+        tips.extend(host.doctor_tips(status));
+        fallback |= status == "fallback";
+        adapters[name] = json!({
+            "instruction_file": caps.instruction_file,
+            "skill_project_dir": caps.skill_project_dir,
+            "skill_global_dir": caps.skill_global_dir,
+            "mcp": caps.mcp,
+            "hooks_supported": caps.hooks.is_some(),
+            "hook_status": status,
+            "session_id_supported": caps.session_id.is_some(),
+            "native_session": caps.native_session,
+        });
+    }
+    if fallback {
+        tips.push("Check host settings and permissions. Use project instructions when hooks are unavailable.");
+    }
+    HostReport {
+        instructions,
+        instruction_line: lines.join(" · "),
+        hooks,
+        hook_checkpoints,
+        adapters,
+    }
+}
 
 pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut args = args.to_vec();
@@ -98,33 +171,20 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     if validity == "invalid" || validity == "missing" {
         tips.push("To recover a binding, verify the intended task ID and use sitrepd use with its endpoint.");
     }
-    let agents = tracking::instruction_status(&root.join("AGENTS.md"));
-    let claude = tracking::instruction_status(&root.join("CLAUDE.md"));
-    let (hooks, hook_checkpoints) = hooks::statuses(&root);
-    if [agents, claude].contains(&"outdated") {
-        tips.push("Preview the outdated instructions, then run sitrepd init without --dry-run to update only the fence. Use sitrepd enable to also enable project tracking.");
-    }
-    for (fence, flag) in [(agents, "agents"), (claude, "claude")] {
-        if fence != "current" {
-            repairs.push(format!("sitrepd init --{flag} --dry-run{ws}"));
-        }
-        if fence == "outdated" {
-            repairs.push(format!("sitrepd init --{flag}{ws}"));
-        }
-    }
-    for (host, flag) in [("codex", "agents"), ("claude", "claude"), ("agy", "agy")] {
-        if hooks[host] == "outdated" && state == "enabled" {
-            repairs.push(format!("sitrepd enable --hooks --{flag} --dry-run{ws}"));
-        }
-    }
-    if hooks["agy"] != "missing" {
-        tips.push(
-            "Antigravity uses SessionStart only. A Stop reminder would force another model turn.",
-        );
-    }
-    if hooks["codex"] == "fallback" || hooks["claude"] == "fallback" || hooks["agy"] == "fallback" {
-        tips.push("Check host settings and permissions. Use project instructions when hooks are unavailable.");
-    }
+    let HostReport {
+        instructions,
+        instruction_line,
+        hooks,
+        hook_checkpoints,
+        adapters,
+    } = inspect_hosts(
+        &AdapterRegistry::builtin(),
+        &root,
+        state == "enabled",
+        &ws,
+        &mut tips,
+        &mut repairs,
+    );
     if state == "disabled" || state == "not_enabled" {
         repairs.push(format!("sitrepd enable --dry-run{ws}"));
     }
@@ -140,7 +200,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             "service":{"state":service,"port":ep.port,"data_dir":ep.data_dir,
                 "version":health.map(|h|&h["version"]),"build":health.map(|h|&h["build"]),
                 "version_matches":version,"build_matches":build},
-            "instructions":{"agents":agents,"claude":claude},"hooks":hooks,"hook_checkpoints":hook_checkpoints,
+            "instructions":instructions,"adapters":adapters,"hooks":hooks,"hook_checkpoints":hook_checkpoints,
             "diagnostics":tips,"commands":repairs});
         println!("{report}");
         return Ok(());
@@ -169,7 +229,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         status.unwrap_or("-"),
         pointer_path.display()
     );
-    println!("AGENTS.md {agents} · CLAUDE.md {claude}\nHook {hooks}\n{hook_checkpoints}");
+    println!("{instruction_line}\nHook {hooks}\n{hook_checkpoints}");
     for tip in tips {
         println!("{tip}");
     }
@@ -184,4 +244,117 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         info?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::{
+        Capabilities, HookCapability, HookDriver, HostAdapter, HostId, McpSupport, Selection,
+    };
+
+    #[test]
+    fn generic_enable_uses_instructions_without_hooks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        // macOS may expose its temporary directory through /var -> /private/var.
+        let root = &temp.path().canonicalize()?;
+        project::configure(
+            true,
+            &[
+                "--workspace".into(),
+                root.to_str().unwrap().into(),
+                "--generic".into(),
+                "--hooks".into(),
+            ],
+        )?;
+        assert!(project::read(root)?.unwrap().enabled);
+        assert_eq!(std::fs::read_dir(root)?.count(), 2);
+        let report = inspect_hosts(
+            &AdapterRegistry::builtin(),
+            root,
+            true,
+            "",
+            &mut vec![],
+            &mut vec![],
+        );
+        assert_eq!(
+            report.instructions,
+            json!({"agents":"current", "claude":"missing"})
+        );
+        let generic = &report.adapters["generic"];
+        assert_eq!(generic["hook_status"], "unsupported");
+        assert_eq!(generic["hooks_supported"], false);
+        assert_eq!(generic["mcp"]["kind"], "manual_stdio");
+        assert_eq!(generic["session_id_supported"], false);
+        assert!(report.hooks.get("generic").is_none());
+        assert!(report.hook_checkpoints.get("generic").is_none());
+        Ok(())
+    }
+
+    struct Mock;
+    impl HostAdapter for Mock {
+        fn id(&self) -> HostId {
+            HostId::Generic
+        }
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                instruction_file: "MOCK.md",
+                skill_project_dir: ".project-skills",
+                skill_global_dir: ".global-skills",
+                mcp: McpSupport::ManualStdio,
+                hooks: Some(HookCapability {
+                    config_path: ".mock/settings.json",
+                    private_git_exclude: None,
+                    checkpoints: &["session-start", "resume", "compact", "stop"],
+                }),
+                session_id: None,
+                native_session: Default::default(),
+            }
+        }
+        fn hooks(&self) -> Option<&dyn HookDriver> {
+            // Reuse the grouped format with an independent path.
+            AdapterRegistry::builtin()
+                .hook(None)
+                .map(|(_, driver)| driver)
+        }
+        fn doctor_tips(&self, _status: &str) -> Vec<&'static str> {
+            vec!["Mock tip"]
+        }
+    }
+
+    #[test]
+    fn registered_host_drives_plans_hooks_and_diagnostics() -> Result<()> {
+        let registry = AdapterRegistry::new(&[&Mock]);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let flags = ["--mock".to_owned()];
+        let project = registry.parse(Selection::Project, &flags, &[], &[])?;
+        let hosts = registry.select(Selection::Project, &project);
+        tracking::instructions(root, &registry.instructions(&hosts), false, false)?;
+        assert!(root.join("MOCK.md").is_file());
+
+        let skill = registry.parse(Selection::Skill, &flags, &[], &[])?;
+        assert_eq!(registry.skill_dirs(&skill), [".global-skills"]);
+        let args = ["--mock", "--project", "."].map(String::from);
+        let skill = registry.parse(Selection::Skill, &args, &["project"], &[])?;
+        assert_eq!(registry.skill_dirs(&skill), [".project-skills"]);
+
+        let (cap, driver) = registry.hook(Some("mock")).unwrap();
+        assert!(driver.reminder("resume", true).is_some());
+        hooks::configure(root, &hosts, true, false);
+        assert!(root.join(cap.config_path).is_file());
+        let mut tips = vec![];
+        let report = inspect_hosts(&registry, root, true, "", &mut tips, &mut vec![]);
+        assert_eq!(report.instructions, json!({"mock":"current"}));
+        assert_eq!(report.adapters["mock"]["hook_status"], "installed");
+        assert_eq!(
+            report.adapters["mock"]["skill_project_dir"],
+            ".project-skills"
+        );
+        assert_eq!(tips, ["Mock tip"]);
+        Ok(())
+    }
 }

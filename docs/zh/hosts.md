@@ -1,6 +1,6 @@
 [English](../hosts.md) | 简体中文
 
-# 在 Claude Code、Codex CLI 和 Antigravity 中接入 Sitrepd
+# 在 Agent 宿主中接入 Sitrepd
 
 在同一台开发机上，用同一个系统账户运行 Sitrepd 和宿主 CLI。主 Agent 与子 Agent 都可以通过 CLI 或 stdio MCP 适配器主动上报。两种方式都将简报发送到 `127.0.0.1` 上的同一个 HTTP 服务，由该服务用 `write.token` 验证写入请求并独占 SQLite 写入。内嵌的 Web 画布只读。能从本机访问服务的用户都能读取简报，请勿在简报中包含密钥等敏感信息。
 
@@ -37,6 +37,22 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 ```
 
 保持隧道连接，打开[本地画布](http://127.0.0.1:4317/)。若使用自定义端口，请同时替换隧道两端和浏览器地址中的端口，以通过 HTTP `Host` 校验。
+
+## 其他宿主（`--generic`）
+
+Sitrepd 内置四个宿主适配器，分别声明项目指令文件、Skill 路径、MCP 配置方式和可选的 Hook 驱动。默认选择 Codex CLI、Claude Code 和 Antigravity。若其他宿主会读取 `AGENTS.md`，可单独指定 `--generic`。
+
+运行 `sitrepd init --generic` 仅刷新托管指令。要预览并启用项目追踪，请在项目根目录依次运行以下命令。
+
+```sh
+sitrepd enable --generic --dry-run
+sitrepd enable --generic
+sitrepd doctor --json
+```
+
+若宿主支持 Skill，运行 `sitrepd install-skill --generic --project .` 同步项目内的 `.agents/skills/agent-report/SKILL.md`。省略 `--project .` 则同步到用户主目录下的同一路径。开启新会话以加载指令。
+
+`sitrepd enable --generic --hooks` 会给出提示并成功退出，保留现有 Hook 设置。Agent 按项目指令通过 CLI 或 MCP 主动上报。如需 MCP，请在宿主中手动配置，通过 stdio 启动 `sitrepd mcp`。
 
 ## 准备 MCP 适配器
 
@@ -109,8 +125,8 @@ SITREPD_AUTO_START = "1"
 sitrepd install-skill --all
 ```
 
-- **宿主筛选** — `sitrepd install-skill` 默认使用 `--all`。可用 `--claude`、`--codex`、`--agy` 选择一个或多个宿主。
-- **项目级目录** — 指定 `--project <目录>` 时，Claude Code 使用 `<目录>/.claude/skills/agent-report/SKILL.md`。Codex CLI 与 Antigravity 共用 `<目录>/.agents/skills/agent-report/SKILL.md`，同时选中时只写入和输出一次。`sitrepd start --project <项目名>` 使用逻辑项目名。
+- **宿主筛选** — `sitrepd install-skill` 默认使用 `--all`。可用 `--claude`、`--codex`、`--agy`、`--generic` 选择一个或多个宿主。
+- **项目级目录** — 指定 `--project <目录>` 时，Claude Code 使用 `<目录>/.claude/skills/agent-report/SKILL.md`。Codex CLI、Antigravity 和 Generic 共用 `<目录>/.agents/skills/agent-report/SKILL.md`，同一路径只写入和输出一次。`sitrepd start --project <项目名>` 使用逻辑项目名。
 - **安全更新** — 命令按目标显示 `installed`、`updated` 或 `up-to-date`。`install-skill` 仅安装或更新同名 `SKILL.md` 文件，不改动其他 Skill、宿主配置或项目指令（`AGENTS.md` / `CLAUDE.md`），也不会启动追踪。
 
 | 宿主 | MCP 配置文件 | 全局 [Skill](../../skills/agent-report/SKILL.md) 路径 | 使用 Skill |
@@ -172,12 +188,12 @@ Antigravity 从 `.agents` 目录运行 `sitrepd hook session-start --host agy --
 ### 初始化项目指令（`sitrepd init`）
 
 ```sh
-sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--dry-run]
+sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run]
 ```
 
 - **目录定位** — 从 `--workspace <目录>` 或当前目录向上寻找最近的 Git 根目录。无 Git 仓库时使用所选目录。
 - **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令。已有围栏须重新运行 `sitrepd init` 以更新为当前项目追踪规则。命令跳过已最新内容并保留文件其余规则。`--dry-run` 仅输出路径和内容不写盘。
-- **宿主筛选** — Antigravity 向上查找 `AGENTS.md` 和 `GEMINI.md` 直到仓库根目录，并按路径去重。`init` 和 `enable` 中的 `--agents` 与 `--agy` 共同使用 `AGENTS.md`，即使同时指定也只处理一次，不新建 `GEMINI.md`。`--claude` 选择 `CLAUDE.md`。
+- **宿主筛选** — Antigravity 向上查找 `AGENTS.md` 和 `GEMINI.md` 直到仓库根目录，并按路径去重。`init` 和 `enable` 中的 `--agents`、`--agy` 和 `--generic` 共同使用 `AGENTS.md`，即使同时指定也只处理一次，不新建 `GEMINI.md`。`--claude` 选择 `CLAUDE.md`。
 - **文件归属与边界** — `AGENTS.md` 和 `CLAUDE.md` 属于项目文件，是否提交由用户自行决定。`init` 不会创建 `.sitrepd/current.json` 指针或开始追踪，`install-skill` 仅安装 Skill。
 
 ### 跨 Agent 接力、续单与随时停报

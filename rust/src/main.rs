@@ -1,3 +1,4 @@
+mod adapter;
 mod args;
 mod assets;
 mod begin;
@@ -20,17 +21,22 @@ mod workspace;
 
 const USAGE: &str = include_str!("usage.txt");
 
+fn dispatch(argv: &[String]) -> (&str, &[String]) {
+    match argv.split_first() {
+        Some((s, _)) if s == "--help" || s == "-h" => ("--help", &[]),
+        Some((cmd, rest)) if !cmd.starts_with('-') => (cmd, rest),
+        _ => ("serve", argv),
+    }
+}
+
 async fn run() -> anyhow::Result<()> {
     let argv = std::env::args().skip(1).collect::<Vec<_>>();
-    let (command, args) = match argv.split_first() {
-        Some((s, _)) if s == "--help" || s == "-h" => {
-            print!("{USAGE}");
-            return Ok(());
-        }
-        Some((cmd, rest)) if !cmd.starts_with('-') => (cmd.as_str(), rest),
-        _ => ("serve", argv.as_slice()),
-    };
+    let (command, args) = dispatch(&argv);
     match command {
+        "--help" => {
+            print!("{USAGE}");
+            Ok(())
+        }
         "hook" => {
             hooks::run(args);
             Ok(())
@@ -48,6 +54,15 @@ async fn run() -> anyhow::Result<()> {
         }
         _ => anyhow::bail!("{USAGE}"),
     }
+}
+
+#[test]
+fn bare_sitrepd_dispatches_to_serve() {
+    let (command, args) = dispatch(&[]);
+    assert_eq!(command, "serve");
+    assert!(args.is_empty());
+    let flags = ["--temp".to_owned()];
+    assert_eq!(dispatch(&flags), ("serve", flags.as_slice()));
 }
 
 #[tokio::main(worker_threads = 2)]
