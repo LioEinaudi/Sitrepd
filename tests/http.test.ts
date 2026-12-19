@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
-import { request, type IncomingMessage } from 'node:http';
+import { Agent, request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
@@ -15,6 +15,7 @@ const first = {
 };
 const endpoint = '/api/tasks/http%3Ademo';
 type Options = {
+  agent?: Agent;
   headers?: Record<string, string | string[] | undefined>;
   body?: string | Buffer | Buffer[];
   auth?: 'missing' | 'wrong' | Scope;
@@ -32,7 +33,7 @@ async function serviceFor(t: TestContext) {
   const wrong = (token[0] === '0' ? '1' : '0') + token.slice(1);
 
   // Use node:http so tests can set the actual Host header and send chunked bodies.
-  async function send(path: string, status = 200, { headers, body, auth }: Options = {}) {
+  async function send(path: string, status = 200, { headers, body, auth, agent }: Options = {}) {
     const outgoing: Record<string, string> = {};
     if (body !== undefined) {
       outgoing['content-type'] = 'application/json; charset=utf-8';
@@ -43,7 +44,7 @@ async function serviceFor(t: TestContext) {
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request({
         hostname: '127.0.0.1', port, path, method: body === undefined ? 'GET' : 'POST',
-        headers: { ...outgoing, ...headers }, agent: false, timeout: 5000,
+        headers: { ...outgoing, ...headers }, agent: agent ?? false, timeout: 5000,
       }, resolve);
       req.on('error', () => reject(new Error('本机 HTTP 请求失败')));
       req.on('timeout', () => req.destroy());
@@ -54,6 +55,7 @@ async function serviceFor(t: TestContext) {
         req.end(body);
       }
     });
+    const socket = response.socket;
     const content = await text(response);
     // Check before parsing, logging or comparing responses. Never print credentials.
     const leaked = [wrong, ...scopes.map(scope => readToken(dataDir, scope))]
@@ -67,7 +69,7 @@ async function serviceFor(t: TestContext) {
     assert.equal(response.headers['cross-origin-resource-policy'], 'same-origin');
     assert.equal(response.headers['content-security-policy'],
       "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-    return { content, headers: response.headers };
+    return { content, headers: response.headers, socket };
   }
   async function json(path: string, status = 200, options: Options = {}) {
     const reply = await send(path, status, options);
@@ -149,6 +151,20 @@ test('画布入口与各前端模块保留同源限制，网页无法获取凭�
     '/sitrepd.sqlite', '/sitrepd.sqlite-wal', '/sitrepd.sqlite-shm',
     '/src/config.js', '/server.js', '/package.json', '/../write.token',
   ]) await send(path, 404);
+});
+
+test('pending and revocation drain bounded bodies for HTTP connection reuse', async t => {
+  const { send } = await serviceFor(t);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const post = (path: string, body: Options['body'], status = 200) =>
+    send('/api/web-auth/' + path, status, { auth: 'admin', agent, body });
+  const first = await post('pending', '{}');
+  const second = await post('revoke-all', [Buffer.from('{}')]);
+  const last = await post('pending', '');
+  assert.ok(first.socket && first.socket === second.socket && second.socket === last.socket);
+  await post('pending', ' '.repeat(16385), 413);
+  await post('revoke-all', [Buffer.alloc(16385)], 413);
 });
 
 const adminPosts = ['/api/shutdown', '/api/web-auth/approve', '/api/web-auth/pending',

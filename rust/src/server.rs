@@ -124,6 +124,22 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
     Ok(())
 }
 
+async fn bounded_body(request: Request) -> Result<axum::body::Bytes, AppError> {
+    let too_large = || AppError::new(413, "PAYLOAD_TOO_LARGE", "单条简报不能超过 16 KiB");
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+        .is_some_and(|n| n > MAX_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    timeout(REQUEST_TIMEOUT, to_bytes(request.into_body(), MAX_BYTES))
+        .await
+        .map_err(|_| AppError::new(408, "REQUEST_TIMEOUT", "请求超时"))?
+        .map_err(|_| too_large())
+}
+
 async fn json_body(request: Request) -> Result<Value, AppError> {
     let media_type = request
         .headers()
@@ -138,19 +154,7 @@ async fn json_body(request: Request) -> Result<Value, AppError> {
             "仅接受 application/json",
         ));
     }
-    let too_large = || AppError::new(413, "PAYLOAD_TOO_LARGE", "单条简报不能超过 16 KiB");
-    if request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_BYTES as u64)
-    {
-        return Err(too_large());
-    }
-    let bytes = timeout(REQUEST_TIMEOUT, to_bytes(request.into_body(), MAX_BYTES))
-        .await
-        .map_err(|_| AppError::new(408, "REQUEST_TIMEOUT", "请求超时"))?
-        .map_err(|_| too_large())?;
+    let bytes = bounded_body(request).await?;
     // TextDecoder('utf-8', { fatal: true }) accepts a leading BOM.
     let value: Value =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
@@ -341,6 +345,9 @@ impl Server {
                 let body = if path == "/api/web-auth/approve" {
                     json_body(req).await?
                 } else {
+                    // Even empty administrative commands can carry a JSON
+                    // body. Finish reading it before reusing the connection.
+                    bounded_body(req).await?;
                     Value::Null
                 };
                 return Ok(json_response(

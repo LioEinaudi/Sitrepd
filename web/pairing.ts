@@ -2,13 +2,10 @@ import { t } from './i18n.js';
 import { icon } from './ui.js';
 
 const byId = (id: string) => document.getElementById(id)!;
-const card = byId('pairing');
-const challenge = byId('pair-challenge');
-const command = byId('pair-command');
-const code = byId('pair-code');
-const time = byId('pair-time');
-const refresh = document.querySelector<HTMLButtonElement>('#pair-refresh')!;
-const logout = byId('lock');
+export function pairCommand(code: string, address: Pick<Location, 'port' | 'protocol'>) {
+  const port = address.port || (address.protocol === 'https:' ? '443' : '80');
+  return 'sitrepd pair ' + code + (port === '4317' ? '' : ' --port ' + port);
+}
 
 function proofHeaders(proof?: string): Record<string, string> {
   return proof ? { 'X-Sitrepd-Tab': proof } : {};
@@ -23,6 +20,14 @@ function post(action: 'start' | 'poll' | 'logout', signal: AbortSignal, proof?: 
 }
 
 export function setupPairing(clear: () => void, resume: () => void) {
+  const card = byId('pairing');
+  const challenge = byId('pair-challenge');
+  const command = byId('pair-command');
+  const code = byId('pair-code');
+  const time = byId('pair-time');
+  const refresh = document.querySelector<HTMLButtonElement>('#pair-refresh')!;
+  const logout = byId('lock');
+
   // The cookie is shared across ports. Keep its second factor in this tab only.
   let session: string | undefined;
   let attempt: AbortController | undefined;
@@ -60,8 +65,7 @@ export function setupPairing(clear: () => void, resume: () => void) {
       if (signal.aborted) return;
       const deadline = Date.now() + data.expires_in * 1000;
       code.textContent = data.code;
-      command.textContent = 'sitrepd pair ' + data.code +
-        (location.port && location.port !== '4317' ? ' --port ' + location.port : '');
+      command.textContent = pairCommand(data.code, location);
       challenge.hidden = false;
       status = () => '';
       translate();

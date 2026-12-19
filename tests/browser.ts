@@ -53,7 +53,7 @@ async function setup(t: TestContext, staleSeconds = 1800, demo = true) {
     await code.waitFor();
     const value = await code.innerText();
     assert.match(value, /^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$/);
-    await promisify(execFile)(executable, ['pair', value, '--port', String(port), '--data-dir', dataDir],
+    await promisify(execFile)(executable, ['pair', value.toLowerCase().replace('-', ''), '--port', String(port), '--data-dir', dataDir],
       { cwd: dataDir, windowsHide: true, timeout: 15_000, env: {
         HOME: dataDir, USERPROFILE: dataDir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       } });

@@ -1,3 +1,4 @@
+import { pairCommand } from '../web/pairing.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -188,4 +189,13 @@ test('startup rejects shared, linked, and malformed credentials without replacin
   await writeFile(path, 'invalid', { mode: 0o600 });
   await assert.rejects(cli('up'));
   assert.equal(await readFile(path, 'utf8'), 'invalid');
+});
+
+test('pair commands include explicit and implicit browser ports except the CLI default', () => {
+  for (const [origin, suffix] of [
+    ['http://127.0.0.1/', ' --port 80'], ['https://127.0.0.1/', ' --port 443'],
+    ['http://127.0.0.1:4317/', ''], ['http://127.0.0.1:5180/', ' --port 5180'],
+  ]) {
+    assert.equal(pairCommand('K7M-4Q2', new URL(origin)), 'sitrepd pair K7M-4Q2' + suffix);
+  }
 });

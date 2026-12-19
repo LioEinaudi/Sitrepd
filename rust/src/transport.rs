@@ -128,10 +128,11 @@ impl Connection {
             let mut post = Request::post(path).header("content-type", "application/json");
             if path == "/api/web-auth/approve" {
                 let read = Scope::Read.load(&endpoint.data_dir)?;
-                let code = value["code"].as_str().unwrap_or_default();
+                let code =
+                    crate::security::web::normalize(value["code"].as_str().unwrap_or_default())?;
                 post = post.header(
                     "x-sitrepd-read-proof",
-                    auth::delegation(&read, code, self.port),
+                    auth::delegation(&read, &code, self.port),
                 );
             }
             post.header("host", &self.host)
