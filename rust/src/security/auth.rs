@@ -87,7 +87,13 @@ pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     };
     verify_dir(path.parent().context("missing parent")?)?;
-    ensure!(workspace::single_file(path, &meta)?);
+    ensure!(meta.is_file());
+    read_regular(path)
+}
+
+// A managed daemon can remove its registration after the directory
+// entry check. Validate link count and permissions on the open handle.
+fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -100,22 +106,31 @@ pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let mut f = opts.open(path)?;
+    let mut f = match opts.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
     let actual = f.metadata()?;
     ensure!(actual.is_file());
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         permissions(&actual, 0o600)?;
+        if actual.nlink() == 0 {
+            return Ok(None);
+        }
         ensure!(actual.nlink() == 1);
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        ensure!(
-            actual.file_attributes() & 0x400 == 0
-                && winapi_util::file::information(&f)?.number_of_links() == 1
-        );
+        ensure!(actual.file_attributes() & 0x400 == 0);
+        let links = winapi_util::file::information(&f)?.number_of_links();
+        if links == 0 {
+            return Ok(None);
+        }
+        ensure!(links == 1);
         super::windows::verify(&f, false)?;
     }
     let mut data = Vec::new();
@@ -272,4 +287,18 @@ pub fn proof(key: &str, scope: Scope, nonce: &str, port: u16) -> String {
 }
 pub fn delegation(key: &str, code: &str, port: u16) -> String {
     mac(key, &format!("sitrepd-v2-approve:{code}:{port}"))
+}
+
+#[cfg(test)]
+#[test]
+fn missing_registration_between_metadata_check_and_open_is_absent() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("data");
+    prepare_dir(&dir)?;
+    let path = dir.join("daemon.json");
+    write_private(&path, b"{}")?;
+    ensure!(workspace::entry(&path)?.unwrap().is_file());
+    fs::remove_file(&path)?;
+    assert!(read_regular(&path)?.is_none());
+    Ok(())
 }
