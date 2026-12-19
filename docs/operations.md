@@ -59,7 +59,7 @@ Three scoped files separate local authority. `read.token` reads `/api/tasks`, `/
 
 On desktop, run `sitrepd open`, confirm the browser code matches the terminal, and press Enter. Over SSH or noninteractive shells, forward the same loopback port, open the URL, and run `sitrepd pair <CODE>` on the host within 120 seconds. Sessions last up to 12 hours or until daemon restart, and reload requires pairing.
 
-Each read requires both an `HttpOnly` cookie and `X-Sitrepd-Tab` held in tab memory. Locking the canvas revokes the session. Only a fresh `serve --temp --demo --seed` allows anonymous reads after seeding and rejects further event writes. `--demo` alone still requires authentication.
+Each read requires both an `HttpOnly` cookie and `X-Sitrepd-Tab` held in tab memory. Pair each tab separately. Locking the canvas signs out all tabs sharing that cookie. Only a fresh `serve --temp --demo --seed` allows anonymous reads after seeding and rejects further event writes. `--demo` alone still requires authentication.
 
 - Send exactly one `Host` with `127.0.0.1` or `localhost` and the service port (omit the port for HTTP port 80). If present, `Origin` must be `http://` followed by that exact host and port. A nonempty `Sec-Fetch-Site` must be `same-origin` or `none`. Duplicate origin or fetch-site headers are rejected.
 - Event and admin requests reject `Origin` and `Sec-Fetch-Site`. Browsers use same-origin JSON requests to start, poll or log out of a read-only session.

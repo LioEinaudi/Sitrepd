@@ -59,7 +59,7 @@ Sitrepd 作为单账户本地守护进程运行在 `127.0.0.1`。数据目录在
 
 桌面端运行 `sitrepd open`，确认浏览器配对码与终端一致后再按 Enter。SSH 或非交互环境下，先转发相同本地回环端口并打开链接，再在服务主机上于 120 秒内执行 `sitrepd pair <CODE>`。会话最长持续 12 小时或在守护进程重启后失效，刷新页面需重新配对。
 
-浏览器用 `HttpOnly` 会话 Cookie 和仅存于标签页内存的 `X-Sitrepd-Tab` 共同读取数据。锁定画布会撤销会话。只有全新的 `serve --temp --demo --seed` 在示例加载完成后允许匿名读取，随后拒绝事件写入。单独的 `--demo` 仍需认证。
+浏览器用 `HttpOnly` 会话 Cookie 和仅存于标签页内存的 `X-Sitrepd-Tab` 共同读取数据。各标签页需分别配对。锁定画布会让共享该 Cookie 的所有标签页退出登录。只有全新的 `serve --temp --demo --seed` 在示例加载完成后允许匿名读取，随后拒绝事件写入。单独的 `--demo` 仍需认证。
 
 - `Host` 必须有且仅有一个，值为 `127.0.0.1` 或 `localhost` 加服务端口（HTTP 端口为 80 时省略端口）。若有 `Origin`，必须为 `http://` 加上完整的 `Host` 值。非空 `Sec-Fetch-Site` 只接受 `same-origin` 或 `none`。这两个请求头均不得重复。
 - 写入事件、管理服务或策略时，服务拒绝带 `Origin` 或 `Sec-Fetch-Site` 的请求。浏览器仅可通过同源 JSON 请求开始、轮询或注销配对。

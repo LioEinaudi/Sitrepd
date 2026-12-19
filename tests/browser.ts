@@ -374,6 +374,37 @@ test('private canvas requires CLI approval, rotates both factors and forgets the
   await unread(page, 2);
 });
 
+test('a second tab pairs independently and both tabs keep reading after cookie rotation', async t => {
+  const { newPage, url, submit, approve } = await setup(t, 1800, false);
+  await submit(sample[0]);
+  const first = await newPage();
+  await node(first, 'e01').waitFor();
+  const profile = first.context();
+  const cookie = async () => (await profile.cookies()).find(c => c.name === 'sitrepd_ro_' + new URL(url).port);
+  const old = await cookie();
+  assert.ok(old?.httpOnly);
+
+  const second = await profile.newPage();
+  second.setDefaultTimeout(8500);
+  const read = second.waitForResponse(url + '/api/tasks');
+  await second.goto(url);
+  assert.equal((await read).status(), 401);
+  await second.locator('#pair-code').waitFor();
+  assert.ok(!(await second.content()).includes(sample[0].text));
+  await approve(second);
+  await node(second, 'e01').waitFor();
+  const rotated = await cookie();
+  assert.ok(rotated?.httpOnly && rotated.value !== old.value);
+  await submit(sample[1]);
+  for (const page of [first, second]) {
+    await node(page, 'e02').waitFor();
+    assert.ok(await page.locator('#pairing').isHidden());
+  }
+  await second.locator('#lock').click();
+  await first.locator('#pairing').waitFor();
+  assert.ok(!(await first.content()).includes(sample[0].text));
+});
+
 test('同源健康检查与独立窗口清单可从浏览器读取，安装图标可解码', async t => {
   const { newPage } = await setup(t);
   const page = await newPage();

@@ -77,8 +77,11 @@ impl Grant {
             expires: Instant::now() + Duration::from_secs(seconds),
         }
     }
+    fn shares_cookie(&self, cookie: &str) -> bool {
+        bool::from(self.cookie.as_bytes().ct_eq(cookie.as_bytes()))
+    }
     fn matches(&self, cookie: &str, tab: &[u8]) -> bool {
-        bool::from(self.cookie.as_bytes().ct_eq(cookie.as_bytes()) & self.tab.as_bytes().ct_eq(tab))
+        self.shares_cookie(cookie) & bool::from(self.tab.as_bytes().ct_eq(tab))
     }
 }
 struct Pending {
@@ -110,9 +113,12 @@ impl Sessions {
             .iter()
             .position(|g| g.matches(&value, tab.as_bytes()))
             .ok_or_else(locked)?;
-        let session = self.active.remove(idx);
-        if !logout {
-            self.active.push(session)
+        if logout {
+            // Clearing the shared cookie signs out every tab in this profile.
+            self.active.retain(|g| !g.shares_cookie(&value));
+        } else {
+            let session = self.active.remove(idx);
+            self.active.push(session);
         }
         Ok(())
     }
@@ -171,6 +177,15 @@ impl Sessions {
                 set(&mut response, &ro, &grant.cookie, "/api", SESSION);
                 if self.active.len() == CAPACITY {
                     self.active.remove(0);
+                }
+                // Browsers replace the cookie across tabs. Keep each previously
+                // approved tab's proof, original expiry and LRU position.
+                if let Some(old) = cookie(h, &ro) {
+                    for existing in &mut self.active {
+                        if existing.shares_cookie(&old) {
+                            existing.cookie.clone_from(&grant.cookie);
+                        }
+                    }
                 }
                 self.active.push(grant);
                 Ok(response)
@@ -270,6 +285,50 @@ mod tests {
             401
         );
         assert!(sessions.pending.is_empty() && sessions.active.is_empty());
+    }
+
+    #[test]
+    fn cookie_rotation_preserves_tab_grants_and_logout_revokes_only_that_profile() {
+        let mut sessions = Sessions::default();
+        let first = Grant::new(60);
+        let other = Grant::new(SESSION);
+        let old = headers(&first, "ro");
+        let independent = headers(&other, "ro");
+        let expires = first.expires;
+        let pending = Grant::new(PAIR);
+        let mut poll = headers(&pending, "pair");
+        poll.insert(
+            header::COOKIE,
+            format!(
+                "sitrepd_pair_1234={}; sitrepd_ro_1234={}",
+                pending.cookie, first.cookie
+            )
+            .parse()
+            .unwrap(),
+        );
+        sessions.active.extend([first, other]);
+        sessions.pending.push(Pending {
+            grant: pending,
+            code: generate(),
+            approved: true,
+        });
+        let _ = sessions.browser("/api/web-auth/poll", &poll, 1234).unwrap();
+        assert_eq!(sessions.active[0].expires, expires);
+        let second = headers(&sessions.active[2], "ro");
+        assert!(second[header::COOKIE] != old[header::COOKIE]);
+        assert!(second[TAB] != old[TAB] && second[TAB] != poll[TAB]);
+        let mut rebound = old.clone();
+        rebound.insert(header::COOKIE, second[header::COOKIE].clone());
+        assert_eq!(sessions.access(&old, 1234, false).unwrap_err().status, 401);
+        sessions.access(&rebound, 1234, false).unwrap();
+        sessions.access(&second, 1234, false).unwrap();
+        let _ = sessions
+            .browser("/api/web-auth/logout", &second, 1234)
+            .unwrap();
+        for stale in [&rebound, &second] {
+            assert_eq!(sessions.access(stale, 1234, false).unwrap_err().status, 401);
+        }
+        sessions.access(&independent, 1234, false).unwrap();
     }
 
     #[test]
