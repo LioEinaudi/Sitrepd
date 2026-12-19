@@ -79,7 +79,25 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
         }
         super::windows::directory(dir, true)?;
     }
-    verify_dir(dir)
+    verify_dir(dir)?;
+    // A restored Windows file may carry explicit access rules even inside
+    // a private directory. Validate each handle without reading log or DB
+    // contents or changing a pre-existing file's explicit permissions.
+    #[cfg(windows)]
+    for name in [
+        "sitrepd.sqlite",
+        "sitrepd.sqlite-wal",
+        "sitrepd.sqlite-shm",
+        "sitrepd.sqlite-journal",
+        "daemon.log",
+    ] {
+        let path = dir.join(name);
+        if let Some(meta) = workspace::entry(&path)? {
+            ensure!(meta.is_file());
+            drop(open_regular(&path)?);
+        }
+    }
+    Ok(())
 }
 
 pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -88,12 +106,17 @@ pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
     };
     verify_dir(path.parent().context("missing parent")?)?;
     ensure!(meta.is_file());
-    read_regular(path)
+    let Some(mut file) = open_regular(path)? else {
+        return Ok(None);
+    };
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(Some(data))
 }
 
 // A managed daemon can remove its registration after the directory
 // entry check. Validate link count and permissions on the open handle.
-fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
+fn open_regular(path: &Path) -> Result<Option<fs::File>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -106,7 +129,7 @@ fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let mut f = match opts.open(path) {
+    let f = match opts.open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
@@ -133,9 +156,7 @@ fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
         ensure!(links == 1);
         super::windows::verify(&f, false)?;
     }
-    let mut data = Vec::new();
-    f.read_to_end(&mut data)?;
-    Ok(Some(data))
+    Ok(Some(f))
 }
 
 fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
@@ -299,6 +320,40 @@ fn missing_registration_between_metadata_check_and_open_is_absent() -> Result<()
     write_private(&path, b"{}")?;
     ensure!(workspace::entry(&path)?.unwrap().is_file());
     fs::remove_file(&path)?;
-    assert!(read_regular(&path)?.is_none());
+    assert!(open_regular(&path)?.is_none());
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn restored_files_with_explicit_nonprivate_access_are_rejected_before_use() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("data");
+    prepare_dir(&dir)?;
+    let icacls = PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot")?)
+        .join("System32/icacls.exe");
+    for name in [
+        "sitrepd.sqlite",
+        "sitrepd.sqlite-wal",
+        "sitrepd.sqlite-shm",
+        "sitrepd.sqlite-journal",
+        "daemon.log",
+    ] {
+        let file = dir.join(name);
+        fs::File::create_new(&file)?;
+        // Grant an unrelated principal (Local Service) read access only to
+        // this empty fixture. A private parent cannot override the grant.
+        ensure!(
+            std::process::Command::new(&icacls)
+                .arg(&file)
+                .args(["/grant", "*S-1-5-19:R"])
+                .output()?
+                .status
+                .success()
+        );
+        assert!(prepare_dir(&dir).is_err());
+        assert_eq!(fs::metadata(&file)?.len(), 0);
+        fs::remove_file(file)?;
+    }
     Ok(())
 }
