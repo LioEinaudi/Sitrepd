@@ -68,13 +68,15 @@ export async function trial(source, work, sample) {
     HOME: dir, USERPROFILE: dir, TMP: dir, TEMP: dir, TMPDIR: dir, SSH_TTY: 'bench' };
   const cli = async (...argv) => (await run(bin, [...argv,...endpoint],
     { cwd: dir, env, windowsHide: true, timeout: 20000, maxBuffer: 16*1024*1024 })).stdout;
-  let token;
+  const credential = scope => readFileSync(join(dir, scope + '.token'), 'utf8').trim();
+  let read, report;
   const pool = new Agent({ keepAlive: true, maxSockets: 32 });
   function http(path, data, deadline = 30000) {
     const body = data && Buffer.from(JSON.stringify(data));
     return new Promise((resolve, reject) => {
       const req = request({ hostname:'127.0.0.1', port, path, method:body?'POST':'GET', agent:pool,
-        headers:body ? { 'Content-Type':'application/json', Authorization:'Bearer '+token, 'Content-Length':body.length } : {},
+        headers:body ? { 'Content-Type':'application/json', Authorization:'Bearer '+report, 'Content-Length':body.length }
+          : { Authorization:'Bearer '+read },
         timeout:deadline, ...(deadline===25 && {signal:AbortSignal.timeout(deadline)}) }, res => {
         const chunks=[];
         res.on('data', chunk=>chunks.push(chunk));
@@ -110,7 +112,8 @@ export async function trial(source, work, sample) {
     // observation, leaving the real up process and its health policy untouched.
     const ready = async () => {
       while (now()-begin < 18000) {
-        const result = await http('/api/health',null,25).catch(()=>null);
+        if (!read && existsSync(join(dir, 'read.token'))) read=credential('read');
+        const result = read && await http('/api/health/full',null,25).catch(()=>null);
         if (result?.data?.ok && result.data.data_dir===dir) return [now()-begin,result.data];
         await sleep(5);
       }
@@ -121,7 +124,7 @@ export async function trial(source, work, sample) {
     if (probe.status==='rejected') throw probe.reason;
     const [startup, health] = probe.value;
     const upMs=launch.value;
-    token=readFileSync(join(dir,'write.token'),'utf8').trim();
+    report=credential('report');
     if (sample) sampler=await monitor(health.pid);
     const metrics=await work({get,post,cli,connect,sampler});
     return { version:health.version, build:health.build, startup, upMs, ...metrics,

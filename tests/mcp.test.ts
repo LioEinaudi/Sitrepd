@@ -8,7 +8,7 @@ import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { executable, startService, getHealth, stopDaemon } from './backend.js';
+import { executable, startService, getHealth, stopDaemon, TestClient, forward, relayProof } from './backend.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 
 const start = {
@@ -43,6 +43,8 @@ test('MCP only bootstraps on opted-in writes, including the first run without a 
         env: { SITREPD_AUTO_START: option === 'env' ? '1' : '0' },
       }));
       const args = { ...start, task_id: 'bootstrap-' + option };
+      assert.equal((await client.listTools()).tools.length, 5);
+      assert.equal(await getHealth(target), null);
       const read = await client.callTool({ name: 'get_task', arguments: { task_id: args.task_id } });
       assert.equal(read.isError, true);
       assert.equal(await getHealth(target), null);
@@ -188,20 +190,20 @@ async function setup(t: TestContext, intercept: (
 ) => Promise<void> | void) {
   const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd-mcp-'));
   const service = await startService({ port: 0, dataDir });
+  const backend = new TestClient({ dataDir, port: service.port });
   const writes: string[] = [];
   const relay = createServer(async (req, res) => {
-    const url = `http://127.0.0.1:${service.port}${req.url}`;
+    if (relayProof(req, res, dataDir)) return;
     if (req.method === 'GET') {
-      const response = await fetch(url);
-      res.writeHead(response.status).end(await response.text());
+      const response = await forward(req, backend);
+      const data = await response.json();
+      if (req.url === '/api/health/full') data.port = req.socket.localPort;
+      res.writeHead(response.status).end(JSON.stringify(data));
       return;
     }
     const body = await text(req);
     writes.push(body);
-    await intercept(writes.length, res, () => fetch(url, {
-      method: 'POST', body,
-      headers: { authorization: req.headers.authorization!, 'content-type': req.headers['content-type']! },
-    }));
+    await intercept(writes.length, res, () => forward(req, backend, body));
   });
   relay.listen(0, '127.0.0.1');
   await once(relay, 'listening');

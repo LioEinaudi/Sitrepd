@@ -9,7 +9,7 @@ import { chromium, type Locator, type Page } from 'playwright';
 import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 import { noiseEvents } from './noise.js';
-import { executable } from './backend.js';
+import { executable, launch as launchService } from './backend.js';
 import type { ReportEvent } from '../web/types.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -42,12 +42,23 @@ async function launch() {
   }
 }
 
-async function setup(t: TestContext, staleSeconds = 1800) {
-  const { port, pid, clients: [client], restart, dataDir } = await mcpFixture(t, 1, { staleSeconds, demo: true });
+async function setup(t: TestContext, staleSeconds = 1800, demo = true) {
+  const { port, clients: [client], restart, dataDir } = await mcpFixture(t, 1, { staleSeconds, demo });
   const browser = await launch();
   const errors: string[] = [];
   const url = 'http://127.0.0.1:' + port;
   const detailRequests: string[] = [];
+  async function approve(page: Page) {
+    const code = page.locator('#pair-code');
+    await code.waitFor();
+    const value = await code.innerText();
+    assert.match(value, /^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$/);
+    await promisify(execFile)(executable, ['pair', value, '--port', String(port), '--data-dir', dataDir],
+      { cwd: dataDir, windowsHide: true, timeout: 15_000, env: {
+        HOME: dataDir, USERPROFILE: dataDir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      } });
+    await page.locator('#lock').waitFor();
+  }
   async function newPage(width = 1440, hasTouch = false, path = '/', locale?: string) {
     // Existing Chinese interaction scenarios start with a saved choice.
     const context = await browser.newContext({
@@ -62,11 +73,13 @@ async function setup(t: TestContext, staleSeconds = 1800) {
     page.on('request', request => {
       const target = new URL(request.url());
       if (target.pathname.startsWith('/api/tasks/')) detailRequests.push(target.pathname);
-      if (target.origin !== url || request.method() !== 'GET' || ['/no-such-file', '/missing/not-a-file'].includes(target.pathname)) {
+      const pairing = request.method() === 'POST' && /^\/api\/web-auth\/(start|poll|logout)$/.test(target.pathname);
+      if (target.origin !== url || (request.method() !== 'GET' && !pairing) || ['/no-such-file', '/missing/not-a-file'].includes(target.pathname)) {
         errors.push('浏览器请求超出只读范围或尝试加载报告中的路径');
       }
     });
     await page.goto(url + path);
+    await approve(page);
     return page;
   }
   async function submit(...events: ReportEvent[]) {
@@ -86,7 +99,7 @@ async function setup(t: TestContext, staleSeconds = 1800) {
     await browser.close();
     assert.deepEqual(errors, []);
   });
-  return { browser, url, newPage, client, restart, submit, replay, dataDir, detailRequests, pid };
+  return { browser, url, newPage, client, restart, submit, replay, dataDir, detailRequests, approve };
 }
 
 async function box(locator: Locator) {
@@ -269,28 +282,119 @@ function openProblem() {
   ];
 }
 
+test('seeded temporary demo opens directly on the canvas', async t => {
+  const { url } = await launchService(t, 'zh');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  let paired = false;
+  page.on('request', req => { if (req.url().includes('/api/web-auth/')) paired = true; });
+  await page.goto(url + '/?task=' + taskId);
+  await node(page, 'e15').waitFor();
+  assert.equal(await page.locator('.node').count(), 15);
+  assert.ok(await page.locator('#demo').isVisible());
+  assert.ok(await page.locator('#pairing, #lock').evaluateAll(items => items.every(el => el.hasAttribute('hidden'))));
+  assert.equal(paired, false);
+});
+
+test('private canvas requires CLI approval, rotates both factors and forgets the task on logout', async t => {
+  const { browser, url, submit, approve } = await setup(t, 1800, false);
+  await submit(...sample.slice(0, 2));
+  const page = await browser.newPage({ viewport: { width: 320, height: 675 } });
+  page.setDefaultTimeout(8500);
+  const requests: string[] = [];
+  page.on('request', req => requests.push(req.url()));
+  const port = new URL(url).port;
+  const start = page.waitForResponse(url + '/api/web-auth/start');
+  await page.goto(url + '/?task=' + taskId);
+  const code = page.locator('#pair-code');
+  await code.waitFor();
+  const pending = await (await start).json();
+  assert.equal(await code.innerText(), pending.code);
+  assert.equal(await page.locator('#pair-title').innerText(), 'Canvas locked');
+  assert.ok(await page.locator('#offline').isHidden());
+  assert.equal(await page.locator('.node').count(), 0);
+  assert.match(await page.locator('#pair-time').innerText(), /^[12]:\d{2}$/);
+  const card = await box(page.locator('#pairing'));
+  assert.ok(card.x >= 0 && card.right <= 320 && card.bottom <= 675);
+  await page.locator('#lang-toggle').click();
+  assert.equal(await page.locator('#pair-title').innerText(), '画布已锁定');
+  const cookie = async (name: string) => (await page.context().cookies()).find(c => c.name === 'sitrepd_' + name + '_' + port);
+  const first = await cookie('pair');
+  assert.ok(first?.httpOnly && first.sameSite === 'Strict' && first.path === '/api/web-auth');
+  const fresh = page.waitForResponse(url + '/api/web-auth/start');
+  await page.locator('#pair-refresh').click();
+  const challenge = await (await fresh).json();
+  await code.waitFor();
+  assert.equal(await code.innerText(), challenge.code);
+  const pair = await cookie('pair');
+  assert.ok(pair?.httpOnly && pair.value !== first.value && pending.tab_proof !== challenge.tab_proof);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (value: string) => sessionStorage.setItem('test:command', value) },
+    });
+  });
+  await page.locator('#pair-copy').click();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('test:command')), 'sitrepd pair ' + challenge.code + ' --port ' + port);
+  for (let i = 0; i < 3; i++) await page.waitForResponse(url + '/api/web-auth/poll');
+  assert.equal(requests.filter(path => path.includes('/api/tasks')).length, 1);
+
+  const detail = page.waitForRequest(url + '/api/tasks/' + taskId + '?after_seq=0');
+  await approve(page);
+  await unread(page, 2);
+  const proof = await (await detail).headerValue('x-sitrepd-tab');
+  const ro = await cookie('ro');
+  assert.ok(proof && /^[0-9a-f]{64}$/.test(proof) && proof !== challenge.tab_proof);
+  assert.ok(ro?.httpOnly && ro.sameSite === 'Strict' && ro.path === '/api' && ro.value !== pair.value);
+  assert.ok(!(await cookie('pair')));
+  assert.ok(!requests.some(path => /[0-9a-f]{64}/.test(path)));
+  assert.ok(await page.evaluate(() => !/[0-9a-f]{64}/.test(JSON.stringify([localStorage, sessionStorage, document.body.innerHTML]))));
+  assert.deepEqual(await page.evaluate(async () => {
+    const missing = await fetch('/api/tasks');
+    const fake = await fetch('/api/tasks', { headers: { 'X-Sitrepd-Tab': '0'.repeat(64) } });
+    const write = await fetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    return [missing.status, fake.status, write.status, (await write.json()).error.code];
+  }), [401, 401, 403, 'READ_ONLY']);
+
+  await node(page, 'e01').click();
+  await page.locator('#node-inspector').waitFor();
+  const logout = page.waitForResponse(url + '/api/web-auth/logout');
+  await page.locator('#lock').click();
+  assert.ok((await logout).ok());
+  await code.waitFor();
+  assert.ok(!(await cookie('ro')));
+  const stale = await fetch(url + '/api/tasks', { headers: { cookie: ro.name + '=' + ro.value, 'X-Sitrepd-Tab': proof } });
+  assert.equal(stale.status, 401);
+  assert.equal(await page.locator('.node, .task, .archive, .stage-frame').count(), 0);
+  assert.ok(!(await page.content()).includes(sample[0].text));
+  assert.equal(new URL(page.url()).searchParams.has('task'), false);
+  const restart = page.waitForRequest(url + '/api/tasks/' + taskId + '?after_seq=0');
+  await approve(page);
+  await restart;
+  await unread(page, 2);
+});
+
 test('同源健康检查与独立窗口清单可从浏览器读取，安装图标可解码', async t => {
-  const { newPage, dataDir, pid } = await setup(t);
+  const { newPage } = await setup(t);
   const page = await newPage();
-  const { health, instance, manifest, mime, icon } = await page.evaluate(async () => {
+  const { health, locked, manifest, mime, icon } = await page.evaluate(async () => {
     const health = await (await fetch('/api/health')).json();
-    const { instance } = await (await fetch('/api/tasks')).json();
+    const locked = await fetch('/api/tasks');
     const link = document.querySelector<HTMLLinkElement>('link[rel=manifest]')!;
     const response = await fetch(link.href);
     const manifest = await response.json();
     const image = new Image();
     image.src = new URL(manifest.icons[0].src, link.href).href;
     await image.decode();
-    return { health, instance, manifest, mime: response.headers.get('content-type'),
+    return { health, locked: locked.status, manifest, mime: response.headers.get('content-type'),
       icon: { src: image.src, width: image.naturalWidth, height: image.naturalHeight } };
   });
   const url = new URL(page.url());
   assert.equal(health.ok, true);
-  assert.equal(health.pid, pid);
-  assert.equal(health.port, Number(url.port));
-  assert.equal(health.data_dir, dataDir);
-  assert.ok(health.instance && health.instance === instance);
-  assert.ok(Number.isFinite(Date.parse(health.started_at)));
+  assert.deepEqual(Object.keys(health).sort(), ['auth_v', 'build', 'demo', 'ok', 'read_auth', 'version']);
+  assert.equal(health.auth_v, 2);
+  assert.equal(health.read_auth, true);
+  assert.equal(locked, 401);
   assert.equal(await page.locator('link[rel=manifest]').getAttribute('href'), '/manifest.webmanifest');
   assert.match(mime ?? '', /^application\/manifest\+json/);
   assert.equal(manifest.name, 'Sitrepd · 任务画布');
@@ -305,7 +409,7 @@ test('同源健康检查与独立窗口清单可从浏览器读取，安装图�
 });
 
 test('深链接优先选中指定任务并展示全图，切换任务替换 URL 且不重载', async t => {
-  const { newPage, submit } = await setup(t);
+  const { newPage, submit, approve } = await setup(t);
   const active = 'docs:active';
   await submit(...sample, { ...sample[0], task_id: active });
   const page = await newPage(1440, false, '/?source=cli&task=' + taskId + '#canvas');
@@ -327,9 +431,11 @@ test('深链接优先选中指定任务并展示全图，切换任务替换 URL 
   assert.equal(switched.searchParams.get('source'), 'cli');
   assert.equal(switched.hash, '#canvas');
   await page.reload();
+  await approve(page);
   await unread(page, 1);
   assert.equal(await task.innerText(), active);
   await page.goto(switched.origin + '/?task=unknown');
+  await approve(page);
   await unread(page, 1);
   assert.equal(new URL(page.url()).searchParams.get('task'), active);
 });
@@ -369,7 +475,7 @@ test('CLI 续播 v14 → v15，阶段内并列试错与派发，舍弃断头、�
 });
 
 test('跨年时节点和阶段带年份，已修复与排障中的耗时均按接收时间计算', async t => {
-  const { newPage, submit } = await setup(t);
+  const { newPage, submit, approve } = await setup(t);
   await submit(...openProblem());
   const page = await newPage();
   await unread(page, 10);
@@ -380,6 +486,7 @@ test('跨年时节点和阶段带年份，已修复与排障中的耗时均按�
     new Date(2025, 11, 31, 23, 59, seconds).toISOString()));
   await page.route('**/api/tasks**', async route => {
     const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
     const json = await response.json();
     const task = json.tasks ? json.tasks[0] : json;
     task.started_at = dates[0];
@@ -391,6 +498,7 @@ test('跨年时节点和阶段带年份，已修复与排障中的耗时均按�
     await route.fulfill({ response, json });
   });
   await page.reload();
+  await approve(page);
   await unread(page, 10);
   assert.match(await moduleButton(page, 'problems').innerText(), /1\s*\/\s*2/);
   const range = ['2026/01/01 00:00', '2026/01/01 01:24'];
@@ -420,7 +528,7 @@ test('跨年时节点和阶段带年份，已修复与排障中的耗时均按�
 });
 
 test('亮暗主题先跟随系统，手动选择后持久化，节点图标和标签同步着色', async t => {
-  const { newPage, submit } = await setup(t);
+  const { newPage, submit, approve } = await setup(t);
   await submit(...openProblem());
   const page = await newPage();
   await unread(page, 10);
@@ -459,6 +567,7 @@ test('亮暗主题先跟随系统，手动选择后持久化，节点图标和�
   await themed('dark');
   assert.equal(await saved(), 'dark');
   await page.reload();
+  await approve(page);
   await unread(page, 10);
   await themed('dark');
   assert.equal(await page.locator('#canvas-stage').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(13, 17, 23)');
@@ -468,6 +577,7 @@ test('亮暗主题先跟随系统，手动选择后持久化，节点图标和�
   assert.equal(await saved(), 'light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.reload();
+  await approve(page);
   await unread(page, 10);
   await themed('light');
 });
@@ -665,7 +775,13 @@ for (const width of [320, 390, 1440]) {
     await activate(mark(page));
     assert.ok(await mark(page).isHidden());
     assert.equal(await page.locator('#tiles .unread, #tiles .unread-dot').count(), 0);
-    assert.deepEqual((await page.consoleMessages()).filter(m => m.type() === 'error').map(m => m.text()), []);
+    // Chromium records the initial locked read as a network error.
+    const errors = (await page.consoleMessages()).filter(m => m.type() === 'error');
+    assert.ok(errors.length <= 1);
+    if (errors.length) {
+      assert.equal(errors[0].location().url, new URL('/api/tasks', page.url()).href);
+      assert.match(errors[0].text(), /\b401\b/);
+    }
   });
 }
 
@@ -1056,7 +1172,7 @@ test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头',
 });
 
 test('项目与任务抽屉支持 Ctrl/Cmd+B 和持久化，模块设置显隐、排序与恢复默认', async t => {
-  const { newPage, submit } = await setup(t);
+  const { newPage, submit, approve } = await setup(t);
   await submit(...sample);
   const page = await newPage();
   await unread(page, 15);
@@ -1073,6 +1189,7 @@ test('项目与任务抽屉支持 Ctrl/Cmd+B 和持久化，模块设置显隐�
   assert.match(await sidebar.innerText(), /已完成/);
   assert.doesNotMatch(await sidebar.innerText(), /待处理/);
   await page.reload();
+  await approve(page);
   await unread(page, 15);
   await checkDrawer(true);
   await page.keyboard.press('Meta+b');
@@ -1091,6 +1208,7 @@ test('项目与任务抽屉支持 Ctrl/Cmd+B 和持久化，模块设置显隐�
   await page.locator('#apply').click();
   assert.deepEqual(await moduleIds(page), ['requests', 'decisions']);
   await page.reload();
+  await approve(page);
   await unread(page, 15);
   assert.deepEqual(await moduleIds(page), ['requests', 'decisions']);
   await settings.click();
@@ -1220,7 +1338,7 @@ test('嵌套方案按父节点分叉，跨层修复按原问题闭环，设置�
 });
 
 test('首报、任务已读游标及浏览器隔离，飞行中的续接事件不被标为已读', async t => {
-  const { newPage, submit } = await setup(t);
+  const { newPage, submit, approve } = await setup(t);
   const page = await newPage();
   await page.getByText('等待第一条简报').waitFor();
   await submit(...sample.slice(0, 3));
@@ -1263,6 +1381,7 @@ test('首报、任务已读游标及浏览器隔离，飞行中的续接事件�
   assert.ok(await node(page, 'e09').locator('.unread-dot').isVisible());
   await unread(other, 9);
   await page.reload();
+  await approve(page);
   await unread(page, 1);
   await submit(sample[9], sample[10], sample[10]);
   await unread(page, 3);
@@ -1271,7 +1390,7 @@ test('首报、任务已读游标及浏览器隔离，飞行中的续接事件�
 });
 
 test('静默与断线分开提示，保留最后画布，恢复后补齐事件，终态不报静默', async t => {
-  const { newPage, submit, restart, client } = await setup(t, 1);
+  const { newPage, submit, restart, client, approve } = await setup(t, 1);
   await submit(...sample.slice(0, 8));
   const page = await newPage();
   await unread(page, 8);
@@ -1287,6 +1406,7 @@ test('静默与断线分开提示，保留最后画布，恢复后补齐事件�
     assert.equal(await page.locator('.node').count(), 8);
   });
   await submit(...sample.slice(8));
+  await approve(page);
   await unread(page, 15);
   await offline.waitFor({ state: 'hidden' });
   await page.waitForResponse(res => res.url().endsWith('/api/tasks'));
@@ -1296,7 +1416,7 @@ test('静默与断线分开提示，保留最后画布，恢复后补齐事件�
 });
 
 test('冷备回退后可重新标为已读，同序号的新分支不会混入旧简报', async t => {
-  const { newPage, submit, restart, dataDir } = await setup(t);
+  const { newPage, submit, restart, dataDir, approve } = await setup(t);
   const db = join(dataDir, 'sitrepd.sqlite');
   const backup = join(dataDir, 'test-backup');
   await submit(...sample.slice(0, 2));
@@ -1309,6 +1429,7 @@ test('冷备回退后可重新标为已读，同序号的新分支不会混入�
   await restart(() => copyFile(backup, db));
   await submit(...sample.slice(2, 6).map(event => ({ ...event, text: '恢复后重新提交' + event.event_id })));
   await page.context().setOffline(false);
+  await approve(page);
   await unread(page, 6);
   await node(page, 'e04').click();
   const panel = await inspector(page, 'e04');
@@ -1317,9 +1438,11 @@ test('冷备回退后可重新标为已读，同序号的新分支不会混入�
   await page.locator('#fit').click();
   await mark(page).click();
   await restart(() => copyFile(backup, db));
+  await approve(page);
   await unread(page, 2);
   await mark(page).click();
   await page.reload();
+  await approve(page);
   await node(page, 'e02').waitFor();
   assert.equal(await page.locator('.node .unread-dot').count(), 0);
   assert.ok(await mark(page).isHidden());
@@ -1329,7 +1452,7 @@ test('320px 触摸平移、抽屉搜索与多任务隔离，超长文本和 HTML
   const { newPage, submit } = await setup(t);
   const html = '<img src="/no-such-file" onerror="throw 1"> /missing/not-a-file';
   const detail = (html + '\n' + 'a'.repeat(4000)).slice(0, 4000);
-  const files = [html, '/missing/not-a-file', 'x'.repeat(256)];
+  const files = [html, 'missing/not-a-file', 'x'.repeat(256)];
   const task_id = 'x'.repeat(128);
   await submit({ ...sample[0], type: 'start', next: html },
     { ...sample[0], type: 'start', task_id, actor: 'z'.repeat(64), text: '中'.repeat(990), next: 'a'.repeat(990) },
@@ -1498,7 +1621,7 @@ test('溢出快捷条支持滚轮、拖拽与箭头，滚动不会缩放或定�
 });
 
 test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，刷新沿用偏好', async t => {
-  const { newPage, submit } = await setup(t);
+  const { newPage, submit, approve } = await setup(t);
   await submit(...sample);
   const page = await newPage(1440, false, '/', 'en-US');
   await mark(page).filter({ hasText: '+15 new' }).waitFor();
@@ -1560,6 +1683,7 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   await language.click();
   assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'zh');
   await page.reload();
+  await approve(page);
   await unread(page, 15);
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
   await language.click();
@@ -1572,7 +1696,7 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
 const projectCard = (page: Page, id: string) => page.locator('.project-node[data-task-id="' + id + '"]');
 
 test('项目树只读列表摘要，支持任务分叉、预览、下钻、面包屑、Esc 和跨层已读', async t => {
-  const { newPage, submit, detailRequests } = await setup(t);
+  const { newPage, submit, detailRequests, approve } = await setup(t);
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));
   const page = await newPage(1440, false, '/?source=demo#canvas');
   const root = projectCard(page, 'docs-move');
@@ -1647,6 +1771,7 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
   assert.equal(url().searchParams.get('source'), 'demo');
   assert.equal(url().hash, '#canvas');
   await page.reload();
+  await approve(page);
   await root.waitFor();
   assert.equal(await root.locator('.project-unread').count(), 0);
   assert.ok(detailRequests.every(path => path === '/api/tasks/docs-move'));
@@ -1732,7 +1857,7 @@ test('从任务返回项目树后，迟到的详情响应不能覆盖新视图',
 });
 
 test('English shell and first load even on zh-CN, saved language syncs without translating reports', async t => {
-  const { browser, url, newPage, submit } = await setup(t);
+  const { browser, url, newPage, submit, approve } = await setup(t);
   await submit(sample[0]);
   const shell = await browser.newPage({ javaScriptEnabled: false, locale: 'zh-CN' });
   await shell.goto(url);
@@ -1754,6 +1879,7 @@ test('English shell and first load even on zh-CN, saved language syncs without t
   await other.locator('html[lang="zh-CN"]').waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'zh');
   await page.reload();
+  await approve(page);
   await page.locator('html[lang="zh-CN"]').waitFor();
   await page.getByText(sample[0].text, { exact: true }).first().waitFor();
   assert.equal(await lang.innerText(), 'EN');
@@ -1762,6 +1888,7 @@ test('English shell and first load even on zh-CN, saved language syncs without t
   assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:lang')), 'en');
   await page.evaluate(() => localStorage.setItem('sitrepd:lang', 'invalid'));
   await page.reload();
+  await approve(page);
   await page.getByText(sample[0].text, { exact: true }).first().waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
 });

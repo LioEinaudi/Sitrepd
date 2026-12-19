@@ -4,12 +4,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, get, type RequestListener } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { TestClient, executable, getHealth, readToken, startService, stopDaemon } from './backend.js';
+import { TestClient, bearer, executable, getHealth, readToken, startService, stopDaemon,
+  privateTempDir, relayProof, scopes } from './backend.js';
 
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 
@@ -37,7 +37,7 @@ async function fingerprint(changed = false) {
 const build = await fingerprint();
 
 async function fixture(t: TestContext, occupied?: RequestListener) {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'sitrepd daemon-')));
+  const dir = await realpath(privateTempDir());
   const probe = createServer(occupied).listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
@@ -83,7 +83,7 @@ test('后台启动、SSH 转发提示、复用、状态、关闭与重启', asyn
   const record = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(record, { pid: info.pid, port, data_dir: dir, started_at: info.started_at });
   if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
-  const index = await (await fetch(url + 'api/tasks')).json();
+  const index = await (await fetch(url + 'api/tasks', { headers: bearer(dir, 'read') })).json();
   assert.equal(index.instance, info.instance);
   assert.equal(index.stale_seconds, 77);
   assert.ok((await cli('up', '--no-open')).includes(String(info.pid)));
@@ -94,7 +94,7 @@ test('后台启动、SSH 转发提示、复用、状态、关闭与重启', asyn
   await assert.rejects(stat(file), { code: 'ENOENT' });
   assert.equal(await getHealth(target), null);
   // Simulate the stale metadata left behind after a previous process died.
-  await writeFile(file, JSON.stringify({ ...record, pid: 2147483647 }));
+  await writeFile(file, JSON.stringify({ ...record, pid: 2147483647 }), { mode: 0o600 });
   await cli('up');
   assert.notEqual((await getHealth(target))!.instance, info.instance);
   await cli('down');
@@ -134,7 +134,9 @@ test('restart 离线时启动，在线时优雅更换实例并保留任务和凭
     assert.ok(health.includes(`${version} (${build})`));
     assert.doesNotMatch(health, /sitrepd restart/);
   }
-  const token = readToken(dir);
+  const tokens = scopes.map(scope => readToken(dir, scope));
+  assert.equal(new Set(tokens).size, 3);
+  assert.ok(tokens.every(token => /^[0-9a-f]{64}$/.test(token)));
   const client = new TestClient(target);
   await client.report({
     v: 1, task_id: 'upgrade', event_id: 'start', type: 'start', actor: 'test', base_version: 0,
@@ -149,8 +151,8 @@ test('restart 离线时启动，在线时优雅更换实例并保留任务和凭
   assert.notEqual(current.instance, info.instance);
   assert.equal(current.version, version);
   assert.equal(current.build, build);
-  assert.equal((await (await fetch(url + 'api/tasks')).json()).stale_seconds, 19);
-  assert.equal(readToken(dir), token);
+  assert.equal((await (await fetch(url + 'api/tasks', { headers: bearer(dir, 'read') })).json()).stale_seconds, 19);
+  assert.ok(scopes.every((scope, i) => readToken(dir, scope) === tokens[i]));
   assert.equal((await client.get('upgrade')).goal, '升级前写入');
 });
 
@@ -170,6 +172,20 @@ test('restart 接管 v0.2.0 的过期守护记录，保留旧写入凭据和重�
   });
   assert.ok(await readFile(tokenFile, 'utf8') === token, '旧写入凭据被替换');
   const client = new TestClient(target);
+  const diagnostics = await cli('doctor', '--json');
+  assert.ok(!/[a-f0-9]{64}/i.test(diagnostics), 'doctor leaked a credential');
+  assert.partialDeepStrictEqual(JSON.parse(diagnostics), {
+    security: { legacy_write_token: true, actor_trust: 'self_declared', authorization: 'report.token' },
+    service: { state: 'online', privacy_policy: 'standard', read_auth: true },
+  });
+  assert.match(diagnostics, /write\.token/);
+  for (const path of ['api/tasks', 'api/health/full', 'api/events', 'api/shutdown']) {
+    const response: Response = await fetch(client.url + path, {
+      method: path === 'api/events' || path === 'api/shutdown' ? 'POST' : 'GET',
+      headers: { authorization: 'Bearer ' + token, 'x-sitrepd-instance': current.instance },
+    });
+    assert.equal(response.status, 401, path);
+  }
   const event = {
     v: 1, task_id: 'legacy', event_id: 'first', type: 'start', actor: 'test', base_version: 0,
     text: '旧凭据写入', next: '验证重试',
@@ -189,12 +205,15 @@ test('up 和 status 对版本或指纹缺失和不匹配提示重启，拒绝停
   let running: { version?: string; build?: string };
   const requests: string[] = [];
   const { cli, file, target } = await fixture(t, (req, res) => {
+    if (relayProof(req, res, target.dataDir)) return;
     requests.push(req.method!);
-    res.end(JSON.stringify(req.url === '/api/health' ? {
-      ok: true, pid: process.pid, instance, started_at, port: target.port,
-      data_dir: target.dataDir, ...running,
-    } : { tasks: [] }));
+    const health = { ok: true, auth_v: 2, demo: false, read_auth: true, ...running };
+    const full = { ...health, pid: process.pid, instance, started_at, port: target.port,
+      data_dir: target.dataDir, privacy_policy: 'standard' };
+    res.end(JSON.stringify(req.url === '/api/health/full' ? full :
+      req.url === '/api/health' ? health : { tasks: [] }));
   });
+  await (await startService({ dataDir: target.dataDir })).close();
   const previousBuild = await fingerprint(true);
   for (running of [{}, { version: '0.2.0' }, { version: '0.2.0', build },
     { version }, { version, build: previousBuild }]) {
@@ -221,7 +240,7 @@ test('旧记录的 PID 已被复用时，取得目录独占锁后才能替换该
   const stale = JSON.stringify({
     pid: foreground.pid, port: foreground.port, data_dir: dir, started_at: new Date(0).toISOString(),
   });
-  await writeFile(file, stale);
+  await writeFile(file, stale, { mode: 0o600 });
   try {
     await assert.rejects(cli('restart'), /--data-dir/);
     assert.equal(await readFile(file, 'utf8'), stale);
@@ -233,7 +252,7 @@ test('旧记录的 PID 已被复用时，取得目录独占锁后才能替换该
   assert.ok(info && info.pid !== process.pid);
   assert.equal(JSON.parse(await readFile(file, 'utf8')).pid, info.pid);
   await cli('down');
-  await writeFile(file, JSON.stringify({ ...JSON.parse(stale), port: target.port }));
+  await writeFile(file, JSON.stringify({ ...JSON.parse(stale), port: target.port }), { mode: 0o600 });
   await cli('up');
   assert.equal(JSON.parse(await readFile(file, 'utf8')).pid, (await getHealth(target))?.pid);
 });
@@ -268,7 +287,8 @@ test('前台和后台不能在不同端口共享数据目录，关闭后释放�
     text: '冷备份', next: '验证恢复',
   });
   await cli('down');
-  assert.deepEqual((await readdir(dir)).sort(), ['daemon.log', 'sitrepd.sqlite', 'write.token']);
+  assert.deepEqual((await readdir(dir)).sort(),
+    ['admin.token', 'daemon.log', 'privacy.json', 'read.token', 'report.token', 'sitrepd.sqlite']);
   const backup = await mkdtemp(join(dir, 'backup-'));
   await copyFile(join(dir, 'sitrepd.sqlite'), join(backup, 'sitrepd.sqlite'));
   const restored = await startService({ dataDir: backup });
@@ -296,7 +316,7 @@ test('健康检查限制 Host 与 Origin，关闭必须验证 PID、实例和凭
   }
   const shutdown = (headers: Record<string, string>) => fetch(url + 'api/shutdown', { method: 'POST', headers });
   assert.equal((await shutdown({ 'x-sitrepd-instance': info.instance })).status, 401);
-  const authorization = 'Bearer ' + readToken(dir);
+  const { authorization } = bearer(dir, 'admin');
   assert.equal((await shutdown({ authorization, 'x-sitrepd-instance': 'stale' })).status, 409);
   assert.equal((await shutdown({ authorization, 'x-sitrepd-instance': info.instance, origin: url.slice(0, -1) })).status, 403);
   const original = await readFile(file, 'utf8');
@@ -317,4 +337,21 @@ test('其他 HTTP 服务占用端口时不创建守护状态或日志，提示�
   await assert.rejects(stat(file), { code: 'ENOENT' });
   await assert.rejects(stat(join(dir, 'daemon.log')), { code: 'ENOENT' });
   assert.equal(await (await fetch(url)).text(), 'other service');
+});
+
+test('up and restart pass the configured floor and open stays non-interactive on SSH', async t => {
+  const { cli, target, url } = await fixture(t);
+  await cli('up', '--privacy', 'minimal');
+  assert.equal((await getHealth(target))?.privacy_policy, 'minimal');
+  const output = await cli('open', '--task', 'migration');
+  assert.ok(output.includes(url + '?task=migration'));
+  assert.match(output, /ssh -N -L/);
+  assert.match(output, /sitrepd pair/);
+  assert.ok(!/[a-f0-9]{64}/i.test(output));
+  await assert.rejects(cli('restart', '--privacy', 'unknown'));
+  assert.equal((await getHealth(target))?.privacy_policy, 'minimal');
+  await cli('restart', '--privacy', 'strict');
+  assert.equal((await getHealth(target))?.privacy_policy, 'strict');
+  await cli('restart');
+  assert.equal((await getHealth(target))?.privacy_policy, 'strict');
 });

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
-import { startService, readToken } from './backend.js';
+import { startService, readToken, scopes, type Scope } from './backend.js';
 
 const first = {
   v: 1, task_id: 'http:demo', event_id: 'e1', base_version: 0, actor: 'test',
@@ -14,9 +15,9 @@ const first = {
 };
 const endpoint = '/api/tasks/http%3Ademo';
 type Options = {
-  headers?: Record<string, string>;
+  headers?: Record<string, string | string[] | undefined>;
   body?: string | Buffer | Buffer[];
-  auth?: 'missing' | 'wrong';
+  auth?: 'missing' | 'wrong' | Scope;
 };
 
 async function serviceFor(t: TestContext) {
@@ -27,7 +28,7 @@ async function serviceFor(t: TestContext) {
     await rm(dataDir, { recursive: true });
   });
   const { port } = service;
-  const token = readToken(dataDir);
+  const token = readToken(dataDir, 'report');
   const wrong = (token[0] === '0' ? '1' : '0') + token.slice(1);
 
   // Use node:http so tests can set the actual Host header and send chunked bodies.
@@ -35,9 +36,10 @@ async function serviceFor(t: TestContext) {
     const outgoing: Record<string, string> = {};
     if (body !== undefined) {
       outgoing['content-type'] = 'application/json; charset=utf-8';
-      if (auth !== 'missing') outgoing.authorization = 'Bearer ' + (auth === 'wrong' ? wrong : token);
       if (Array.isArray(body)) outgoing['transfer-encoding'] = 'chunked';
     }
+    auth ??= body ? 'report' : path.startsWith('/api/tasks') ? 'read' : 'missing';
+    if (auth !== 'missing') outgoing.authorization = 'Bearer ' + (auth === 'wrong' ? wrong : readToken(dataDir, auth));
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request({
         hostname: '127.0.0.1', port, path, method: body === undefined ? 'GET' : 'POST',
@@ -54,12 +56,17 @@ async function serviceFor(t: TestContext) {
     });
     const content = await text(response);
     // Check before parsing, logging or comparing responses. Never print credentials.
-    const leaked = [token, wrong].some(value => content.includes(value) || response.rawHeaders.join(' ').includes(value));
-    assert.equal(leaked, false, '响应泄露写入凭据');
+    const leaked = [wrong, ...scopes.map(scope => readToken(dataDir, scope))]
+      .some(value => content.includes(value) || response.rawHeaders.join(' ').includes(value));
+    assert.equal(leaked, false, '响应泄露服务凭据');
     assert.equal(response.statusCode, status, path);
     assert.equal(response.headers['access-control-allow-origin'], undefined);
     assert.equal(response.headers['x-content-type-options'], 'nosniff');
     assert.equal(response.headers['cache-control'], 'no-store');
+    assert.equal(response.headers['referrer-policy'], 'no-referrer');
+    assert.equal(response.headers['cross-origin-resource-policy'], 'same-origin');
+    assert.equal(response.headers['content-security-policy'],
+      "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     return { content, headers: response.headers };
   }
   async function json(path: string, status = 200, options: Options = {}) {
@@ -72,11 +79,15 @@ async function serviceFor(t: TestContext) {
     assert.equal(result.error.code, code);
   }
   const rejectAccidentalSecret = async () => {
-    for (const fields of [{ text: '模拟误附服务凭据 ' + token }, { detail: token }, { files: ['src/a', 'x/' + token] }]) {
-      await denied(400, 'INVALID_EVENT', { body: JSON.stringify({ ...first, ...fields }) });
+    for (const scope of scopes) {
+      const key = readToken(dataDir, scope);
+      for (const fields of [{ text: '模拟误附服务凭据 ' + key }, { detail: key }, { files: ['src/a', 'x/' + key] },
+        { unknown: [{ [key]: 'nested' }] }]) {
+        await denied(400, 'SECRET_DETECTED', { body: JSON.stringify({ ...first, ...fields }) });
+      }
     }
   };
-  return { port, pid: service.pid, send, json, denied, rejectAccidentalSecret };
+  return { port, pid: service.pid, dataDir, send, json, denied, rejectAccidentalSecret };
 }
 
 test('仅监听指定回环地址，限制 Host、Origin 与浏览器读写范围', async t => {
@@ -95,7 +106,8 @@ test('仅监听指定回环地址，限制 Host、Origin 与浏览器读写范�
   }
   const origin = `http://127.0.0.1:${port}`;
   const host = `localhost:${port}`;
-  await json('/api/tasks', 200, { headers: { host, origin: 'http://' + host, 'sec-fetch-site': 'same-origin' } });
+  await json('/api/tasks', 401, { auth: 'missing',
+    headers: { host, origin: 'http://' + host, 'sec-fetch-site': 'same-origin' } });
   const body = JSON.stringify(first);
   for (const [headers, code] of [
     [{ host: 'example.invalid:' + port }, 'BAD_HOST'],
@@ -107,7 +119,7 @@ test('仅监听指定回环地址，限制 Host、Origin 与浏览器读写范�
   ] as const) {
     const read = await json('/api/tasks', 403, { headers });
     assert.equal(read.error.code, code);
-    await denied(403, code, { body, headers });
+    await denied(403, code === 'BAD_ORIGIN' ? 'READ_ONLY' : code, { body, headers });
   }
   await denied(403, 'READ_ONLY', { body, headers: { origin } });
   await denied(403, 'READ_ONLY', { body, headers: { 'sec-fetch-site': 'same-origin' } });
@@ -133,9 +145,137 @@ test('画布入口与各前端模块保留同源限制，网页无法获取凭�
     assert.match(String(page.headers['content-security-policy']), /default-src 'self'/);
   }
   for (const path of [
-    '/write.token', '/sitrepd.sqlite', '/sitrepd.sqlite-wal', '/sitrepd.sqlite-shm',
+    '/write.token', '/read.token', '/report.token', '/admin.token', '/privacy.json',
+    '/sitrepd.sqlite', '/sitrepd.sqlite-wal', '/sitrepd.sqlite-shm',
     '/src/config.js', '/server.js', '/package.json', '/../write.token',
   ]) await send(path, 404);
+});
+
+const adminPosts = ['/api/shutdown', '/api/web-auth/approve', '/api/web-auth/pending',
+  '/api/web-auth/revoke-all', '/api/privacy/policy'];
+
+test('public health is minimal, server proofs are scope-bound, and credentials are disjoint', async t => {
+  const { dataDir, port, json } = await serviceFor(t);
+  const visible = await json('/api/health');
+  const full = await json('/api/health/full', 200, { auth: 'read' });
+  assert.deepEqual(visible, {
+    ok: true, auth_v: 2, read_auth: true, demo: false, version: full.version, build: full.build,
+  });
+  assert.deepEqual(await json('/api/health/full', 200, { auth: 'admin' }), full);
+  assert.partialDeepStrictEqual(full, { ...visible, data_dir: dataDir, port, privacy_policy: 'standard' });
+  const nonce = randomBytes(16).toString('hex');
+  for (const scope of scopes) {
+    const response = await json(`/api/auth/proof?scope=${scope}&nonce=${nonce}`);
+    const expected = createHmac('sha256', readToken(dataDir, scope))
+      .update(`sitrepd-v2-proof:${scope}:${nonce}:${port}`).digest('hex');
+    assert.ok(response.proof === expected, scope);
+  }
+  for (const query of [`scope=write&nonce=${nonce}`, 'scope=read&nonce=xyz',
+    `scope=read&nonce=${nonce}&nonce=${nonce}`, `scope=read&scope=admin&nonce=${nonce}`]) {
+    await json('/api/auth/proof?' + query, 400);
+  }
+  const header = 'Bearer ' + readToken(dataDir, 'read');
+  await json('/api/tasks', 401, { headers: { authorization: [header, header] } });
+  for (const path of ['/api/tasks', endpoint, '/api/health/full', '/api/events', ...adminPosts]) {
+    const read = path.startsWith('/api/tasks');
+    const body = read || path === '/api/health/full' ? undefined : '{}';
+    for (const auth of ['missing', 'wrong', ...scopes] as const) {
+      if (auth === 'missing' || auth === 'wrong') {
+        const error = (await json(path, 401, { auth, body })).error;
+        assert.equal(error.code, read && auth === 'missing' ? 'READ_AUTH_REQUIRED' : 'UNAUTHORIZED');
+      } else {
+        if (auth === (read ? 'read' : path === '/api/events' ? 'report' : 'admin')) continue;
+        if (path === '/api/health/full' && auth === 'read') continue;
+        assert.equal((await json(path, 403, { auth, body })).error.code, 'FORBIDDEN');
+      }
+    }
+    if (body) {
+      for (const headers of [{ origin: 'http://127.0.0.1:' + port }, { 'sec-fetch-site': 'same-origin' }] as const) {
+        const error: { code: string } = (await json(path, 403, {
+          auth: path === '/api/events' ? 'report' : 'admin', body, headers,
+        })).error;
+        assert.equal(error.code, 'READ_ONLY');
+      }
+    }
+  }
+});
+
+test('Web pairing requires exact browser headers, local read delegation and rotated cookie + tab proof', async t => {
+  const { dataDir, port, send, json } = await serviceFor(t);
+  const origin = 'http://127.0.0.1:' + port;
+  const browser = { origin, 'sec-fetch-site': 'same-origin', 'x-sitrepd-web-auth': '1' };
+  const web = (headers: Options['headers']): Options => ({ auth: 'missing', body: '{}', headers });
+  const start = '/api/web-auth/start', poll = '/api/web-auth/poll', approve = '/api/web-auth/approve';
+  for (const [key, value] of Object.entries(browser)) {
+    const missing: Record<string, string> = { ...browser };
+    delete missing[key];
+    await send(start, 403, web(missing));
+    await send(start, key === 'x-sitrepd-web-auth' ? 401 : 403, web({ ...browser, [key]: [value, value] }));
+  }
+  await send(start, 415, web({ ...browser, 'content-type': 'text/plain' }));
+  const firstReply = await send(start, 200, web(browser));
+  const { code, tab_proof, expires_in } = JSON.parse(firstReply.content);
+  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$/);
+  assert.ok(/^[a-f0-9]{64}$/.test(tab_proof));
+  assert.equal(expires_in, 120);
+  const cookie = (reply: typeof firstReply, name: string, path: string, seconds: number) => {
+    const header = reply.headers['set-cookie']?.find(value => value.startsWith(name + '='));
+    assert.ok(header);
+    const [value, ...attributes] = header.split(/;\s*/);
+    assert.deepEqual(attributes.sort(), ['HttpOnly', 'SameSite=Strict', 'Path=' + path, 'Max-Age=' + seconds].sort());
+    if (seconds) assert.ok(/=[a-f0-9]{64}$/.test(value));
+    return value;
+  };
+  const pairName = 'sitrepd_pair_' + port, readName = 'sitrepd_ro_' + port;
+  const pending = { cookie: cookie(firstReply, pairName, '/api/web-auth', 120), 'x-sitrepd-tab': tab_proof };
+  await send(poll, 401, web({ ...browser, cookie: pending.cookie }));
+  await send(poll, 401, web({ ...browser, 'x-sitrepd-tab': tab_proof }));
+  assert.deepEqual(await json(poll, 200, web({ ...browser, ...pending })), { status: 'pending' });
+  const admin: Options = { auth: 'admin', body: JSON.stringify({ code }) };
+  await send(approve, 403, admin);
+  await send(approve, 403, { ...admin, headers: { 'x-sitrepd-read-proof': '0'.repeat(64) } });
+  const pendingList = await json('/api/web-auth/pending', 200, { auth: 'admin', body: '{}' });
+  assert.deepEqual(pendingList, { codes: [code] });
+  const proof = createHmac('sha256', readToken(dataDir, 'read')).update(`sitrepd-v2-approve:${code}:${port}`).digest('hex');
+  await send(approve, 200, { ...admin, headers: { 'x-sitrepd-read-proof': proof } });
+  const approved = await send(poll, 200, web({ ...browser, ...pending }));
+  await send(poll, 401, web({ ...browser, ...pending }));
+  cookie(approved, pairName, '/api/web-auth', 0);
+  const session = JSON.parse(approved.content);
+  assert.equal(session.status, 'approved');
+  assert.equal(session.expires_in, 43200);
+  assert.ok(/^[a-f0-9]{64}$/.test(session.tab_proof) && session.tab_proof !== tab_proof);
+  const active = { cookie: cookie(approved, readName, '/api', 43200), 'x-sitrepd-tab': session.tab_proof };
+  assert.ok(active.cookie.split('=')[1] !== pending.cookie.split('=')[1]);
+  await json('/api/events', 200, { body: JSON.stringify(first) });
+  for (const path of ['/api/tasks', endpoint]) {
+    for (const headers of [{ cookie: active.cookie }, { 'x-sitrepd-tab': session.tab_proof },
+      { ...active, 'x-sitrepd-tab': tab_proof }]) {
+      await send(path, 401, { auth: 'missing', headers });
+    }
+    await send(path, 401, { auth: 'read', headers: active });
+    await send(path, 200, { auth: 'missing', headers: active });
+  }
+  await send('/api/health/full', 401, { auth: 'missing', headers: active });
+  await send('/api/events', 403, web({ ...browser, ...active }));
+  await send('/api/web-auth/logout', 401, web({ ...browser, cookie: active.cookie }));
+  cookie(await send('/api/web-auth/logout', 200, web({ ...browser, ...active })), readName, '/api', 0);
+  await send('/api/tasks', 401, { auth: 'missing', headers: active });
+});
+
+test('pairing bounds pending codes and failed approvals, and revocation clears pending grants', async t => {
+  const { port, json } = await serviceFor(t);
+  const options: Options = { auth: 'missing', body: '{}',
+    headers: { origin: 'http://127.0.0.1:' + port, 'sec-fetch-site': 'same-origin', 'x-sitrepd-web-auth': '1' } };
+  const codes = new Set<string>();
+  for (let i = 0; i < 16; ++i) codes.add((await json('/api/web-auth/start', 200, options)).code);
+  assert.equal(codes.size, 16);
+  await json('/api/web-auth/start', 429, options);
+  const admin: Options = { auth: 'admin', body: '{}' };
+  await json('/api/web-auth/revoke-all', 200, admin);
+  assert.deepEqual((await json('/api/web-auth/pending', 200, admin)).codes, []);
+  for (let i = 0; i < 8; ++i) await json('/api/web-auth/approve', 400, admin);
+  await json('/api/web-auth/approve', 429, admin);
 });
 
 test('类型、白名单、UTF-8、定长或分块超限均被拒绝，历史和版本保持不变', async t => {

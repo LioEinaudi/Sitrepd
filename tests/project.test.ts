@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { executable, freePort, getHealth, stopDaemon, TestClient } from './backend.js';
+import { executable, freePort, getHealth, stopDaemon, TestClient, forward, relayProof } from './backend.js';
 
 const exec = promisify(execFile);
 const read = (file: string) => readFileSync(file, 'utf8');
@@ -308,12 +308,10 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
 async function unreliableService(t: TestContext, client: TestClient, drop: (path: string) => boolean) {
   const port = await freePort();
   const relay = createServer(async (req, res) => {
-    const response = await fetch(client.url.slice(0, -1) + req.url, req.method === 'POST' ? {
-      method: 'POST', body: await text(req),
-      headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
-    } : {});
+    if (relayProof(req, res, client.endpoint.dataDir)) return;
+    const response = await forward(req, client, req.method === 'POST' ? await text(req) : undefined);
     const body = await response.json();
-    if (req.url === '/api/health') body.port = port;
+    if (req.url === '/api/health/full') body.port = port;
     if (drop(req.url!)) res.writeHead(503).end('{}');
     else res.writeHead(response.status).end(JSON.stringify(body));
   }).listen(port, '127.0.0.1');
