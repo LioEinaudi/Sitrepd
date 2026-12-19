@@ -132,6 +132,15 @@ pub enum Level {
 }
 
 impl Level {
+    pub fn configured(flag: Option<&str>) -> Result<Option<Self>> {
+        if let Some(value) = flag {
+            return Self::parse(value).map(Some);
+        }
+        env::var_os("SITREPD_PRIVACY")
+            .map(|value| Self::parse(value.to_str().context("Invalid SITREPD_PRIVACY")?))
+            .transpose()
+    }
+
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "minimal" => Ok(Self::Minimal),
@@ -188,7 +197,7 @@ pub fn valid_project(project: &str) -> bool {
 }
 
 impl Registry {
-    pub fn load(dir: &Path, floor: Option<&str>) -> Result<Self> {
+    pub fn load(dir: &Path, floor: Option<Level>) -> Result<Self> {
         let path = dir.join("privacy.json");
         let mut registry: Self = match read_private(&path)? {
             Some(bytes) => serde_json::from_slice(&bytes)
@@ -202,9 +211,7 @@ impl Registry {
             "Invalid project in privacy.json"
         );
         if let Some(level) = floor {
-            registry.floor = Level::parse(level)?;
-        } else if let Some(level) = env::var_os("SITREPD_PRIVACY") {
-            registry.floor = Level::parse(level.to_str().context("Invalid SITREPD_PRIVACY")?)?;
+            registry.floor = level;
         }
         registry.persist()?;
         Ok(registry)

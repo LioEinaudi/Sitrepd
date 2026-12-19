@@ -2,7 +2,7 @@ use std::{convert::Infallible, io, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use crate::security::{
     auth::{self, Keys, Scope},
-    privacy::Registry,
+    privacy::{Level, Registry},
     web::Sessions,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -504,6 +504,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         START_ERROR
     );
     let stale = stale_seconds(opts.get("stale-seconds")).context(START_ERROR)?;
+    let floor = Level::configured(opts.get("privacy")).context(START_ERROR)?;
     let mut endpoint =
         Endpoint::resolve(opts.get("port"), opts.get("data-dir"), None).context(START_ERROR)?;
     if temp {
@@ -544,7 +545,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         result => result.context(START_ERROR)?,
     };
     let keys = Keys::init(&endpoint.data_dir).context(START_ERROR)?;
-    store.privacy = Registry::load(&endpoint.data_dir, opts.get("privacy")).context(START_ERROR)?;
+    store.privacy = Registry::load(&endpoint.data_dir, floor).context(START_ERROR)?;
     let english = lang == Some("en");
     if seed {
         replay::seed(&mut store, english)?;

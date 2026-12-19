@@ -250,3 +250,39 @@ test('follow-ups cannot inherit a stale project to bypass workspace privacy', as
   assert.equal((await client.get(task_id)).project, 'current');
   await reject({ ...update, task_id, text: 'Review /tmp/example' }, 'PRIVACY_BLOCKED');
 });
+
+test('incomplete hand-edited privacy preferences fail closed and enable can repair them', async t => {
+  const { cli, workspace, dataDir, client } = await fixture(t);
+  await cli('enable', '--agents');
+  const file = join(workspace, '.sitrepd/config.json');
+  const config = JSON.parse(await readFile(file, 'utf8'));
+  config.privacy = { policy: 'strict' };
+  await writeFile(file, JSON.stringify(config));
+  const registry = () => readFile(join(dataDir, 'privacy.json'), 'utf8');
+  const before = await registry();
+  await assert.rejects(cli('privacy', 'apply'), /Project privacy needs a project/);
+  await assert.rejects(cli('start', 'test', '--next', 'check'), /Project privacy needs a project/);
+  assert.equal((await client.list()).length, 0);
+  assert.equal(await registry(), before);
+  assert.equal(JSON.parse((await cli('doctor', '--json')).stdout).config.state, 'invalid');
+  await cli('enable', '--agents', '--privacy', 'strict');
+  const updated = JSON.parse(await readFile(file, 'utf8'));
+  assert.match(updated.project, /^workspace-[0-9a-f]{16}$/);
+  assert.equal(JSON.parse(await registry()).projects[updated.project].policy, 'strict');
+});
+
+test('invalid privacy flags or environment fail before creating a data directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sitrepd-invalid-floor-'));
+  t.after(() => rm(root, { recursive: true, maxRetries: 4 }));
+  const dataDir = join(root, 'data');
+  const port = await freePort();
+  for (const flags of [[], ['--privacy', 'invalid']]) {
+    await assert.rejects(promisify(execFile)(executable,
+      ['serve', '--port', String(port), '--data-dir', dataDir, ...flags],
+      { cwd: root, windowsHide: true, timeout: 5000, env: {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+        SITREPD_PRIVACY: flags.length ? 'standard' : 'invalid',
+      } }), { code: 1 });
+    assert.ok(!existsSync(dataDir));
+  }
+});

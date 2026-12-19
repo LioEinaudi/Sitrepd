@@ -59,6 +59,19 @@ impl Config {
 }
 
 pub fn read(root: &Path) -> Result<Option<Config>> {
+    let config = read_settings(root)?;
+    ensure!(
+        config
+            .as_ref()
+            .is_none_or(|c| !c.enabled || c.privacy.is_none() || c.project.is_some()),
+        "Project privacy needs a project. Run sitrepd enable --privacy <level>."
+    );
+    Ok(config)
+}
+
+// The editor can repair an incomplete preference or disable tracking.
+// Operational callers always use read() and require a usable policy key.
+fn read_settings(root: &Path) -> Result<Option<Config>> {
     let Some(directory) = workspace::entry(&root.join(".sitrepd"))? else {
         return Ok(None);
     };
@@ -112,7 +125,7 @@ fn plan(root: &Path, opts: &Args, enable: bool) -> Result<Change> {
         .get("data-dir")
         .map(|s| absolute(Path::new(s)))
         .transpose()?;
-    let old = read(root)?;
+    let old = read_settings(root)?;
     let mut config = old.clone().unwrap_or(Config {
         v: 1,
         enabled: false,
@@ -130,6 +143,8 @@ fn plan(root: &Path, opts: &Args, enable: bool) -> Result<Change> {
         }
         if let Some(level) = opts.get("privacy") {
             config.privacy.get_or_insert_default().policy = Level::parse(level)?;
+        }
+        if config.privacy.is_some() {
             // Scope the policy to this workspace even if no logical name
             // was supplied. Do not disclose the local folder name in reports.
             config.project.get_or_insert_with(|| {
