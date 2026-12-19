@@ -42,15 +42,27 @@ pub fn directory(path: &Path, initialize: bool) -> Result<()> {
     verify(&file, initialize)
 }
 
+// SAFETY: the caller must supply valid SIDs with lifetimes covering the call.
+unsafe fn expected_owner(owner: PSID, user: PSID, default_owner: PSID) -> bool {
+    // An elevated token may create objects owned by Administrators. Only
+    // accept that group when it is this token's actual default owner.
+    unsafe {
+        EqualSid(owner, user) != 0
+            || (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                && EqualSid(owner, default_owner) != 0)
+    }
+}
+
 pub fn verify(file: &File, initialize: bool) -> Result<()> {
     let mut descriptor = Descriptor(ptr::null_mut());
     let mut owner = ptr::null_mut();
     let mut acl = ptr::null_mut();
     let handle = file.as_raw_handle();
     let mut storage = [0usize; 64];
+    let mut token_owner = [0usize; 64];
     let mut size = 0;
     // SAFETY: the current process token pseudo-handle (-4) is borrowed.
-    // The aligned buffers hold TOKEN_USER with its SID and a one-entry ACL.
+    // The aligned buffers hold TOKEN_USER, TOKEN_OWNER, their SIDs and an ACL.
     // All ACE/SID pointers are borrowed from the descriptor or storage until
     // the last OS call. No pointer escapes this function.
     unsafe {
@@ -64,6 +76,16 @@ pub fn verify(file: &File, initialize: bool) -> Result<()> {
             ) != 0
         );
         let user = (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        ensure!(
+            GetTokenInformation(
+                (-4isize) as _,
+                TokenOwner,
+                token_owner.as_mut_ptr().cast(),
+                size_of_val(&token_owner) as u32,
+                &mut size
+            ) != 0
+        );
+        let default_owner = (*token_owner.as_ptr().cast::<TOKEN_OWNER>()).Owner;
         check(GetSecurityInfo(
             handle,
             SE_FILE_OBJECT,
@@ -75,7 +97,9 @@ pub fn verify(file: &File, initialize: bool) -> Result<()> {
             &mut descriptor.0,
         ))?;
         ensure!(
-            !owner.is_null() && EqualSid(user, owner) != 0,
+            !owner.is_null()
+                && !default_owner.is_null()
+                && expected_owner(owner, user, default_owner),
             "unexpected owner"
         );
         if initialize {
@@ -118,4 +142,35 @@ pub fn verify(file: &File, initialize: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn only_allow_user_or_a_matching_default_administrator_owner() {
+    fn sid(kind: WELL_KNOWN_SID_TYPE) -> [u32; 32] {
+        let mut bytes = [0u32; 32];
+        let mut len = size_of_val(&bytes) as u32;
+        // SAFETY: the aligned output buffer has the indicated capacity.
+        unsafe {
+            assert_ne!(
+                CreateWellKnownSid(kind, ptr::null_mut(), bytes.as_mut_ptr().cast(), &mut len),
+                0
+            );
+        }
+        bytes
+    }
+    let mut system = sid(WinLocalSystemSid);
+    let mut admins = sid(WinBuiltinAdministratorsSid);
+    let mut everyone = sid(WinWorldSid);
+    let user = system.as_mut_ptr().cast();
+    let group = admins.as_mut_ptr().cast();
+    let other = everyone.as_mut_ptr().cast();
+    // SAFETY: all three well-known SIDs remain valid for these comparisons.
+    unsafe {
+        assert!(expected_owner(user, user, group));
+        assert!(expected_owner(group, user, group));
+        assert!(!expected_owner(group, user, user));
+        assert!(!expected_owner(other, user, other));
+        assert!(!expected_owner(other, user, group));
+    }
 }
