@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sitrepd": {
+      "command": "sitrepd",
+      "args": ["mcp"]
+    }
+  }
+}

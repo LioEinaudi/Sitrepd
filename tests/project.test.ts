@@ -453,6 +453,7 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   assert.ok(!preview.includes('private-value'));
   await enable('--hooks', '--agents');
   assert.deepEqual(json(claude), user);
+  assert.ok(!existsSync(join(root, '.agents/hooks.json')));
   await enable('--hooks');
   const original = read(claude);
   await enable('--hooks');
@@ -494,7 +495,7 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   writeFileSync(claude, '{"disableAllHooks":true}');
   writeFileSync(codex, '{');
   assert.match((await run('enable', '--hooks')).stderr, /fallback/);
-  assert.deepEqual((await doctor()).hooks, { codex: 'fallback', claude: 'fallback' });
+  assert.deepEqual((await doctor()).hooks, { codex: 'fallback', claude: 'fallback', agy: 'installed' });
   assert.equal(read(codex), '{');
   assert.equal(read(claude), '{"disableAllHooks":true}');
   const ambiguous = '{"hooks":{"Stop":[]},"hooks":{}}';

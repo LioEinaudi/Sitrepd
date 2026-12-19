@@ -104,18 +104,25 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     if [agents, claude].contains(&"outdated") {
         tips.push("Preview the outdated instructions, then run sitrepd init without --dry-run to update only the fence. Use sitrepd enable to also enable project tracking.");
     }
-    for (fence, host, flag) in [(agents, "codex", "agents"), (claude, "claude", "claude")] {
+    for (fence, flag) in [(agents, "agents"), (claude, "claude")] {
         if fence != "current" {
             repairs.push(format!("sitrepd init --{flag} --dry-run{ws}"));
         }
         if fence == "outdated" {
             repairs.push(format!("sitrepd init --{flag}{ws}"));
         }
+    }
+    for (host, flag) in [("codex", "agents"), ("claude", "claude"), ("agy", "agy")] {
         if hooks[host] == "outdated" && state == "enabled" {
             repairs.push(format!("sitrepd enable --hooks --{flag} --dry-run{ws}"));
         }
     }
-    if hooks["codex"] == "fallback" || hooks["claude"] == "fallback" {
+    if hooks["agy"] != "missing" {
+        tips.push(
+            "Antigravity uses SessionStart only. A Stop reminder would force another model turn.",
+        );
+    }
+    if hooks["codex"] == "fallback" || hooks["claude"] == "fallback" || hooks["agy"] == "fallback" {
         tips.push("Check host settings and permissions. Use project instructions when hooks are unavailable.");
     }
     if state == "disabled" || state == "not_enabled" {
@@ -162,9 +169,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         status.unwrap_or("-"),
         pointer_path.display()
     );
-    println!(
-        "AGENTS.md {agents} · CLAUDE.md {claude}\nSessionStart / Stop {hooks}\n{hook_checkpoints}"
-    );
+    println!("AGENTS.md {agents} · CLAUDE.md {claude}\nHook {hooks}\n{hook_checkpoints}");
     for tip in tips {
         println!("{tip}");
     }

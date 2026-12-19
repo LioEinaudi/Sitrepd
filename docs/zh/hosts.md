@@ -1,6 +1,6 @@
 [English](../hosts.md) | 简体中文
 
-# 在 Claude Code 和 Codex 中接入 Sitrepd
+# 在 Claude Code、Codex CLI 和 Antigravity 中接入 Sitrepd
 
 在同一台开发机上，用同一个系统账户运行 Sitrepd 和宿主 CLI。主 Agent 与子 Agent 都可以通过 CLI 或 stdio MCP 适配器主动上报。两种方式都将简报发送到 `127.0.0.1` 上的同一个 HTTP 服务，由该服务用 `write.token` 验证写入请求并独占 SQLite 写入。内嵌的 Web 画布只读。能从本机访问服务的用户都能读取简报，请勿在简报中包含密钥等敏感信息。
 
@@ -40,7 +40,7 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 ## 准备 MCP 适配器
 
-在**需要汇报的项目**中合并 [Claude Code 示例](../../examples/claude/.mcp.json)或 [Codex 示例](../../examples/codex/.codex/config.toml)，保留原有配置项。服务键名为 `sitrepd`，将 `command` 设为 `sitrepd`，将 `args` 设为 `["mcp"]`。如果宿主的 `PATH` 和终端不同，`command` 可直接填写可执行文件的绝对路径，例如 `/opt/bin/sitrepd` 或 `C:/Tools/sitrepd.exe`。每个参数都应独立填写。
+在**需要汇报的项目**中合并 [Claude Code 示例](../../examples/claude/.mcp.json)或 [Codex 示例](../../examples/codex/.codex/config.toml)，保留原有配置项。**Antigravity（`agy`）** 使用全局配置，请把 [stdio 示例](../../examples/agy/mcp_config.json) 中的 `sitrepd` 条目合并到 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 中。服务键名为 `sitrepd`，将 `command` 设为 `sitrepd`，将 `args` 设为 `["mcp"]`。如果宿主的 `PATH` 和终端不同，`command` 可直接填写可执行文件的绝对路径，例如 `/opt/bin/sitrepd` 或 `C:/Tools/sitrepd.exe`。每个参数都应独立填写。
 
 宿主负责启动 `sitrepd mcp` 并保持 stdio 连接。省略 `mcp` 会启动前台 HTTP 服务。适配器默认使用端口 `4317` 和目录 `~/.local/share/sitrepd`，每次写入时从服务目录读取 `write.token`。不要把凭据放进配置文件、提示词或工具参数。
 
@@ -84,23 +84,40 @@ SITREPD_DATA_DIR = "/srv/sitrepd/data"
 SITREPD_AUTO_START = "1"
 ```
 
+**Antigravity（`agy`）**　自定义端口和数据目录时，更新 `~/.gemini/config/mcp_config.json` 中的 `mcpServers.sitrepd`，保留其他服务。
+
+```json
+{
+  "mcpServers": {
+    "sitrepd": {
+      "command": "sitrepd",
+      "args": ["mcp", "--port", "4517"],
+      "env": {
+        "SITREPD_DATA_DIR": "/srv/sitrepd/data",
+        "SITREPD_AUTO_START": "1"
+      }
+    }
+  }
+}
+```
+
 ### 安装或同步 `agent-report` Skill
 
-可执行文件内嵌了 `agent-report` Skill。可以在任意目录执行以下命令，为两个宿主同步全局 `SKILL.md`。
+在任意目录运行以下命令，即可为三个宿主同步内嵌的 `agent-report` Skill。
 
 ```sh
 sitrepd install-skill --all
 ```
 
-- **宿主筛选** — 默认使用 `--all` 同时同步 Claude Code 与 Codex。传入 `--claude` 只同步 Claude Code，传入 `--codex` 只同步 Codex。
-- **全局路径（默认）** — 分别写入 `~/.claude/skills/agent-report/SKILL.md`（Claude Code）与 `~/.agents/skills/agent-report/SKILL.md`（Codex）。
-- **项目级目录** — 传入 `--project <目录>` 可改为写入指定目录下的 `.claude/skills/agent-report/SKILL.md` 与 `.agents/skills/agent-report/SKILL.md`。注意 `install-skill --project <目录>` 指定的是写入目录，不同于 `sitrepd start --project <项目名>` 所指定的逻辑项目名。
+- **宿主筛选** — `sitrepd install-skill` 默认使用 `--all`。可用 `--claude`、`--codex`、`--agy` 选择一个或多个宿主。
+- **项目级目录** — 指定 `--project <目录>` 时，Claude Code 使用 `<目录>/.claude/skills/agent-report/SKILL.md`。Codex CLI 与 Antigravity 共用 `<目录>/.agents/skills/agent-report/SKILL.md`，同时选中时只写入和输出一次。`sitrepd start --project <项目名>` 使用逻辑项目名。
 - **安全更新** — 命令按目标显示 `installed`、`updated` 或 `up-to-date`。`install-skill` 仅安装或更新同名 `SKILL.md` 文件，不改动其他 Skill、宿主配置或项目指令（`AGENTS.md` / `CLAUDE.md`），也不会启动追踪。
 
-| 宿主 | 项目根目录下的配置文件 | 全局 [Skill](../../skills/agent-report/SKILL.md) 路径（`install-skill`） | 在交互会话开头输入 |
+| 宿主 | MCP 配置文件 | 全局 [Skill](../../skills/agent-report/SKILL.md) 路径 | 使用 Skill |
 |---|---|---|---|
 | Claude Code | [`.mcp.json`](../../examples/claude/.mcp.json) | `~/.claude/skills/agent-report/SKILL.md` | `/agent-report` |
 | Codex CLI | [`.codex/config.toml`](../../examples/codex/.codex/config.toml) | `~/.agents/skills/agent-report/SKILL.md` | `$agent-report` |
+| Antigravity（`agy`） | [`~/.gemini/config/mcp_config.json`](../../examples/agy/mcp_config.json)（全局） | `~/.gemini/config/skills/agent-report/SKILL.md` | 请 Agent 使用 `agent-report` |
 
 > [`skills/agent-report/SKILL.md`](../../skills/agent-report/SKILL.md) 和 [`examples/project-instructions.md`](../../examples/project-instructions.md) 都要求 Agent 使用当前会话语言简明汇报。自行调整时请保留命令、工具名和字段名的原始拼写。
 
@@ -110,10 +127,11 @@ sitrepd install-skill --all
 
 - **Claude Code** — 在交互会话中审阅工作区和项目 MCP 服务的信任提示。用 `/mcp` 或终端的 `claude mcp get sitrepd` 检查项目来源与连接状态。看到 `Pending approval` 时回到交互会话处理。项目文件格式和 Skill 位置见 [Claude Code MCP](https://code.claude.com/docs/en/mcp#project-scope) 与 [Claude Code Skills](https://code.claude.com/docs/en/skills)。
 - **Codex CLI** — 只对受信任的项目加载项目级配置。用 `codex mcp get sitrepd` 检查 `stdio`、路径与启用状态，在会话中用 `/mcp` 查看服务，用 `/skills` 检查 Skill。项目配置和调用方式见 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 与 [Codex Skills](https://learn.chatgpt.com/docs/build-skills)。
+- **Antigravity** — 运行 `agy mcp list`，检查 `sitrepd` 是否以 stdio 方式启用。CLI 上报时建议传入 `--actor agy`，MCP 调用时将 `actor` 设为 `agy`。若适配器在项目目录外启动，调用 `begin_task` 时请将 `workspace` 设为项目绝对路径。
 
 ### 发现和使用 MCP 工具
 
-发送一次 `tools/list` 请求，确认响应中同时包含 `report_event`、`get_task`、`begin_task`、`report_update` 和 `get_handoff` 这五个工具。
+三个宿主都只需发送一次 `tools/list` 请求，确认同一页响应中包含 `report_event`、`get_task`、`begin_task`、`report_update` 和 `get_handoff` 这五个工具。
 
 1. 调用 `begin_task`，传入 `goal`、`next` 和 `actor`。如果适配器在项目外启动，请指定 `workspace`。返回 `disabled` 或 `not_enabled` 时停止上报。若返回 `needs_intent` 且 `reason` 为 `goal_mismatch`，先核对目标，再用返回的任务 ID 设置 `expect_task`，将 `intent` 设为 `continue`、`new` 或 `parallel` 后重新调用。
 2. 调用 `report_update`，传入自己的 `actor`、事件类型 `type`、正文 `text` 及该类型的[必填字段](./protocol.md)。支持 `progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 和 `finish`。省略 `base_version` 时，适配器会读取版本并在版本冲突时有限重试。
@@ -133,29 +151,33 @@ sitrepd install-skill --all
 
 `sitrepd enable` 会在最近的 Git 根目录（或指定目录）写入配置，将 `/.sitrepd/` 加入 Git 公共目录的 `info/exclude`，并为每个 worktree 维护独立的 `.sitrepd/config.json` 和 `.sitrepd/current.json` 绑定。
 
-先用 `sitrepd enable --hooks --dry-run` 预览，再用 `sitrepd enable --hooks` 安装或升级托管 Hook。已有的用户 Hook 会保留。仅配置 Codex 时加 `--agents`，仅配置 Claude Code 时加 `--claude`。
+先用 `sitrepd enable --hooks --dry-run` 预览，再用 `sitrepd enable --hooks` 为三个宿主安装或更新托管 Hook。可用 `--agents`（Codex CLI）、`--claude` 或 `--agy` 筛选宿主。已有的用户 Hook 会保留。
 
 - Codex CLI 使用受信任项目中的 `.codex/hooks.json`，该文件可能随仓库共享。请检查 `config.toml` 是否存在重复配置。
 - Claude Code 使用私有的 `.claude/settings.local.json`，不会修改共享的 `.claude/settings.json`。详见 [Claude Code Hooks 文档](https://code.claude.com/docs/en/hooks)。
+- Antigravity 使用 `.agents/hooks.json` 中的顶层 `sitrepd` 键。单独配置此宿主用 `sitrepd enable --hooks --agy`。
 
-`SessionStart` 通过不同的 `matcher` 分别覆盖会话启动（`startup`、`clear`、`fork`）、恢复（`resume`）和压缩后继续（`compact`），提供固定的 `additionalContext` 提醒。
+在 Claude Code 和 Codex CLI 中，`SessionStart` 通过不同的 `matcher` 分别覆盖会话启动（`startup`、`clear`、`fork`）、恢复（`resume`）和压缩后继续（`compact`），提供固定的 `additionalContext` 提醒。
 
 `Stop` 仅在存在工作区指针时输出提示性的 `systemMessage`，不会强制模型再执行一轮。Sitrepd 为 Codex 配置异步 `Stop`，会话退出时可能丢弃尚未送达的提示。详见 [Codex 后台 Hook](https://developers.openai.com/codex/hooks/)。
 
-每条 `sitrepd hook` 命令的超时为 3 秒，仅读取 `.sitrepd/config.json` 并检查 `.sitrepd/current.json` 是否存在。它不读任务内容、标准输入、提示词、会话记录、工具日志或凭据，不联网、不调用模型、不启动服务、不建单也不写事件。出错或关闭追踪时保持静默。
+Antigravity 从 `.agents` 目录运行 `sitrepd hook session-start --host agy --workspace .. --managed-v1`，因此在非 Git 目录下也能通过上一级目录定位工作区。启用追踪后，`SessionStart` 按严格的 protojson 格式在 `injectSteps[0].systemMessage.systemMessage` 中返回固定提醒，只区分有无指针。未启用、已禁用、指针异常或出错时返回 `{}`，退出码为 0。Antigravity 的 `Stop` 只有在返回 `{"decision":"continue"}` 强制追加一轮模型调用时才会注入原因，所以 Sitrepd 不为它安装 `Stop`。
 
-用 `sitrepd doctor --json` 的 `hook_checkpoints` 分别检查各宿主的 `session-start`、`resume`、`compact` 和 `stop`。`installed` 仅表示本地配置已就绪。请确保 `PATH` 中的 `sitrepd` 可信，在宿主内检查 `/hooks`、项目信任设置和实际触发情况。若配置无效、Hook 被禁用或宿主不支持，按项目指令执行。
+所有托管 Hook 的超时均为 3 秒，仅检查本地项目配置和指针状态。它们不读标准输入、提示词、对话记录、工具日志或凭据，不运行 Git，不联网，不访问守护进程，不调用模型，也不建单或写入事件。
 
-用 `sitrepd disable --remove-hooks` 关闭追踪并移除 Sitrepd 托管的 Hook，保留其他条目。
+运行 `sitrepd doctor --json` 检查配置。Claude Code 和 Codex CLI 的 `hook_checkpoints` 包含 `session-start`、`resume`、`compact`、`stop`。`hooks.agy` 反映 `hook_checkpoints.agy` 中唯一一项 `session-start` 的状态。`missing` 表示缺少托管条目，`outdated` 表示超时值被修改或缺失，`fallback` 表示有冲突、Hook 被禁用或配置不安全。`installed` 仅确认本地配置。请确保 `PATH` 中的 `sitrepd` 可信，并在宿主中核对信任设置和实际触发情况。Hook 不可用时按项目指令执行。
+
+`sitrepd disable` 关闭提醒，加 `--remove-hooks` 可同时移除托管条目。其他名称的 Hook 和存在冲突的同名 `sitrepd` 命令均会保留。向已有文件添加条目时，Sitrepd 会显式写入默认值 `"enabled": true`，以便清理后即使文件为空也保留该文件。
 
 ### 初始化项目指令（`sitrepd init`）
 
 ```sh
-sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
+sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--dry-run]
 ```
 
 - **目录定位** — 从 `--workspace <目录>` 或当前目录向上寻找最近的 Git 根目录。无 Git 仓库时使用所选目录。
-- **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令。已有围栏须重新运行 `sitrepd init` 以更新为当前项目追踪规则。命令跳过已最新内容并保留文件其余规则。`--agents` / `--claude` 可单选，`--dry-run` 仅输出路径和内容不写盘。
+- **围栏原地更新** — 默认同时创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 中 `<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 围栏内的追踪指令。已有围栏须重新运行 `sitrepd init` 以更新为当前项目追踪规则。命令跳过已最新内容并保留文件其余规则。`--dry-run` 仅输出路径和内容不写盘。
+- **宿主筛选** — Antigravity 向上查找 `AGENTS.md` 和 `GEMINI.md` 直到仓库根目录，并按路径去重。`init` 和 `enable` 中的 `--agents` 与 `--agy` 共同使用 `AGENTS.md`，即使同时指定也只处理一次，不新建 `GEMINI.md`。`--claude` 选择 `CLAUDE.md`。
 - **文件归属与边界** — `AGENTS.md` 和 `CLAUDE.md` 属于项目文件，是否提交由用户自行决定。`init` 不会创建 `.sitrepd/current.json` 指针或开始追踪，`install-skill` 仅安装 Skill。
 
 ### 跨 Agent 接力、续单与随时停报
@@ -168,7 +190,7 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--dry-run]
 - **核对历史** — `sitrepd resume --compact` 和 MCP `get_handoff` 共用 14,000 个 UTF-16 码元的简报上限。超出预算时，查看 `notice` 和 `omitted_*` 计数。需要全部事件时，用 `sitrepd resume --full --json`、省略 `recent` 与 `actor` 的 `get_handoff`（`mode="full"`），或不带 `after_seq` 的 `get_task`。
 - **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
 - **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。`begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文与下一步两行。否则先读执行者，共三行。`begin --prompt` 始终读取执行者、目标与下一步三行。非交互会话请去掉 `--prompt` 并显式传参。JSON 字段见[协议 v1](./protocol.md)。
-- **共享一个 `running` 任务** — 两个宿主须指向同一服务。CLI 续报时固定 `--task`，用 `--actor codex` 或 `--actor claude-code` 标明各自身份。CLI 固定任务后上报新事件若省略执行者，默认使用 `agent`。通过 MCP 续报时固定 `task_id`，每次调用 `report_update` 或 `report_event` 都要传入自己的 `actor`。
+- **共享一个 `running` 任务** — 各宿主须指向同一服务。CLI 续报时固定 `--task`，用 `--actor codex`、`--actor claude-code` 或 `--actor agy` 标明各自身份。CLI 固定任务后上报新事件若省略执行者，默认使用 `agent`。通过 MCP 续报时固定 `task_id`，每次调用 `report_update` 或 `report_event` 都要传入自己的 `actor`。
 - **子代理上报** — 主 Agent 先在主干记录派发。分支保留 `--task`、服务参数及上报者自己的 `--actor`，用 `--subagent <名称> --parent <派发事件ID>` 关联派发节点。CLI 也允许用会话独立的 `SITREPD_TASK` 固定任务。子代理只能上报 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会收到 HTTP `403 SUBAGENT_FORBIDDEN`。服务仅校验声明的字段，不认证身份。
 - **等待决策** — 主 Agent 先提交 `ask` 再等待，仅在**原宿主会话**收到真实答复后才提交 `answer --ref <id>`。`waiting` 期间只有分支可提交上述四类事件。它们推进版本并更新问题与分支状态，保持 `waiting`、`pending_ask` 和主干的 `actor`、`next`、`subtopic` 不变。`resume --compact` 优先展示待答期间收到的已采纳分支成果，画布继续显示待答问题。分支遗留的未解问题仍会阻止 `done`。
 - **保持 `running` 与结案时机** — 迭代中保留 `running`，只上报实质变化，避免每轮开新任务。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
@@ -271,7 +293,7 @@ sitrepd start \
   --open
 ```
 
-在 Claude Code 中，将以下提示词里的 `<DRILL_DIR>` 替换为上面打印的实际路径。若宿主需要绝对路径，请将命令中的 `sitrepd` 换成同一可执行文件的完整路径。Codex CLI 请将开头的 `/agent-report` 换成 `$agent-report`。这是独立的一次性练习，因此提示词明确授权 Agent 在验证后结案。
+在 Claude Code 中，将以下提示词里的 `<DRILL_DIR>` 替换为上面打印的实际路径。若宿主需要绝对路径，请将命令中的 `sitrepd` 换成同一可执行文件的完整路径。Codex CLI 请将开头的 `/agent-report` 换成 `$agent-report`。在 Antigravity 中，请让 Agent 使用 `agent-report` Skill 并传入 `--actor agy`。这是独立的一次性练习，因此提示词明确授权 Agent 在验证后结案。
 
 ```text
 /agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 Sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），请用原生 CLI 命令 sitrepd，所有命令都显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318，每次写入另加 --task roster-drill。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 sitrepd resume roster-drill --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据，完成后提交 finish。
@@ -289,7 +311,13 @@ sitrepd down --data-dir "$drill/data" --port 4318
 
 ## 开发自测范围
 
-下表记录初版 stdio 适配器与当时两份示例配置的接入情况。这次历史验证未覆盖 v0.3.0 原生启动命令、后续新增的语义 CLI、托管启停或可选的 MCP `--auto-start`。当前自动化测试范围见[开发自测记录](./verification.md)。
+自动化测试覆盖 Skill 和规则路径去重、Hook 安装与清理、`doctor` 状态，以及 Git 和非 Git 目录下的 Antigravity 精确输出。测试直接运行 Hook 命令。
+
+在 Windows 上核对了 Antigravity 1.6.0 内置文档，并在隔离配置下通过 `agy mcp list` 确认示例已被识别为启用的 stdio 服务。另用 MCP SDK 客户端按示例启动适配器，单次请求返回全部五个工具，没有 `nextCursor`。尚未在真实 `agy` 模型会话中验证 Hook 触发、Skill 遵循情况或工具调用。
+
+### Claude Code 和 Codex CLI 历史验证
+
+下表记录初版 stdio 适配器与当时两份示例配置的接入情况。这次历史验证未覆盖 v0.3.0 原生启动命令、后续新增的语义 CLI、托管启停或可选的 MCP `--auto-start`。自动化测试范围见[开发自测记录](./verification.md)。
 
 当时的示例已对照以上宿主文档核对。测试在 Windows 本机使用隔离项目和临时配置，指定了适配器绝对路径、端口和数据目录，未修改用户全局配置。
 

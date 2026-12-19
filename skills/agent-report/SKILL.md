@@ -16,7 +16,8 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 - 若终态任务（`done`、`failed`、`cancelled`）返回 `needs_intent`，按建议选择 `--intent follow-up` 关联 `parent_task` 或 `--intent new` 开启独立任务，严禁从服务列表中自行挑选其他任务。
 - 仅在用户明确结项、验收或转向新的独立大阶段时调用 `finish`。
 - 兼容手动 `start`/`use` 及仅含旧版 `.sitrepd/current.json` 的场景（`sitrepd resume --compact` 保持只读），手动绑定不会开启项目追踪。
-- `sitrepd enable` 在项目中启用追踪，`init` 只更新指令。`untrack` 仅解绑，`sitrepd disable` 才会关闭追踪，历史保留。可选的 `SessionStart` 和 `Stop` Hook 只做提醒，排查漏报用 `sitrepd doctor`。
+- `sitrepd enable` 在项目中启用追踪，`init` 只更新指令。`untrack` 仅解绑，`sitrepd disable` 关闭追踪并保留历史。排查漏报用 `sitrepd doctor`。
+- Claude Code 和 Codex CLI 可配置 `SessionStart` 与 `Stop` 提醒。Antigravity（`agy`）与 Codex 共用 `AGENTS.md` 和项目级 Skill，建议用 `--actor agy` 或 MCP 的 `actor: "agy"`。`sitrepd enable --hooks --agy` 只安装 `SessionStart`，避免 `Stop` 强制追加模型回合。提醒不会代替主 Agent 上报。
 
 ## 基本约束与安全边界
 

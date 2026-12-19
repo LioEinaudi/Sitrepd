@@ -4,7 +4,7 @@
 
 **看清 Coding Agent 试过什么、踩过什么坑、最后落了什么方案。**
 
-面向 Claude Code 与 Codex 的本地执行画布与结构化交接工具，单个原生可执行文件开箱即用。
+面向 Claude Code、Codex CLI 和 Antigravity（`agy`）的本地执行画布与结构化交接工具，单个原生可执行文件开箱即用。
 
 [![Rust · Single Binary](https://img.shields.io/badge/Rust-Single%20Binary-95452a?style=flat-square&logo=rust)](../../rust/Cargo.toml)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](./protocol.md)
@@ -110,7 +110,7 @@ sitrepd serve --temp --demo --seed
 
 ## 支持的 Agent
 
-**Claude Code** 和 **Codex CLI** 均可通过 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。详见[宿主验证范围](./hosts.md#开发自测范围)。
+**Claude Code**、**Codex CLI** 和 **Antigravity（`agy`）** 均可通过原生 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。Antigravity 建议使用 `--actor agy`，通过 MCP 上报时将 `actor` 设为 `agy`。
 
 用 `begin_task` 核对工作区，再向 `report_update` 和 `get_handoff` 传入 `task_id` 或显式指定 `workspace`。并行工作与子代理上报时固定 `task_id`。详见 [MCP 工具发现](./hosts.md#发现和使用-mcp-工具)。
 
@@ -123,17 +123,17 @@ sitrepd enable --project my-app
 sitrepd doctor
 ```
 
-`install-skill` 默认给两个宿主安装 Skill。`enable` 写入本地 `.sitrepd/config.json`，在 Git 的 `info/exclude` 排除 `/.sitrepd/`，并更新 `AGENTS.md` 与 `CLAUDE.md` 的围栏，不启动服务或建单。加 `--hooks` 可安装只读的 `SessionStart` 和 `Stop` 提醒。
+`install-skill` 默认同步三个宿主。`enable` 开启本地追踪，更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏，不启动服务或建单。只接入 Antigravity 时，用 `sitrepd install-skill --agy` 和 `sitrepd enable --agy`。后者加 `--hooks` 可安装会话提醒，Antigravity 仅安装 `SessionStart`。
 
 核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时调用 `sitrepd begin` 或 `begin_task`，在自动续接前核对目标，并在生成的上报命令中固定任务与执行者。普通问答和闲聊跳过上报。`sitrepd disable` 关闭追踪并保留历史。
 
-完整的 `.mcp.json` / `.codex/config.toml` 配置、自定义端口、子代理上报与独立排障演练见[宿主接入说明](./hosts.md)。
+[宿主接入说明](./hosts.md)提供各宿主的 MCP 配置，包括 [Antigravity 全局配置示例](../../examples/agy/mcp_config.json)。自动化测试覆盖 Hook 输出和工具发现。Windows 实机上的 `agy mcp list` 已识别示例，[尚未验证真实模型会话](./hosts.md#开发自测范围)。
 
 ## 工作原理
 
 ```mermaid
 flowchart LR
-  Agents["Claude Code / Codex / 子代理"]
+  Agents["Claude Code / Codex CLI / Antigravity / 子代理"]
   Daemon["本机 sitrepd (127.0.0.1)"]
   DB[("SQLite WAL")]
   Canvas["只读 Web 画布 (L1 / L2 / L3)"]
@@ -152,7 +152,7 @@ flowchart LR
 
 | 文档 | 内容 |
 |---|---|
-| [宿主接入与工作流](./hosts.md) | Claude Code / Codex MCP 配置、`install-skill`、`init`、交接规则、汇报节点与排障演练 |
+| [宿主接入与工作流](./hosts.md) | 三种宿主的 MCP 配置、`install-skill`、`init`、交接规则、汇报节点与排障演练 |
 | [CLI 参考](./cli.md) | 全部命令、服务端参数与环境变量、工作区指针、任务固定、自动重试与隔离建树示例 |
 | [画布操作与扩展](./canvas.md) | L1/L2/L3 交互、快捷键、阶段布局、已读游标以及新增只读模块 |
 | [运维、安全与持久化](./operations.md) | 托管守护进程（`up`/`restart`/`down`）、SSH 隧道、升级校验、安全边界、SQLite WAL 与冷备恢复 |

@@ -6,10 +6,12 @@ use std::{
 };
 
 const BUNDLE: &[u8] = include_bytes!("../../skills/agent-report/SKILL.md");
+const FLAGS: &[&str] = &["all", "codex", "claude", "agy"];
 
 fn sync(root: &Path, host: &str) -> Result<()> {
     let mut dir = root.to_owned();
-    for name in [host, "skills", "agent-report"] {
+    // Validate every component, including both .gemini and config.
+    for name in &Path::new(host).join("skills/agent-report") {
         dir.push(name);
         match workspace::entry(&dir)
             .with_context(|| format!("Skill 目录必须是普通目录 {}", dir.display()))?
@@ -38,11 +40,27 @@ fn sync(root: &Path, host: &str) -> Result<()> {
     Ok(())
 }
 
+fn destinations(options: &Args) -> Vec<&'static str> {
+    let all = options.has("all") || !FLAGS.iter().any(|flag| options.has(flag));
+    let agy = all || options.has("agy");
+    let mut dirs = Vec::new();
+    if all || options.has("claude") {
+        dirs.push(".claude");
+    }
+    if all || options.has("codex") || (agy && options.has("project")) {
+        dirs.push(".agents");
+    }
+    if agy && !options.has("project") {
+        dirs.push(".gemini/config");
+    }
+    dirs
+}
+
 pub fn install(args: &[String]) -> Result<()> {
-    let options = Args::parse(args, &["project"], &["all", "codex", "claude"])?;
+    let options = Args::parse(args, &["project"], FLAGS)?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd install-skill [--claude] [--codex] [--all] [--project 目录]"
+        "用法 sitrepd install-skill [--claude] [--codex] [--agy] [--all] [--project 目录]"
     );
     let dir = if let Some(project) = options.get("project") {
         ensure!(!project.trim().is_empty(), "--project 目录不能为空。");
@@ -57,12 +75,8 @@ pub fn install(args: &[String]) -> Result<()> {
             .context("未找到用户目录。")?
     };
     let root = absolute(&dir)?;
-    let all = options.has("all") || (!options.has("claude") && !options.has("codex"));
-    if all || options.has("claude") {
-        sync(&root, ".claude")?;
-    }
-    if all || options.has("codex") {
-        sync(&root, ".agents")?;
+    for host in destinations(&options) {
+        sync(&root, host)?;
     }
     Ok(())
 }
@@ -70,6 +84,21 @@ pub fn install(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_shares_only_the_project_destination() {
+        let dirs = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+            destinations(&Args::parse(&args, &["project"], FLAGS).unwrap())
+        };
+        assert_eq!(dirs(&[]), [".claude", ".agents", ".gemini/config"]);
+        assert_eq!(dirs(&["--all"]), dirs(&[]));
+        assert_eq!(dirs(&["--agy"]), [".gemini/config"]);
+        assert_eq!(dirs(&["--codex", "--agy"]), [".agents", ".gemini/config"]);
+        assert_eq!(dirs(&["--project", ".", "--all"]), [".claude", ".agents"]);
+        assert_eq!(dirs(&["--project", ".", "--agy"]), [".agents"]);
+        assert_eq!(dirs(&["--project", ".", "--codex", "--agy"]), [".agents"]);
+    }
 
     #[test]
     fn refuse_hardlink() -> Result<()> {

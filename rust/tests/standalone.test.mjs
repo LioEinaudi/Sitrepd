@@ -50,7 +50,11 @@ test('copied binary with empty tool PATH embeds every Web asset, seed and Skill'
     const bytes = await readFile(join(name.endsWith('.js') ? 'dist/web' : 'web', name));
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   }
-  await promisify(execFile)(bin, ['install-skill', '--project', dir], options);
-  assert.deepEqual(await readFile(join(dir, '.agents/skills/agent-report/SKILL.md')),
-    await readFile('skills/agent-report/SKILL.md'));
+  const skill = await readFile('skills/agent-report/SKILL.md');
+  const { stdout } = await promisify(execFile)(bin, ['install-skill', '--project', dir], options);
+  const projectFiles = ['.claude', '.agents'].map(host => join(dir, host, 'skills/agent-report/SKILL.md'));
+  assert.deepEqual(stdout.trim().split(/\r?\n/), projectFiles.map(file => 'installed ' + file));
+  for (const file of projectFiles) assert.deepEqual(await readFile(file), skill);
+  await promisify(execFile)(bin, ['install-skill', '--agy'], options);
+  assert.deepEqual(await readFile(join(dir, '.gemini/config/skills/agent-report/SKILL.md')), skill);
 });

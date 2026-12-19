@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { executable } from './backend.js';
@@ -35,26 +35,48 @@ async function fixture(t: TestContext) {
   return { home, project, run };
 }
 
-test('install-skill installs both hosts by default and updates only changed files', async t => {
+test('install-skill installs all three hosts by default and updates only changed files', async t => {
   const { home, run } = await fixture(t);
   const claude = destination(home, '.claude');
   const codex = destination(home, '.agents');
+  const agy = destination(home, '.gemini/config');
   const other = join(home, '.claude', 'skills', 'other');
   const settings = join(home, '.claude', 'settings.json');
   await mkdir(other, { recursive: true });
   await writeFile(join(other, 'SKILL.md'), 'unrelated');
   await writeFile(settings, '{}');
-  assert.deepEqual(await run([]), ['installed ' + claude, 'installed ' + codex]);
+  assert.deepEqual(await run([]), ['installed ' + claude, 'installed ' + codex, 'installed ' + agy]);
   assert.deepEqual(await readFile(claude), source);
   assert.deepEqual(await readFile(codex), source);
+  assert.deepEqual(await readFile(agy), source);
   const before = await stat(codex);
-  assert.deepEqual(await run(['--all']), ['up-to-date ' + claude, 'up-to-date ' + codex]);
+  const agyBefore = await stat(agy);
+  assert.deepEqual(await run(['--all']), ['up-to-date ' + claude, 'up-to-date ' + codex, 'up-to-date ' + agy]);
+  assert.equal((await stat(agy)).mtimeMs, agyBefore.mtimeMs);
   await writeFile(claude, 'old');
   assert.deepEqual(await run(['--claude', '--codex']), ['updated ' + claude, 'up-to-date ' + codex]);
   assert.deepEqual(await readFile(claude), source);
   assert.equal((await stat(codex)).mtimeMs, before.mtimeMs);
   assert.equal(await readFile(join(other, 'SKILL.md'), 'utf8'), 'unrelated');
   assert.equal(await readFile(settings, 'utf8'), '{}');
+});
+
+test('agy has its own global skill and shares one project install with Codex', async t => {
+  const { home, project, run } = await fixture(t);
+  const agy = destination(home, '.gemini/config');
+  const shared = destination(project, '.agents');
+  const claude = destination(project, '.claude');
+  assert.deepEqual(await run(['--agy']), ['installed ' + agy]);
+  assert.deepEqual(await readFile(agy), source);
+  await assert.rejects(stat(join(home, '.agents')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(home, '.claude')), { code: 'ENOENT' });
+  assert.deepEqual(await run(['--agy', '--project', project]), ['installed ' + shared]);
+  const before = await stat(shared);
+  assert.deepEqual(await run(['--codex', '--agy', '--project', project]), ['up-to-date ' + shared]);
+  assert.deepEqual(await run(['--all', '--project', project]), ['installed ' + claude, 'up-to-date ' + shared]);
+  assert.deepEqual(await readFile(shared), source);
+  assert.equal((await stat(shared)).mtimeMs, before.mtimeMs);
+  await assert.rejects(stat(join(project, '.gemini')), { code: 'ENOENT' });
 });
 
 test('install-skill filters hosts and resolves the bundled file outside the checkout', async t => {
@@ -70,17 +92,33 @@ test('install-skill filters hosts and resolves the bundled file outside the chec
   await assert.rejects(stat(home), { code: 'ENOENT' });
 });
 
-test('install-skill rejects redirected project destinations without modifying their targets', async t => {
+test('install-skill rejects redirected destinations without modifying their targets', async t => {
   const { home, project, run } = await fixture(t);
   await mkdir(home);
   await mkdir(project);
   await symlink(home, join(project, '.agents'), 'junction');
   await assert.rejects(run(['--codex', '--project', project]), /普通目录/);
+  await assert.rejects(run(['--agy', '--project', project]), /普通目录/);
   await assert.rejects(stat(join(home, 'skills')), { code: 'ENOENT' });
   const settings = join(home, 'settings.json');
   await writeFile(settings, '{}');
   await mkdir(join(project, '.claude', 'skills', 'agent-report'), { recursive: true });
   await link(settings, destination(project, '.claude'));
   await assert.rejects(run(['--claude', '--project', project]), /普通文件/);
+  await mkdir(join(home, '.gemini/config/skills/agent-report'), { recursive: true });
+  await link(settings, destination(home, '.gemini/config'));
+  await assert.rejects(run(['--agy']), /普通文件/);
   assert.equal(await readFile(settings, 'utf8'), '{}');
 });
+
+for (const path of ['.gemini', '.gemini/config']) {
+  test(`install-skill rejects a redirected global agy directory at ${path}`, async t => {
+    const { home, project, run } = await fixture(t);
+    await mkdir(project);
+    const redirect = join(home, path);
+    await mkdir(dirname(redirect), { recursive: true });
+    await symlink(project, redirect, 'junction');
+    await assert.rejects(run(['--agy']), /普通目录/);
+    assert.deepEqual(await readdir(project), []);
+  });
+}

@@ -121,16 +121,22 @@ pub fn root(dir: Option<&str>) -> Result<PathBuf> {
 }
 
 pub fn tracking_root(dir: Option<&str>) -> Result<PathBuf> {
+    checked_dir(dir)?;
+    root(dir)
+}
+
+pub fn checked_dir(dir: Option<&str>) -> Result<PathBuf> {
     let start = dir.unwrap_or(".");
     ensure!(!start.trim().is_empty(), "--workspace 目录不能为空。");
-    for part in absolute(Path::new(start))?.ancestors() {
+    let path = absolute(Path::new(start))?;
+    for part in path.ancestors() {
         ensure!(
             entry(part)?.is_some_and(|m| m.is_dir()),
             "工作区目录不存在或无效 {}",
             part.display()
         );
     }
-    root(dir)
+    Ok(path)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -250,8 +256,22 @@ pub fn pointer(root: &Path) -> Result<Option<Pointer>> {
         return Ok(None);
     };
     check_private(root)?;
+    read_pointer(&file, &info).map(Some)
+}
+
+// SessionStart can validate a binding locally without Git or endpoint lookup.
+// Return only presence to the reminder, never the task or service fields.
+pub fn hook_pointer_present(root: &Path) -> Result<bool> {
+    let file = root.join(".sitrepd/current.json");
+    let Some(info) = entry(&file)? else {
+        return Ok(false);
+    };
+    read_pointer(&file, &info).map(|_| true)
+}
+
+fn read_pointer(file: &Path, info: &Metadata) -> Result<Pointer> {
     ensure!(
-        single_file(&file, &info)? && info.len() <= 64 * 1024,
+        single_file(file, info)? && info.len() <= 64 * 1024,
         "{INVALID}"
     );
     // Do not expose invalid or potentially sensitive fields via parse errors.
@@ -267,7 +287,7 @@ pub fn pointer(root: &Path) -> Result<Option<Pointer>> {
     );
     let pointer: Pointer = serde_json::from_value(data).ok().context(INVALID)?;
     ensure!(pointer.valid(), "{INVALID}");
-    Ok(Some(pointer))
+    Ok(pointer)
 }
 
 fn create(path: &Path, mode: u32) -> io::Result<File> {

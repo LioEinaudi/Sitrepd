@@ -7,9 +7,11 @@ use std::{fs, io::Write, path::Path};
 
 const CODEX: &str = ".codex/hooks.json";
 const CLAUDE: &str = ".claude/settings.local.json";
+const AGY: &str = ".agents/hooks.json";
+const AGY_COMMAND: &str = "sitrepd hook session-start --host agy --workspace .. --managed-v1";
 const EVENTS: [&str; 2] = ["SessionStart", "Stop"];
 
-// Both hosts can add model context at SessionStart(compact). A separate
+// Codex and Claude can add model context at SessionStart(compact). A separate
 // PostCompact would duplicate the checkpoint and cannot deliver that context.
 // Routing by matcher lets the hook ignore the host's entire stdin payload.
 type Checkpoint = (&'static str, &'static str, Option<&'static str>);
@@ -24,22 +26,36 @@ const CHECKPOINTS: [Checkpoint; 4] = [
     ("stop", "Stop", None),
 ];
 
-fn reminder(args: &[String]) -> Result<Option<Value>> {
-    let (name, args) = args.split_first().context("Missing hook")?;
-    let opts = Args::parse(args, &["workspace"], &["managed-v1", "keep-empty"])?;
+fn reminder(name: &str, opts: &Args) -> Result<Option<Value>> {
     if !opts.pos.is_empty() {
         return Ok(None);
     }
-    let root = workspace::tracking_root(opts.get("workspace"))?;
+    let agy = opts.get("host") == Some("agy");
+    let root = if agy {
+        // Antigravity runs in the directory containing hooks.json. Its
+        // managed --workspace .. identifies the root even outside Git.
+        if name != "session-start" {
+            return Ok(None);
+        }
+        workspace::checked_dir(opts.get("workspace"))?
+    } else {
+        ensure!(!opts.has("host"), "Unknown hook host");
+        workspace::tracking_root(opts.get("workspace"))?
+    };
     if !project::read(&root)?.is_some_and(|c| c.enabled) {
         return Ok(None);
     }
-    let pointer = match workspace::entry(&root.join(".sitrepd/current.json"))? {
-        Some(m) if m.is_file() => true,
-        None => false,
-        _ => return Ok(None),
+    let pointer = if agy {
+        workspace::hook_pointer_present(&root)?
+    } else {
+        match workspace::entry(&root.join(".sitrepd/current.json"))? {
+            Some(m) if m.is_file() => true,
+            None => false,
+            _ => return Ok(None),
+        }
     };
-    let checkpoint = match name.as_str() {
+    let checkpoint = match name {
+        "session-start" if agy => "Start substantive work with sitrepd begin (or MCP begin_task).",
         "session-start" => "Start substantive work with sitrepd begin.",
         "resume" => {
             "On resume, check the goal with sitrepd begin before continuing substantive work."
@@ -64,13 +80,30 @@ fn reminder(args: &[String]) -> Result<Option<Value>> {
     let message = format!(
         "Sitrepd enabled ({binding}). Main agent only. {checkpoint} Check the returned action. Pin --task and specify --actor on updates. Use --intent parallel for independent concurrent work. Skip questions and chat."
     );
+    if agy {
+        return Ok(Some(
+            json!({"injectSteps":[{"systemMessage":{"systemMessage":message}}]}),
+        ));
+    }
     Ok(Some(json!({"hookSpecificOutput":{
         "hookEventName":"SessionStart","additionalContext":message
     }})))
 }
 
+fn output(args: &[String]) -> Option<Value> {
+    let (name, args) = args.split_first()?;
+    let result = Args::parse(args, &["workspace", "host"], &["managed-v1", "keep-empty"])
+        .and_then(|opts| reminder(name, &opts));
+    // Empty stdout is invalid protojson even if a later option failed to parse.
+    result.ok().flatten().or_else(|| {
+        let agy = args.windows(2).any(|pair| pair == ["--host", "agy"])
+            || args.iter().any(|a| a == "--host=agy");
+        agy.then(|| json!({}))
+    })
+}
+
 pub fn run(args: &[String]) {
-    if let Ok(Some(value)) = reminder(args) {
+    if let Some(value) = output(args) {
         let _ = writeln!(std::io::stdout().lock(), "{value}");
     }
 }
@@ -155,23 +188,17 @@ fn read(root: &Path, name: &str) -> Result<Settings> {
         .ok()
         .context("Invalid host JSON")?;
     ensure!(
-        doc.is_object()
-            && doc.get("hooks").is_none_or(Value::is_object)
-            && member_count(&raw) == member_count(&doc.to_string()),
+        doc.is_object() && member_count(&raw) == member_count(&doc.to_string()),
         "Invalid hooks object"
     );
-    for event in EVENTS {
-        if let Some(groups) = doc["hooks"].get(event) {
-            ensure!(
-                groups.as_array().is_some_and(|arr| arr.iter().all(|g| {
-                    g.get("matcher").is_none_or(Value::is_string)
-                        && g["hooks"]
-                            .as_array()
-                            .is_some_and(|items| items.iter().all(Value::is_object))
-                })),
-                "Invalid hook groups"
-            );
-        }
+    if name == AGY {
+        // Every top-level key, including a possible "hooks", is a name.
+        ensure!(
+            doc.as_object().unwrap().values().all(Value::is_object),
+            "Invalid named hooks"
+        );
+    } else {
+        validate_groups(&doc)?;
     }
     #[cfg(unix)]
     let mode = {
@@ -187,7 +214,63 @@ fn read(root: &Path, name: &str) -> Result<Settings> {
     })
 }
 
+fn validate_groups(doc: &Value) -> Result<()> {
+    ensure!(
+        doc.get("hooks").is_none_or(Value::is_object),
+        "Invalid hooks object"
+    );
+    for event in EVENTS {
+        if let Some(groups) = doc["hooks"].get(event) {
+            ensure!(
+                groups.as_array().is_some_and(|arr| arr.iter().all(|g| {
+                    g.get("matcher").is_none_or(Value::is_string)
+                        && g["hooks"]
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_object))
+                })),
+                "Invalid hook groups"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn agy_hook(keep_empty: bool) -> Value {
+    let mut hook = json!({"SessionStart":[{"type":"command","command":AGY_COMMAND,"timeout":3}]});
+    // Spell out the documented default when adding to an existing file.
+    // Preserve that file even if the user later removes all other hooks.
+    if keep_empty {
+        hook["enabled"] = true.into();
+    }
+    hook
+}
+
+fn agy_state(doc: Option<&Value>) -> &'static str {
+    let Some(doc) = doc else { return "fallback" };
+    let Some(hook) = doc.get("sitrepd") else {
+        return "missing";
+    };
+    // A matching name alone is not ownership. Never replace a disabled hook,
+    // a user command or additional handlers under that name.
+    let expected = agy_hook(hook.get("enabled").is_some());
+    if hook == &expected {
+        return "installed";
+    }
+    if hook["SessionStart"][0]["command"] == AGY_COMMAND {
+        let mut repaired = hook.clone();
+        repaired["SessionStart"][0]["timeout"] = 3.into();
+        if repaired == expected {
+            return "outdated";
+        }
+    }
+    "fallback"
+}
+
 fn state(host: &str, doc: Option<&Value>) -> (&'static str, Value) {
+    if host == AGY {
+        let status = agy_state(doc);
+        return (status, json!({"session-start":status}));
+    }
     let mut checks = json!({});
     let available = doc.filter(|d| d["disableAllHooks"] != true);
     for (name, _, _) in CHECKPOINTS {
@@ -234,9 +317,10 @@ pub fn statuses(root: &Path) -> (Value, Value) {
     let check = |name| state(name, read(root, name).ok().as_ref().map(|s| &s.doc));
     let (codex, codex_checks) = check(CODEX);
     let (claude, claude_checks) = check(CLAUDE);
+    let (agy, agy_checks) = check(AGY);
     (
-        json!({"codex":codex,"claude":claude}),
-        json!({"codex":codex_checks,"claude":claude_checks}),
+        json!({"codex":codex,"claude":claude,"agy":agy}),
+        json!({"codex":codex_checks,"claude":claude_checks,"agy":agy_checks}),
     )
 }
 
@@ -308,7 +392,9 @@ fn update(root: &Path, name: &str, install: bool, dry: bool) -> Result<()> {
         original,
     } = read(root, name)?;
     let (status, _) = state(name, Some(&doc));
-    ensure!(!install || status != "fallback", "Host hooks disabled");
+    if install || name == AGY {
+        ensure!(status != "fallback", "Host hooks disabled or conflicting");
+    }
     if name == CLAUDE && install {
         workspace::protect_local_settings(root, dry)?;
     }
@@ -316,26 +402,43 @@ fn update(root: &Path, name: &str, install: bool, dry: bool) -> Result<()> {
         println!("up-to-date {}", file.display());
         return Ok(());
     }
-    if !merge(&mut doc, name, install, dry) {
+    let mut delete = false;
+    if name == AGY {
+        let keep_empty =
+            doc["sitrepd"]["enabled"] == true || (original.is_some() && status == "missing");
+        if install {
+            doc["sitrepd"] = agy_hook(keep_empty);
+            if dry {
+                println!("[dry-run] set {AGY} sitrepd {}", doc["sitrepd"]);
+            }
+        } else if status == "missing" {
+            return Ok(());
+        } else {
+            doc.as_object_mut().unwrap().remove("sitrepd");
+            delete = !keep_empty && doc == json!({});
+        }
+    } else if !merge(&mut doc, name, install, dry) {
         return Ok(());
     }
     let dir = file.parent().unwrap();
+    let mut bytes = serde_json::to_vec_pretty(&doc)?;
+    bytes.push(b'\n');
+    ensure!(bytes.len() <= 1024 * 1024, "Host settings too large");
     if dry {
         if !dir.exists() {
             println!("[dry-run] mkdir {}", dir.display());
         }
         // Never print other settings (they can contain credentials).
         if !install {
-            println!(
-                "[dry-run] remove managed SessionStart and Stop hooks from {}",
-                file.display()
-            );
+            let what = if name == AGY {
+                "sitrepd SessionStart"
+            } else {
+                "SessionStart and Stop hooks"
+            };
+            println!("[dry-run] remove managed {what} from {}", file.display());
         }
         return Ok(());
     }
-    let mut bytes = serde_json::to_vec_pretty(&doc)?;
-    bytes.push(b'\n');
-    ensure!(bytes.len() <= 1024 * 1024, "Host settings too large");
     if workspace::entry(dir)?.is_none() {
         fs::create_dir(dir)?;
     }
@@ -345,7 +448,11 @@ fn update(root: &Path, name: &str, install: bool, dry: bool) -> Result<()> {
         current.original == original && current.mode == mode,
         "Host settings changed"
     );
-    workspace::replace(&file, &bytes, mode)?;
+    if delete {
+        fs::remove_file(&file)?;
+    } else {
+        workspace::replace(&file, &bytes, mode)?;
+    }
     println!(
         "{} {}",
         if install { "installed" } else { "removed" },
@@ -355,7 +462,7 @@ fn update(root: &Path, name: &str, install: bool, dry: bool) -> Result<()> {
 }
 
 pub fn configure(root: &Path, opts: &Args, install: bool, dry: bool) {
-    for (flag, file) in [("agents", CODEX), ("claude", CLAUDE)] {
+    for (flag, file) in [("agents", CODEX), ("claude", CLAUDE), ("agy", AGY)] {
         if project::selected(opts, flag) && update(root, file, install, dry).is_err() {
             eprintln!(
                 "Hook fallback · {file} unchanged. Check JSON, file permissions and host support. Use project instructions."
@@ -364,7 +471,74 @@ pub fn configure(root: &Path, opts: &Args, install: bool, dry: bool) {
     }
     if install {
         println!(
-            "Use a trusted sitrepd on PATH. Review SessionStart and Stop hooks in your host (/hooks). Follow project instructions if hooks are unavailable."
+            "Use a trusted sitrepd on PATH. Review the configured hooks in your host. Follow project instructions if hooks are unavailable."
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agy_fail_open_is_always_a_json_object() {
+        for args in [
+            "session-start --host agy --workspace --managed-v1",
+            "session-start --host=agy --unknown",
+            "stop --host agy",
+        ] {
+            let args = args
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            assert_eq!(output(&args), Some(json!({})));
+        }
+        assert_eq!(output(&["session-start".into(), "--unknown".into()]), None);
+    }
+
+    #[test]
+    fn agy_owns_only_its_single_managed_handler() {
+        let mut doc = json!({"hooks":{"Stop":[]}});
+        assert_eq!(agy_state(Some(&doc)), "missing");
+        doc["sitrepd"] = agy_hook(false);
+        assert_eq!(
+            state(AGY, Some(&doc)),
+            ("installed", json!({"session-start":"installed"}))
+        );
+        doc["sitrepd"]["SessionStart"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("timeout");
+        assert_eq!(agy_state(Some(&doc)), "outdated");
+        doc["sitrepd"]["Stop"] = json!([{"command":"user"}]);
+        assert_eq!(agy_state(Some(&doc)), "fallback");
+        doc["sitrepd"] = agy_hook(false);
+        doc["sitrepd"]["SessionStart"][0]["command"] = format!("{AGY_COMMAND} --extra").into();
+        assert_eq!(agy_state(Some(&doc)), "fallback");
+    }
+
+    #[test]
+    fn agy_preserves_named_hooks_and_rejects_duplicate_keys() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        let file = root.join(AGY);
+        update(root, AGY, true, true)?;
+        assert!(!file.exists());
+        update(root, AGY, true, false)?;
+        assert_eq!(read(root, AGY)?.doc, json!({"sitrepd":agy_hook(false)}));
+        update(root, AGY, false, false)?;
+        assert!(!file.exists());
+        let original = json!({"hooks":{"SessionStart":[{"command":"echo a:b"}]}});
+        fs::write(&file, original.to_string())?;
+        update(root, AGY, true, false)?;
+        update(root, AGY, false, false)?;
+        assert_eq!(read(root, AGY)?.doc, original);
+        let duplicate = r#"{"sitrepd":{},"\u0073itrepd":{}}"#;
+        fs::write(&file, duplicate)?;
+        for install in [true, false] {
+            assert!(update(root, AGY, install, false).is_err());
+            assert_eq!(fs::read_to_string(&file)?, duplicate);
+        }
+        Ok(())
     }
 }
