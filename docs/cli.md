@@ -2,7 +2,7 @@ English | [简体中文](zh/cli.md)
 
 # Sitrepd CLI Reference
 
-Both the CLI and the MCP stdio adapter send events to one local HTTP service per data directory on `127.0.0.1` and authenticate writes with `write.token`. The CLI can resolve the target task from a workspace pointer. MCP `report_event` and `get_task` require an explicit `task_id`. The [task tools](protocol.md) `report_update` and `get_handoff` also accept an explicit `workspace` bound to a task on the same service.
+Both the CLI and the MCP stdio adapter send events to one local HTTP service per data directory on `127.0.0.1` and authenticate writes with `report.token`. The CLI can resolve the target task from a workspace pointer. MCP `report_event` and `get_task` require an explicit `task_id`. The [task tools](protocol.md) `report_update` and `get_handoff` also accept an explicit `workspace` bound to a task on the same service.
 
 For the built-in adapters and `--generic` setup, see [Host Setup & Agent Workflow](hosts.md). For managed daemon operations, security, and backup procedures, see [Daemon, Security & Storage](operations.md). For wire schemas and HTTP/error codes, see [Event Protocol v1](protocol.md).
 
@@ -23,6 +23,35 @@ For the built-in adapters and `--generic` setup, see [Host Setup & Agent Workflo
 | `sitrepd finish <text> [--result done\|failed\|cancelled] [--evidence <proof>]` | End the task only on explicit user closure, acceptance wrap-up, or starting the next independent major phase (omits `--next`; requires `--evidence` for the default result `done`). |
 | `sitrepd serve` / `mcp` | Start the foreground HTTP service (add `--temp --demo --seed [--lang zh\|en]` for a demo) or the stdio MCP adapter (`--auto-start` is opt-in). |
 | `sitrepd replay <file.ndjson> [--from N] [--to M]` | Replay through MCP to a running service. Line numbers start at 1 and include both endpoints. Replay disables adapter auto-start. |
+
+### Browser Pairing and Privacy
+
+Open a task in the browser on desktop without passing credentials in the URL. Confirm the displayed code before pressing Enter.
+
+```bash
+sitrepd open --task task-123
+```
+
+Approve a pairing code from SSH or a noninteractive shell on the service host.
+
+```bash
+sitrepd pair K7M-4Q2
+```
+
+Set the server privacy floor (`minimal`, `standard` or `strict`) via flag or `SITREPD_PRIVACY`.
+
+```bash
+sitrepd restart --privacy strict
+```
+
+Save a project privacy level in `.sitrepd/config.json`. If the daemon is offline, sync it once the daemon starts.
+
+```bash
+sitrepd enable --project App --privacy strict --workspace .
+sitrepd privacy apply --workspace .
+```
+
+These examples use the default endpoint. For a custom service, pass the same `--port` and `--data-dir` on each command. Use the actual code within 120 seconds. If the project has no name, enabling privacy assigns a `workspace-` identifier.
 
 ## Project Tracking
 
@@ -81,7 +110,7 @@ A legacy pointer works with `begin` without creating a config. A `follow-up` aga
 | `--stale-seconds` | — | Defaults to `1800` (integer from 1 to 2⁵³ − 1). Sets the silence threshold when `serve`, `up`, or `restart` launches a service. Reusing a service keeps its threshold. |
 | `--open` / `--no-open` | — | Mutually exclusive on `up`, `restart`, `start`, and `begin`. The default is off. `--open` attempts to open the canvas unless [SSH or headless detection](operations.md#managed-daemon--ssh-tunneling) suppresses it. |
 | `--demo` | — | Marks the canvas with a simulated-data badge (`Demo` / `模拟数据`). Use a separate demo directory for manual replays. |
-| `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events automatically on startup. |
+| `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events before allowing anonymous reads. Further writes are disabled. |
 | `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |
 | `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. Only the CLI reads this variable. |
 | `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to allow `begin_task`, `report_update` and `report_event` to start the service. Listing and reads never start it. |

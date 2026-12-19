@@ -2,7 +2,7 @@
 
 # Sitrepd Agent 自报协议 v1
 
-服务只接受 Agent 主动提交的结构化事实。CLI 与 MCP stdio 适配器共用本机 HTTP 服务和 v1 事件校验规则。适配器在本地读取 `write.token`，切勿通过工具参数传入凭据。
+服务只接受 Agent 主动提交的结构化事实。CLI 与 MCP stdio 适配器共用本机 HTTP 服务和 v1 事件校验规则。适配器在本地读取分权凭据，切勿通过工具参数传入凭据。
 
 一次 `tools/list` 请求即可返回全部五个工具，包括 `report_event`、`get_task` 和三个[任务工具](#mcp-任务工具) `begin_task`、`report_update`、`get_handoff`。每个工具都接受扁平 JSON 对象作为参数。读取 `structuredContent`，若 `isError=true`，检查 `structuredContent.error.code`。`content` 同时提供相同的文本 JSON。
 
@@ -30,7 +30,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - `v` 只能是数字 1。`base_version` 为上次已知版本，首报填 0。版本与 `after_seq` 均为非负安全整数。
 - `task_id`、`event_id`、`parent_task`、`ref`、`session`、`parent_id` 为 1–128 位英文字母、数字或 `._:-`，不能单独使用 `.`、`..`。事件 ID 在任务内唯一。
 - `actor`、`project`、`subtopic`、`subagent` 最长 64 个 UTF-16 码元。`text`、`next`、`evidence` 分别最长 1000 个码元。`detail` 最长 4000 个 UTF-16 码元。`files` 最多 20 项，每项最长 256 个 UTF-16 码元。以上字符串均不可为空或纯空白。
-- HTTP 请求体和重新序列化后的事件都不能超过 **16 KiB**（`16,384` 字节）。字符串字段或数组元素包含当前写入令牌时，服务返回 `400 INVALID_EVENT`。也请勿提交其他密钥。`evidence` 与 `files` 仅按纯文本存储与展示，服务不会打开或执行上报的路径或链接。
+- HTTP 请求体和重新序列化后的事件都不能超过 **16 KiB**（`16,384` 字节）。字符串字段或数组元素包含服务凭据时，服务返回 `400 SECRET_DETECTED`。也请勿提交其他密钥。`evidence` 与 `files` 仅按纯文本存储与展示，服务不会打开或执行上报的路径或链接。
 
 ### 可选补充、路径和结局
 
@@ -227,11 +227,16 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 ## 本机 HTTP 接口
 
-- `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（编译时根据 Rust 源码、构建输入与 Web 资源生成的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略 `version` 或 `build` 的旧服务）。`sitrepd up`、`sitrepd restart`、`sitrepd down` 与 `sitrepd status` 用该接口核对托管服务身份。`up` 和 `status` 同时展示版本和指纹，发现任一缺失或不匹配时会提示使用相同端口和目录执行 `sitrepd restart`。
+- `GET /api/health` 为公开接口，仅返回 `ok`、`version`、`build`、`demo`、`auth_v`（`2`）和 `read_auth`。
+- `GET /api/health/full` 需要 `read.token` 或 `admin.token`，额外返回 `pid`、`port`、`data_dir`、`instance`、`started_at`、`privacy_policy` 和隐私元数据。
+- `GET /api/tasks` 与 `GET /api/tasks/{id}` 在 `read_auth` 为真时需要 `read.token` 或已配对的浏览器会话。`POST /api/events` 需要 `report.token`。`POST /api/shutdown`、`/api/web-auth/approve`、`/api/web-auth/pending`、`/api/web-auth/revoke-all` 与 `/api/privacy/policy` 需要 `admin.token`，审批同时需要 `read.token` 证明。缺失或无效凭证返回 `401`，作用域错误返回 `403`，混合鉴权会被拒绝，原生写入会拒绝 `Origin` 或 `Sec-Fetch-Site`。
+- `GET /api/auth/proof?scope=<scope>&nonce=<32hex>` 在同一条直连 HTTP/1.1 连接上（无代理、无重定向），使用 64 字节 ASCII 令牌对 `sitrepd-v2-proof:{scope}:{nonce}:{port}` 计算 HMAC-SHA256。
+- 浏览器 `POST /api/web-auth/start`、轮询和登出使用同源 JSON，审批会轮换 `HttpOnly` `SameSite=Strict` Cookie 与内存中的 `X-Sitrepd-Tab`。
+- `POST /api/events` 保留 v1 事件语义并限制为 16 KiB UTF-8 JSON，在 v1 校验前拒绝活跃凭证，事务内先判重与冲突再执行隐私规则（`400` `SECRET_DETECTED` 或 `PRIVACY_BLOCKED`），绝不改写已持久化载荷。
 - `GET /api/tasks` 返回任务列表摘要、服务时间 `server_time`（Unix 毫秒时间戳）、静默阈值、模拟标记和服务实例 ID。每条摘要含 `task_id`、`goal`、`actor`、`version`、`status`、`started_at`、`updated_at`、可选 `project`、可选 `parent_task`、`next`、`stage_count`、数字 `open_problems`、数字 `closed_problems`，以及仅 `done` 时返回且最多 120 字符的可选 `evidence`。旧版 v1 快照只读兼容，SQLite `user_version` 维持 `1`、无迁移。重启后页面重新读取当前任务历史，避免拼接恢复前的旧记录。
 - `GET /api/tasks/{task_id}`（可选 `?after_seq=<n>`，`?after_seq=12` 为增量读取示例）对应 `get_task`（返回原始 `version`、`stage_count`、`problem_counts`、数组形态的 `open_problems`、可选 `subagent_states` 与增量 `events`）、画布轮询以及 `get_handoff` 和 `sitrepd resume`（两者均不带 `after_seq`，获取全部历史）。路径参数按 URL 编码，旧快照只读兼容（SQLite `user_version` 维持 `1`、无迁移）。
-- `POST /api/events` 对应 CLI 上报与 MCP 写操作（`report_event`、`begin_task`、`report_update`）。使用 `application/json`，从 `write.token` 读取凭据并发送 `Authorization: Bearer <token>`。另见 [HTTP 安全边界](./operations.md#安全与信任边界)和 [CLI 任务选择与重试](./cli.md)。
-- `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 和 `sitrepd restart` 从本机非浏览器客户端优雅停服。服务校验 `Authorization: Bearer <token>`（来自 `write.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
+- `POST /api/events` 对应 CLI 上报与 MCP 写操作（`report_event`、`begin_task`、`report_update`）。使用 `application/json`，从 `report.token` 读取凭据并发送 `Authorization: Bearer <token>`。另见 [HTTP 安全边界](./operations.md#安全与信任边界)和 [CLI 任务选择与重试](./cli.md)。
+- `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 和 `sitrepd restart` 从本机非浏览器客户端优雅停服。服务校验 `Authorization: Bearer <token>`（来自 `admin.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
 - 浏览器页面支持 `?project=<name>`（L1 项目任务树）、`?project=<name>&task=<id>` 与旧 `?task=<id>`（L2 任务执行画布），同时传入时任务优先，未指定项目的任务归入**独立任务**。
 
 完整回放见[模拟演练](./demo.md)。

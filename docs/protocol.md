@@ -2,7 +2,7 @@ English | [简体中文](zh/protocol.md)
 
 # Sitrepd Agent Self-Report Protocol v1
 
-Sitrepd accepts structured facts explicitly reported by agents. The CLI and MCP stdio adapter share one local HTTP service and the v1 event schema. The adapter reads `write.token` locally. Never include it in tool arguments.
+Sitrepd accepts structured facts explicitly reported by agents. The CLI and MCP stdio adapter share one local HTTP service and the v1 event schema. The adapter reads scoped credentials locally. Never include them in tool arguments.
 
 A single `tools/list` response contains all five tools (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`). See [MCP task tools](#mcp-task-tools) for workspace and reporting options. Each accepts a flat JSON object. Read `structuredContent`. If `isError` is `true`, inspect `structuredContent.error.code`. `content` also contains the same JSON as text.
 
@@ -32,7 +32,7 @@ HTTP request bodies must be UTF-8 JSON conforming to RFC 8259. Sitrepd requires 
 - `v` must be the integer `1`. `base_version` is the last known task version (`0` for the initial `start` event). Versions and `after_seq` must be non-negative safe integers.
 - `task_id`, `event_id`, `parent_task`, `ref`, `session`, and `parent_id` must be 1–128 characters matching `[A-Za-z0-9._:-]`, and must not be literal `.` or `..`. `event_id` must be unique within a task.
 - `actor`, `project`, `subtopic`, and `subagent` are capped at **64 UTF-16 code units**. `text`, `next`, and `evidence` are each capped at **1,000 UTF-16 code units**. `detail` is capped at **4,000 UTF-16 code units**. `files` accepts up to **20** strings, each capped at **256 UTF-16 code units**. None of these strings may be empty or whitespace-only.
-- Both the HTTP body and the reserialized event must fit within **16 KiB** (`16,384` bytes). The server rejects the current write token in string fields or array entries (`400 INVALID_EVENT`). Keep other secrets out of reports too. `evidence` and `files` are plain text. Sitrepd never opens or executes reported paths or links.
+- Both the HTTP body and the reserialized event must fit within **16 KiB** (`16,384` bytes). The server rejects credential leaks (`400 SECRET_DETECTED`). Keep other secrets out of reports too. `evidence` and `files` are plain text. Sitrepd never opens or executes reported paths or links.
 
 ### Optional Context, Branching, and Outcomes
 
@@ -223,7 +223,7 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `SUBAGENT_FORBIDDEN` | HTTP `403` for `ask`, `answer`, or `finish` with `subagent`. The CLI checks locally and MCP returns a tool error. The task state and version stay unchanged. |
 | `WAITING_FOR_ANSWER` | HTTP `409`. Read `pending_ask` and the latest version. Main-trunk work can resume after a matching `answer`. Independent branches may continue reporting facts with `subagent`. |
 | `TASK_ENDED`, `INVALID_REF`, `OPEN_PROBLEMS` | Reconcile against the latest task state without fabricating events to bypass guards. |
-| `BAD_HOST`, `BAD_ORIGIN`, `READ_ONLY`, `UNAUTHORIZED` | Check port, `Host`/`Origin` headers, data directory, and `write.token`. Browsers are strictly read-only. |
+| `BAD_HOST`, `BAD_ORIGIN`, `READ_ONLY`, `UNAUTHORIZED` | Check port, `Host`/`Origin` headers, data directory, and `report.token`. Browsers are strictly read-only. |
 | `INVALID_JSON`, `CONTENT_TYPE`, `INVALID_PATH`, `METHOD_NOT_ALLOWED`, `NOT_FOUND` | Check HTTP method, path, UTF-8 JSON body, and `application/json` content type. |
 | `REQUEST_TIMEOUT` | HTTP `408` after 10 seconds waiting for the event body. Check the client and retry the same payload. |
 | `INSTANCE_CHANGED` | HTTP `409` on a missing, duplicate, or mismatched shutdown instance header. Check `sitrepd status` before stopping the daemon. |
@@ -237,11 +237,16 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 
 ## Local HTTP API
 
-- `GET /api/health` — Returns `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, `version`, and `build` (a 12-character lowercase hex SHA-256 fingerprint embedded at compile time from the Rust sources, build inputs and Web assets, compatible with older services omitting `version` or `build`). Used by `sitrepd up`, `sitrepd restart`, `sitrepd down`, and `sitrepd status` to verify the managed local instance. `up` and `status` display both `version` and `build` and prompt `sitrepd restart` with the same port and data directory when either is missing or mismatches.
+- `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.
+- `GET /api/health/full` requires `read.token` or `admin.token` and adds `pid`, `port`, `data_dir`, `instance`, `started_at`, `privacy_policy` and privacy metadata.
+- `GET /api/tasks` and `GET /api/tasks/{id}` require `read.token` or a paired browser session unless `read_auth` is false. `POST /api/events` requires `report.token`. `POST /api/shutdown`, `/api/web-auth/approve`, `/api/web-auth/pending`, `/api/web-auth/revoke-all` and `/api/privacy/policy` require `admin.token`, and approval also requires `read.token` proof. Missing or invalid credentials return `401`, wrong scope returns `403`, mixed auth methods are rejected, and native writes reject `Origin` or `Sec-Fetch-Site`.
+- `GET /api/auth/proof?scope=<scope>&nonce=<32hex>` signs `sitrepd-v2-proof:{scope}:{nonce}:{port}` with HMAC-SHA256 using the 64 ASCII token bytes on the same direct HTTP/1.1 connection without proxies or redirects.
+- Browser `POST /api/web-auth/start`, poll and logout use same-origin JSON. Approval rotates an `HttpOnly` `SameSite=Strict` cookie and an in-memory `X-Sitrepd-Tab` header.
+- `POST /api/events` keeps v1 event semantics within a 16 KiB UTF-8 JSON limit. It rejects active credentials before v1 validation, then checks duplicate or conflict before privacy rules (`400` `SECRET_DETECTED` or `PRIVACY_BLOCKED`) inside the transaction without rewriting stored payloads.
 - `GET /api/tasks` — Returns task summaries alongside `server_time` (Unix milliseconds), `stale_seconds`, `demo` flag, and a random server `instance` UUID. Each task summary includes `task_id`, `goal`, `actor`, `version`, `status`, `started_at`, `updated_at`, optional `project`, optional `parent_task`, `next`, `stage_count`, numeric `open_problems`, numeric `closed_problems`, and optional `evidence` (present only when `status` is `"done"`, capped at 120 characters). Legacy v1 snapshots are read-only compatible with no migration (SQLite `user_version` stays `1`). On service restart, the UI reloads full history for the active task so restored backups are never spliced onto stale browser caches.
 - `GET /api/tasks/{task_id}` (optional `?after_seq=<n>`, e.g., `?after_seq=12` for incremental reads) — Backing endpoint for `get_task` (raw `version`, `stage_count`, `problem_counts`, array `open_problems`, optional `subagent_states`, and incremental `events`), browser polling, and both `get_handoff` and `sitrepd resume` (which fetch full history without `after_seq`). `task_id` is URL-encoded, and older snapshots remain read-only compatible with no migration (`user_version` stays `1`).
-- `POST /api/events` — CLI and MCP writes (`report_event`, `begin_task`, `report_update`) use `application/json` with `Authorization: Bearer <token>` from `write.token`. See the [HTTP trust boundary](operations.md#security--trust-boundary) and [CLI targeting and retries](cli.md).
-- `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` and `sitrepd restart` from local non-browser clients to shut down cleanly. Validates both `Authorization: Bearer <token>` (from `write.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
+- `POST /api/events` — CLI and MCP writes (`report_event`, `begin_task`, `report_update`) use `application/json` with `Authorization: Bearer <token>` from `report.token`. See the [HTTP trust boundary](operations.md#security--trust-boundary) and [CLI targeting and retries](cli.md).
+- `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` and `sitrepd restart` from local non-browser clients to shut down cleanly. Validates both `Authorization: Bearer <token>` (from `admin.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
 - Browser URLs support `?project=<name>` (L1 Project / Task Map), `?project=<name>&task=<id>`, and legacy `?task=<id>` (L2 Execution Canvas), with `task` taking precedence when both are present. Tasks without `project` belong to **Standalone**.
 
 See the [Help Center Migration Demo](../demo/README.md) for a full step-by-step replay walkthrough.
