@@ -12,7 +12,7 @@ Install Sitrepd from verified GitHub Release binaries.
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.sh | sh
-  sh install.sh [--version v0.3.1] [--dir ~/.local/bin]
+  sh install.sh [--version v0.4.0] [--dir ~/.local/bin]
 
 Environment overrides:
   SITREPD_VERSION      Release tag to install (defaults to latest release)

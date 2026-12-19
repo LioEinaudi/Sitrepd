@@ -27,7 +27,7 @@ test('install script verifies SHA-256 checksums, installs runnable sitrepd, and 
   const work = mkdtempSync(join(tmpdir(), 'sitrepd-installer-'));
   t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
 
-  const version = 'v0.3.1';
+  const version = 'v0.4.0';
   const target = targetTriple();
   const prefix = `sitrepd-${version}-${target}`;
   const isWin = process.platform === 'win32';

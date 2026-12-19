@@ -2,6 +2,10 @@
 
 # Sitrepd 画布与服务验证记录
 
+## Sitrepd v0.4.0 验证
+
+2026-12-19 在 Windows x64 本机验证 v0.4.0 时，`cargo fmt` 与严格全目标 Clippy 通过，`npm test` 通过 56 项 Rust 单元测试、3 项生命周期测试与 178 项 Node 测试，`npm run test:browser` 通过全部 34 项浏览器测试，`node benchmarks/scripts/bench.mjs --smoke` 通过。下文保留的 [v0.3.1](#sitrepd-v031-验证)、[v0.3.0](#sitrepd-v030-验证) 与 Phase 3 数据仅作历史记录。
+
 ## Sitrepd v0.3.1 验证
 
 2026-12-17 在 Windows x64 本机验证 v0.3.1 时，`npm test` 通过了 40 项 Rust 单元测试、3 项生命周期测试和 140 项 Node 测试，`npm run test:browser` 通过了全部 27 项浏览器测试。下文保留的[v0.3.0](#sitrepd-v030-验证) 和 Phase 3 数据仅作历史记录。

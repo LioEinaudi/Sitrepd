@@ -2,6 +2,10 @@ English | [简体中文](zh/verification.md)
 
 # Sitrepd Canvas & Service Verification
 
+## Sitrepd v0.4.0 verification
+
+In a local Windows x64 verification run for v0.4.0 on 2026-12-19, `cargo fmt` and strict all-target Clippy passed, `npm test` passed 56 Rust unit tests, 3 lifecycle tests, and 178 Node tests, `npm run test:browser` passed all 34 Playwright tests, and `node benchmarks/scripts/bench.mjs --smoke` passed. Earlier [v0.3.1](#sitrepd-v031-verification), [v0.3.0](#sitrepd-v030-verification), and Phase 3 numbers below are retained as historical records.
+
 ## Sitrepd v0.3.1 verification
 
 In a local Windows x64 verification run for v0.3.1 on 2026-12-17, `npm test` passed 40 Rust unit tests, 3 lifecycle tests, and 140 Node tests. `npm run test:browser` passed all 27 browser tests. Earlier [v0.3.0](#sitrepd-v030-verification) and Phase 3 numbers below are retained as historical records.
