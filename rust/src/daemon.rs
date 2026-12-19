@@ -433,7 +433,7 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
             if crate::security::unsafe_diagnostic(id) {
                 // Do not put a credential-shaped argument into any URL.
                 // Match deterministic IDs against the verified index first.
-                ensure!(crate::begin::request_task_id(id), "无效的 task_id。");
+                ensure!(crate::security::request_task_id(id), "无效的 task_id。");
                 let tasks = tokio::time::timeout(HEALTH_TIMEOUT, client.list()).await??;
                 ensure!(
                     tasks

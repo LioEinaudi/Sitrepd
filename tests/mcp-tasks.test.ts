@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
@@ -50,6 +50,20 @@ test('tools/list returns all five tools in one response', async t => {
   assert.ok(update.required?.includes('actor'));
   assert.ok(!update.required?.includes('base_version') && !update.required?.includes('event_id'));
   assert.equal(tools.find(tool => tool.name === 'get_handoff')!.annotations?.readOnlyHint, true);
+});
+
+test('begin_task keeps verified deterministic IDs in errors and withholds forged bindings', async t => {
+  const { start, call, workspace, http } = await fixture(t);
+  const { task_id } = await call('begin_task', { ...start, request_id: 'repeatable' });
+  assert.ok(typeof task_id === 'string' && /^begin-[0-9a-f]{64}$/.test(task_id));
+  const follow = await call('begin_task', { ...start, intent: 'follow-up' }, 'REQUIRES_TERMINAL');
+  assert.partialDeepStrictEqual(follow, { action: 'requires_terminal', task_id, handoff: { task_id } });
+  const file = join(workspace, '.sitrepd', 'current.json');
+  const pointer = JSON.parse(await readFile(file, 'utf8'));
+  pointer.task_id = 'begin-' + readToken(http.endpoint.dataDir, 'read');
+  await writeFile(file, JSON.stringify(pointer));
+  const missing = await call('begin_task', start, 'TASK_NOT_FOUND');
+  assert.partialDeepStrictEqual(missing, { action: 'task_not_found', task_id: null });
 });
 
 test('begin_task serializes competing goals and honors explicit intent and opt-out', async t => {

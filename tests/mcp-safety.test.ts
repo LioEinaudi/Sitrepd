@@ -21,9 +21,10 @@ async function adapter(t: TestContext, { port, dataDir }: TestClient['endpoint']
     args: ['mcp', '--port', String(port), '--data-dir', dataDir, ...(auto === 'flag' ? ['--auto-start'] : [])],
     env: { HOME: dataDir, USERPROFILE: dataDir, SITREPD_TASK: 'ambient', SITREPD_AUTO_START: auto === 'env' ? '1' : '0' },
   }));
-  return async (name: string, args: Record<string, unknown>, code?: string) => {
+  return async (name: string, args: Record<string, unknown>, code?: string, knownId?: string) => {
     const result = await client.callTool({ name, arguments: args });
-    assert.ok(!/[a-f0-9]{64}/i.test(JSON.stringify(result)), 'MCP response exposed a credential');
+    const output = JSON.stringify(result);
+    assert.ok(!/[a-f0-9]{64}/i.test(knownId ? output.replaceAll(knownId, '') : output), 'MCP response exposed a credential');
     const body = result.structuredContent as Record<string, unknown>;
     assert.ok(body);
     assert.equal(result.isError, !!code, name);
@@ -152,6 +153,13 @@ test('report_update keeps one ID across two rebases and refuses an unverified se
   assert.partialDeepStrictEqual(lost.error, { task_id, event_id: writes[6].event_id, base_version: 7 });
   assert.deepEqual(writes.slice(6), [writes[6], writes[6], writes[6]]);
   assert.equal((await backend.get(task_id)).version, 8);
+  const stable = 'begin-' + 'a'.repeat(64);
+  await backend.report({ ...peer, task_id: stable, type: 'start', event_id: 'first', base_version: 0 });
+  const retry = await call('report_update', {
+    ...update, task_id: stable, base_version: 1, subtopic: 'Verification',
+  }, 'DELIVERY_UNCONFIRMED', stable);
+  assert.partialDeepStrictEqual(retry.error, { status: 503, task_id: stable, event_id: writes[9].event_id, base_version: 1 });
+  assert.equal((await backend.get(stable)).version, 2);
   mode = 'echo';
   await report('INVALID_RESPONSE');
 });

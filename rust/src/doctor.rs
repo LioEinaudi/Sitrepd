@@ -201,7 +201,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     // shape in the ID field after matching the authenticated task index.
     let id = pointer.as_ref().map(|p| p.task_id.as_str()).filter(|id| {
         !crate::security::unsafe_diagnostic(id)
-            || (validity == "valid" && crate::begin::request_task_id(id))
+            || (validity == "valid" && crate::security::request_task_id(id))
     });
     let project = config.as_ref().and_then(|c| c.project.as_deref());
     // Manually edited bindings, legacy labels and suggested commands may
@@ -283,7 +283,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             for field in ["goal", "task_id", "status"] {
                 if let Some(s) = row[field].as_str()
                     && crate::security::unsafe_diagnostic(s)
-                    && !(field == "task_id" && crate::begin::request_task_id(s))
+                    && !(field == "task_id" && crate::security::request_task_id(s))
                 {
                     row[field] = "[withheld]".into();
                 }

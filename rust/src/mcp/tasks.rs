@@ -217,14 +217,16 @@ pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolRe
                     .as_str()
                     .unwrap_or("Follow-up requires a terminal task.");
                 out["error"] = json!({"code":code,"message":message});
-                return super::failure(out);
+                let verified = begin::verified_error_id(&out).map(str::to_owned);
+                return super::failure(out, verified.as_deref());
             }
             CallToolResult::structured(out)
         }
         Err(err) => {
             // Never serialize an arbitrary I/O error, its context, or a server
             // response body. Preserve retry coordinates for ambiguous writes.
-            let error = if let Some(retry) = err.downcast_ref::<commands::Unconfirmed>() {
+            let retry = err.downcast_ref::<commands::Unconfirmed>();
+            let error = if let Some(retry) = retry {
                 json!({"status":503,"code":"DELIVERY_UNCONFIRMED","message":"请用原 ID 和内容重试。",
                     "task_id":retry.task_id,"event_id":retry.event_id,"base_version":retry.base_version})
             } else if let Some(app) = err.downcast_ref::<AppError>() {
@@ -232,7 +234,10 @@ pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolRe
             } else {
                 json!({"status":500,"code":"INTERNAL_ERROR","message":"任务操作未完成，请检查工作区与本地服务。"})
             };
-            super::failure(json!({"error":error}))
+            super::failure(
+                json!({"error":error}),
+                retry.and_then(|e| e.verified_task.as_deref()),
+            )
         }
     }
 }

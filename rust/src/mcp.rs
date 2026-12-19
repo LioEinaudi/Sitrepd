@@ -74,7 +74,7 @@ impl ServerHandler for Adapter {
         };
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),
-            Err(app) => failure(json!({"error":public_error(&app)})),
+            Err(app) => failure(json!({"error":public_error(&app)}), None),
         })
     }
 }
@@ -89,8 +89,10 @@ fn public_error(app: &AppError) -> Value {
 
 // Includes retry coordinates and structured begin diagnostics, not just
 // messages returned by the transport.
-fn failure(value: Value) -> CallToolResult {
-    let safe = if crate::security::auth::any_string(&value, &crate::security::unsafe_diagnostic) {
+fn failure(value: Value, verified_id: Option<&str>) -> CallToolResult {
+    let safe = if crate::security::auth::any_string(&value, &|s| {
+        crate::security::unsafe_task_diagnostic(s, verified_id)
+    }) {
         json!({"error":{"status":502,"code":"INVALID_RESPONSE","message":"本地服务返回异常错误信息。"}})
     } else {
         value

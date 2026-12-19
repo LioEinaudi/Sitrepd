@@ -350,6 +350,13 @@ test('begin preserves the start identity for read-only recovery when every recei
   assert.equal(brief.task_id, result.task_id);
   assert.equal(brief.base_version, 1);
   assert.equal(existsSync(pointer), false);
+
+  const retry = await begin('auto', 'Codex', '--port', String(port), '--request-id', 'stable');
+  assert.match(retry.task_id, /^begin-[0-9a-f]{64}$/);
+  assert.partialDeepStrictEqual(retry, { action: 'error', code: 'DELIVERY_UNCONFIRMED', event_id: 'begin', base_version: 0 });
+  assert.ok(retry.commands[1].endsWith(' -- ' + retry.task_id));
+  assert.equal((await client.get(retry.task_id)).version, 1);
+  assert.equal(existsSync(pointer), false);
 });
 
 test('failed read after an accepted parallel start never suggests replacing the waiting binding', async t => {

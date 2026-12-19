@@ -136,9 +136,16 @@ impl<'a> Request<'a> {
     }
 }
 
-pub fn request_task_id(id: &str) -> bool {
-    id.strip_prefix("begin-")
-        .is_some_and(|hash| crate::security::auth::hex(hash, 64))
+// Only these error actions carry an ID from a locally built start or a
+// successful, identity-checked task read. Other IDs can be pointer input.
+pub(crate) fn verified_error_id(out: &Value) -> Option<&str> {
+    if out["action"] == "requires_terminal"
+        || (out["action"] == "error" && out["code"] == "DELIVERY_UNCONFIRMED")
+    {
+        out["task_id"].as_str()
+    } else {
+        None
+    }
 }
 
 fn task_id(root: &Path, request: Option<&str>) -> String {
@@ -314,7 +321,9 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 "The binding points to another service. Verify the endpoint before untracking.",
                 root,
             );
-            result["task_id"] = json!(p.task_id);
+            if !crate::security::unsafe_diagnostic(&p.task_id) {
+                result["task_id"] = json!(p.task_id);
+            }
             return Ok(result);
         }
     } else if matches!(intent, "continue" | "follow-up") {
@@ -341,7 +350,9 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                     "Verify the service and task ID. Untrack only if the binding is obsolete.",
                     root,
                 );
-                result["task_id"] = json!(p.task_id);
+                if !crate::security::unsafe_diagnostic(&p.task_id) {
+                    result["task_id"] = json!(p.task_id);
+                }
                 result["commands"]
                     .as_array_mut()
                     .unwrap()
@@ -511,7 +522,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         .await
         .unwrap_or_else(|e| problem("error", &e.to_string(), &root));
     if out["action"] == "error"
-        && crate::security::auth::any_string(&out, &crate::security::unsafe_diagnostic)
+        && crate::security::auth::any_string(&out, &|s| {
+            crate::security::unsafe_task_diagnostic(s, verified_error_id(&out))
+        })
     {
         println!("{}", response("error"));
         return Ok(());

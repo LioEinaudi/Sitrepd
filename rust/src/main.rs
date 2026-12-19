@@ -74,7 +74,10 @@ async fn main() -> std::process::ExitCode {
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            if security::unsafe_diagnostic(&e.to_string()) {
+            let verified = e
+                .downcast_ref::<commands::Unconfirmed>()
+                .and_then(|retry| retry.verified_task.as_deref());
+            if security::unsafe_task_diagnostic(&e.to_string(), verified) {
                 eprintln!("操作失败，已隐藏敏感诊断信息。");
             } else {
                 eprintln!("{e}");
