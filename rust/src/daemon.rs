@@ -429,10 +429,19 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
     let client = Client::new(endpoint.clone(), false);
     let code = if open {
         let address = if let Some(id) = opts.get("task") {
-            ensure!(
-                crate::protocol::valid_id(id) && !crate::security::unsafe_diagnostic(id),
-                "无效的 task_id。"
-            );
+            ensure!(crate::protocol::valid_id(id), "无效的 task_id。");
+            if crate::security::unsafe_diagnostic(id) {
+                // Do not put a credential-shaped argument into any URL.
+                // Match deterministic IDs against the verified index first.
+                ensure!(crate::begin::request_task_id(id), "无效的 task_id。");
+                let tasks = tokio::time::timeout(HEALTH_TIMEOUT, client.list()).await??;
+                ensure!(
+                    tasks
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row["task_id"] == id)),
+                    "无效的 task_id。"
+                );
+            }
             client.dashboard(id)
         } else {
             format!("http://127.0.0.1:{}/", endpoint.port)

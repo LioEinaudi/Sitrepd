@@ -136,6 +136,11 @@ impl<'a> Request<'a> {
     }
 }
 
+pub fn request_task_id(id: &str) -> bool {
+    id.strip_prefix("begin-")
+        .is_some_and(|hash| crate::security::auth::hex(hash, 64))
+}
+
 fn task_id(root: &Path, request: Option<&str>) -> String {
     if let Some(key) = request {
         let mut hash = Sha256::new();

@@ -503,3 +503,22 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   writeFileSync(config, 'malformed');
   assert.equal(await hook(), '');
 });
+
+test('doctor and status distinguish confirmed request IDs from forged credential-shaped bindings', async t => {
+  const { enable, begin, cli, doctor, endpoint, pointer, dataDir } = await fixture(t);
+  await enable('--agents');
+  const { task_id } = await begin('new', 'tester', '--request-id', 'retryable');
+  assert.match(task_id, /^begin-[0-9a-f]{64}$/);
+  const binding = await doctor();
+  assert.equal(binding.binding.task_id, task_id);
+  assert.ok(binding.commands.some((c: string) => c.endsWith(' -- ' + task_id)));
+  assert.ok((await cli('status', ...endpoint)).includes(task_id));
+  assert.ok((await cli('open', '--task', task_id, ...endpoint)).includes('?task=' + task_id));
+  const token = read(join(dataDir, 'read.token')).trim();
+  writeFileSync(pointer, JSON.stringify({ ...json(pointer), task_id: 'begin-' + token }));
+  for (const command of ['status', 'doctor']) {
+    const output = await cli(command, '--json', ...endpoint);
+    assert.ok(!output.includes(token), 'diagnostic output exposed a credential');
+    assert.equal(JSON.parse(output).binding.task_id, null);
+  }
+});

@@ -168,7 +168,6 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             if let Some(row) = tasks.iter().find(|row| row["task_id"] == p.task_id) {
                 validity = "valid";
                 status = row["status"].as_str();
-                repairs.push(format!("sitrepd resume --compact{flags} -- {}", p.task_id));
             } else {
                 validity = "task_not_found";
                 tips.push("Verify the service before removing an obsolete binding.");
@@ -198,15 +197,33 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     }
     let config_path = root.join(project::FILE);
     let pointer_path = root.join(".sitrepd/current.json");
-    let id = pointer.as_ref().map(|p| p.task_id.as_str());
+    // A deterministic begin ID contains a SHA-256 digest. Only trust that
+    // shape in the ID field after matching the authenticated task index.
+    let id = pointer.as_ref().map(|p| p.task_id.as_str()).filter(|id| {
+        !crate::security::unsafe_diagnostic(id)
+            || (validity == "valid" && crate::begin::request_task_id(id))
+    });
     let project = config.as_ref().and_then(|c| c.project.as_deref());
     // Manually edited bindings, legacy labels and suggested commands may
     // contain credentials even when the current server filters new writes.
-    let diagnostic_inputs = json!([root, config, id, ep.data_dir, repairs, health]);
+    let diagnostic_inputs = json!([
+        root,
+        config,
+        ep.data_dir,
+        pointer.as_ref().map(|p| &p.data_dir),
+        flags,
+        repairs,
+        health
+    ]);
     ensure!(
         !crate::security::auth::any_string(&diagnostic_inputs, &crate::security::unsafe_diagnostic),
         "Sensitive diagnostic fields withheld. Check local workspace settings."
     );
+    if validity == "valid"
+        && let Some(id) = id
+    {
+        repairs.push(format!("sitrepd resume --compact{flags} -- {id}"));
+    }
     if opts.has("json") {
         let report = json!({"v":1,"workspace":root,
             "config":{"state":state,"path":config_path,"project":project,"settings":config},
@@ -260,7 +277,19 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     }
     if command == "status" && listed {
         println!("最近任务");
-        commands::task_list(&tasks[..tasks.len().min(10)]);
+        // Legacy rows may predate server-side filtering.
+        tasks.truncate(10);
+        for row in &mut tasks {
+            for field in ["goal", "task_id", "status"] {
+                if let Some(s) = row[field].as_str()
+                    && crate::security::unsafe_diagnostic(s)
+                    && !(field == "task_id" && crate::begin::request_task_id(s))
+                {
+                    row[field] = "[withheld]".into();
+                }
+            }
+        }
+        commands::task_list(&tasks);
     }
     if command == "status" {
         info?;
