@@ -223,7 +223,9 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `SUBAGENT_FORBIDDEN` | HTTP `403` for `ask`, `answer`, or `finish` with `subagent`. The CLI checks locally and MCP returns a tool error. The task state and version stay unchanged. |
 | `WAITING_FOR_ANSWER` | HTTP `409`. Read `pending_ask` and the latest version. Main-trunk work can resume after a matching `answer`. Independent branches may continue reporting facts with `subagent`. |
 | `TASK_ENDED`, `INVALID_REF`, `OPEN_PROBLEMS` | Reconcile against the latest task state without fabricating events to bypass guards. |
-| `BAD_HOST`, `BAD_ORIGIN`, `READ_ONLY`, `UNAUTHORIZED` | Check port, `Host`/`Origin` headers, data directory, and `report.token`. Browsers are strictly read-only. |
+| `BAD_HOST`, `BAD_ORIGIN`, `READ_ONLY` | Check the port and `Host`/`Origin` headers. Browsers are read-only. |
+| `UNAUTHORIZED`, `READ_AUTH_REQUIRED`, `FORBIDDEN` | For `401`, check the local credential or pair the browser tab again. For `403 FORBIDDEN`, check the required scope in [Local HTTP API](#local-http-api). |
+| `SECRET_DETECTED`, `PRIVACY_BLOCKED` | Remove sensitive data or disallowed fields before resubmitting. Rejected events leave the task unchanged. |
 | `INVALID_JSON`, `CONTENT_TYPE`, `INVALID_PATH`, `METHOD_NOT_ALLOWED`, `NOT_FOUND` | Check HTTP method, path, UTF-8 JSON body, and `application/json` content type. |
 | `REQUEST_TIMEOUT` | HTTP `408` after 10 seconds waiting for the event body. Check the client and retry the same payload. |
 | `INSTANCE_CHANGED` | HTTP `409` on a missing, duplicate, or mismatched shutdown instance header. Check `sitrepd status` before stopping the daemon. |

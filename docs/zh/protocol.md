@@ -213,7 +213,9 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | SUBAGENT_FORBIDDEN | 给 `ask`、`answer` 或 `finish` 携带 `subagent` 会触发 HTTP `403`。CLI 在本地校验，MCP 返回工具错误。任务状态与版本不变 |
 | WAITING_FOR_ANSWER | HTTP `409`。读取 `pending_ask` 和最新版本。主干按原提问提交 `answer` 后可继续工作，独立分支可在待答期间携带 `subagent` 上报事实。 |
 | TASK_ENDED、INVALID_REF、OPEN_PROBLEMS | 根据最新状态处理终态或关联问题，不伪造事件 |
-| BAD_HOST、BAD_ORIGIN、READ_ONLY、UNAUTHORIZED | 检查端口、来源、目录和凭据。浏览器不可写入 |
+| BAD_HOST、BAD_ORIGIN、READ_ONLY | 检查端口、Host 和 Origin。浏览器只读 |
+| UNAUTHORIZED、READ_AUTH_REQUIRED、FORBIDDEN | 遇到 `401` 时检查本地凭据或重新配对浏览器标签页。遇到 `403 FORBIDDEN` 时核对当前接口所需的权限 |
+| SECRET_DETECTED、PRIVACY_BLOCKED | 移除敏感内容或策略禁止的字段后再提交。被拒绝的事件不会改变任务状态 |
 | INVALID_JSON、CONTENT_TYPE、INVALID_PATH、METHOD_NOT_ALLOWED、NOT_FOUND | 核对 HTTP 请求格式或路径 |
 | REQUEST_TIMEOUT | 等待事件请求体超过 10 秒，返回 HTTP `408`。检查客户端并按原载荷重试 |
 | INSTANCE_CHANGED | 停服时实例请求头缺失、重复或不匹配，返回 HTTP `409`。先用 `sitrepd status` 核对服务 |
