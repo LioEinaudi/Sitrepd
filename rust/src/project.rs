@@ -1,5 +1,6 @@
 //! Opt-in workspace preferences are independent of the current task.
 use crate::{
+    adapter::{AdapterRegistry, Selection},
     args::Args,
     config::{Endpoint, absolute, parse_port, same_dir},
     hooks,
@@ -88,10 +89,6 @@ pub fn endpoint(
         options.get("data-dir").or(dir),
         pointer.map(Pointer::endpoint).as_ref(),
     )
-}
-
-pub fn selected(opts: &Args, flag: &str) -> bool {
-    opts.has(flag) || !["agents", "claude", "agy"].iter().any(|f| opts.has(f))
 }
 
 struct Change {
@@ -184,11 +181,13 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
     let mut args = args.to_vec();
     crate::commands::decode_options(&mut args)?;
     let args = &args;
+    let registry = AdapterRegistry::builtin();
     let opts = if enable {
-        Args::parse(
+        registry.parse(
+            Selection::Project,
             args,
             &["workspace", "project", "port", "data-dir"],
-            &["agents", "claude", "agy", "hooks", "dry-run"],
+            &["hooks", "dry-run"],
         )?
     } else {
         Args::parse(
@@ -198,6 +197,8 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
         )?
     };
     ensure!(opts.pos.is_empty(), "Unexpected positional argument.");
+    let hosts = registry.select(Selection::Project, &opts);
+    let instructions = registry.instructions(&hosts);
     let root = workspace::tracking_root(opts.get("workspace"))?;
     let dry = opts.has("dry-run");
     let file = root.join(FILE);
@@ -208,7 +209,7 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
         None
     } else {
         if enable {
-            tracking::validate_instructions(&root, &opts)?;
+            tracking::validate_instructions(&root, &instructions)?;
         }
         workspace::prepare(&root, false)?;
         let guard = workspace::lock(&root, 1200)?;
@@ -236,7 +237,7 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
         }
     }
     if enable {
-        tracking::instructions(&root, &opts, dry, true)?;
+        tracking::instructions(&root, &instructions, dry, true)?;
     }
     // Disable reminders before unbinding, even if optional hook cleanup fails.
     if !dry {
@@ -248,7 +249,7 @@ pub fn configure(enable: bool, args: &[String]) -> Result<()> {
         }
     }
     if opts.has("hooks") || opts.has("remove-hooks") {
-        hooks::configure(&root, &opts, enable, dry);
+        hooks::configure(&root, &hosts, enable, dry);
     }
     if !dry {
         println!(

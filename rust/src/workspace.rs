@@ -564,13 +564,13 @@ pub fn prepare(root: &Path, preview: bool) -> Result<()> {
     exclude(root, "/.sitrepd/", preview)
 }
 
-pub fn protect_local_settings(root: &Path, preview: bool) -> Result<()> {
-    let path = ".claude/settings.local.json";
-    exclude(root, "/.claude/settings.local.json", preview)?;
-    if !preview && entry(&root.join(".git"))?.is_some() {
+pub fn protect_private_file(root: &Path, rel_path: &str, dry: bool) -> Result<()> {
+    let path = rel_path.trim_start_matches('/');
+    exclude(root, &format!("/{path}"), dry)?;
+    if !dry && entry(&root.join(".git"))?.is_some() {
         ensure!(
             git(root, &["check-ignore", "--", path])? == path,
-            "Claude local settings are tracked or not ignored"
+            "Private host settings are tracked or not ignored"
         );
     }
     Ok(())

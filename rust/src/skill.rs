@@ -1,4 +1,8 @@
-use crate::{args::Args, config::absolute, workspace};
+use crate::{
+    adapter::{AdapterRegistry, Selection},
+    config::absolute,
+    workspace,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -6,11 +10,10 @@ use std::{
 };
 
 const BUNDLE: &[u8] = include_bytes!("../../skills/agent-report/SKILL.md");
-const FLAGS: &[&str] = &["all", "codex", "claude", "agy"];
 
 fn sync(root: &Path, host: &str) -> Result<()> {
     let mut dir = root.to_owned();
-    // Validate every component, including both .gemini and config.
+    // Validate every component of multi-level destinations.
     for name in &Path::new(host).join("skills/agent-report") {
         dir.push(name);
         match workspace::entry(&dir)
@@ -40,27 +43,12 @@ fn sync(root: &Path, host: &str) -> Result<()> {
     Ok(())
 }
 
-fn destinations(options: &Args) -> Vec<&'static str> {
-    let all = options.has("all") || !FLAGS.iter().any(|flag| options.has(flag));
-    let agy = all || options.has("agy");
-    let mut dirs = Vec::new();
-    if all || options.has("claude") {
-        dirs.push(".claude");
-    }
-    if all || options.has("codex") || (agy && options.has("project")) {
-        dirs.push(".agents");
-    }
-    if agy && !options.has("project") {
-        dirs.push(".gemini/config");
-    }
-    dirs
-}
-
 pub fn install(args: &[String]) -> Result<()> {
-    let options = Args::parse(args, &["project"], FLAGS)?;
+    let registry = AdapterRegistry::builtin();
+    let options = registry.parse(Selection::Skill, args, &["project"], &[])?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd install-skill [--claude] [--codex] [--agy] [--all] [--project 目录]"
+        "用法 sitrepd install-skill [宿主选项] [--all] [--project 目录]，详见 sitrepd --help"
     );
     let dir = if let Some(project) = options.get("project") {
         ensure!(!project.trim().is_empty(), "--project 目录不能为空。");
@@ -75,7 +63,7 @@ pub fn install(args: &[String]) -> Result<()> {
             .context("未找到用户目录。")?
     };
     let root = absolute(&dir)?;
-    for host in destinations(&options) {
+    for host in registry.skill_dirs(&options) {
         sync(&root, host)?;
     }
     Ok(())
@@ -89,10 +77,22 @@ mod tests {
     fn agy_shares_only_the_project_destination() {
         let dirs = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
-            destinations(&Args::parse(&args, &["project"], FLAGS).unwrap())
+            let registry = AdapterRegistry::builtin();
+            registry.skill_dirs(
+                &registry
+                    .parse(Selection::Skill, &args, &["project"], &[])
+                    .unwrap(),
+            )
         };
         assert_eq!(dirs(&[]), [".claude", ".agents", ".gemini/config"]);
         assert_eq!(dirs(&["--all"]), dirs(&[]));
+        assert_eq!(dirs(&["--generic"]), [".agents"]);
+        assert_eq!(dirs(&["--generic", "--all"]), dirs(&[]));
+        assert_eq!(
+            dirs(&["--generic", "--codex", "--agy"]),
+            [".agents", ".gemini/config"]
+        );
+        assert_eq!(dirs(&["--generic", "--agy", "--project", "."]), [".agents"]);
         assert_eq!(dirs(&["--agy"]), [".gemini/config"]);
         assert_eq!(dirs(&["--codex", "--agy"]), [".agents", ".gemini/config"]);
         assert_eq!(dirs(&["--project", ".", "--all"]), [".claude", ".agents"]);

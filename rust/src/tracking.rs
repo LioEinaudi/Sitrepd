@@ -5,7 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{args::Args, config::absolute, project::selected, workspace};
+use crate::{
+    adapter::{AdapterRegistry, InstructionTarget, Selection},
+    args::Args,
+    config::absolute,
+    workspace,
+};
 
 const BEGIN: &str = "<!-- sitrepd:begin -->";
 const END: &str = "<!-- sitrepd:end -->";
@@ -110,17 +115,20 @@ fn plan(file: PathBuf) -> Result<Plan> {
 }
 
 pub fn init(args: &[String]) -> Result<()> {
-    let options = Args::parse(
-        args,
-        &["workspace"],
-        &["agents", "claude", "agy", "dry-run"],
-    )?;
+    let registry = AdapterRegistry::builtin();
+    let options = registry.parse(Selection::Project, args, &["workspace"], &["dry-run"])?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd init [--workspace 目录] [--agents] [--claude] [--agy] [--dry-run]"
+        "用法 sitrepd init [--workspace 目录] [宿主选项] [--dry-run]，详见 sitrepd --help"
     );
     let root = workspace::tracking_root(options.get("workspace"))?;
-    instructions(&root, &options, options.has("dry-run"), false)
+    let hosts = registry.select(Selection::Project, &options);
+    instructions(
+        &root,
+        &registry.instructions(&hosts),
+        options.has("dry-run"),
+        false,
+    )
 }
 
 pub fn instruction_status(file: &Path) -> &'static str {
@@ -134,24 +142,25 @@ pub fn instruction_status(file: &Path) -> &'static str {
     }
 }
 
-fn instruction_plans(root: &Path, options: &Args) -> Result<Vec<Plan>> {
-    let mut plans = Vec::new();
-    if selected(options, "agents") || selected(options, "agy") {
-        plans.push(plan(root.join("AGENTS.md"))?);
-    }
-    if selected(options, "claude") {
-        plans.push(plan(root.join("CLAUDE.md"))?);
-    }
-    Ok(plans)
+fn instruction_plans(root: &Path, targets: &[InstructionTarget]) -> Result<Vec<Plan>> {
+    targets
+        .iter()
+        .map(|target| plan(root.join(target.file)))
+        .collect()
 }
 
-pub fn validate_instructions(root: &Path, options: &Args) -> Result<()> {
-    instruction_plans(root, options).map(drop)
+pub fn validate_instructions(root: &Path, targets: &[InstructionTarget]) -> Result<()> {
+    instruction_plans(root, targets).map(drop)
 }
 
-pub fn instructions(root: &Path, options: &Args, preview: bool, full: bool) -> Result<()> {
-    // Check every selected host file before modifying either of them.
-    let plans = instruction_plans(root, options)?;
+pub fn instructions(
+    root: &Path,
+    targets: &[InstructionTarget],
+    preview: bool,
+    full: bool,
+) -> Result<()> {
+    // Check every selected host file before modifying any of them.
+    let plans = instruction_plans(root, targets)?;
     for Plan {
         file,
         content,
@@ -170,11 +179,11 @@ pub fn instructions(root: &Path, options: &Args, preview: bool, full: bool) -> R
                     .write_all(content.as_bytes())?;
             }
         }
-        if preview && full && status != "up-to-date" {
-            println!("[dry-run] fenced block for {}\n{BLOCK}", file.display());
-        }
         let prefix = if preview { "[dry-run] " } else { "" };
         println!("{prefix}{status} {}", file.display());
+        if preview && full && status != "up-to-date" {
+            println!("{BLOCK}");
+        }
     }
     if preview && !full {
         println!("\n{BLOCK}\n");
@@ -234,10 +243,18 @@ mod tests {
             (vec!["--agy", "--agents"], vec!["AGENTS.md"]),
             (vec!["--agy", "--claude"], vec!["AGENTS.md", "CLAUDE.md"]),
             (vec!["--claude"], vec!["CLAUDE.md"]),
+            (vec!["--generic"], vec!["AGENTS.md"]),
+            (vec!["--generic", "--agents", "--agy"], vec!["AGENTS.md"]),
+            (
+                vec!["--generic", "--claude"],
+                vec!["AGENTS.md", "CLAUDE.md"],
+            ),
         ] {
             let args = flags.into_iter().map(String::from).collect::<Vec<_>>();
-            let opts = Args::parse(&args, &[], &["agents", "claude", "agy"])?;
-            let plans = instruction_plans(root.path(), &opts)?;
+            let registry = AdapterRegistry::builtin();
+            let opts = registry.parse(Selection::Project, &args, &[], &[])?;
+            let hosts = registry.select(Selection::Project, &opts);
+            let plans = instruction_plans(root.path(), &registry.instructions(&hosts))?;
             assert!(
                 plans
                     .into_iter()

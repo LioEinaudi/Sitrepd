@@ -1,3 +1,4 @@
+mod adapter;
 mod args;
 mod assets;
 mod begin;
