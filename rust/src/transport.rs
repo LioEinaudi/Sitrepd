@@ -73,6 +73,9 @@ impl Connection {
         Ok(Some(Self { port, host, sender }))
     }
     async fn send(&mut self, request: Request<Body>, limit: usize) -> Result<(StatusCode, Value)> {
+        // Reading a response can finish before Hyper's dispatcher grants
+        // another send slot. Wait on this socket even after a valid proof.
+        self.sender.ready().await?;
         let response = self.sender.send_request(request).await?;
         let status = response.status();
         let bytes = to_bytes(Body::new(response.into_body()), limit).await?;
@@ -169,4 +172,44 @@ impl Connection {
         ensure!(status == StatusCode::OK && result["instance"] == instance);
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn next_request_waits_for_the_same_http1_dispatcher() -> Result<()> {
+    use hyper::{Response, service::service_fn};
+    use std::{convert::Infallible, time::Duration};
+
+    let (client, peer) = tokio::io::duplex(4096);
+    let (mut sender, driver) = hyper::client::conn::http1::handshake(TokioIo::new(client)).await?;
+    // Consume Hyper's initial send slot. Keep the dispatcher paused until
+    // the next request polls, making the readiness race deterministic.
+    let first = sender.send_request(Request::get("/first").body(Body::empty())?);
+    let mut connection = Connection {
+        sender,
+        host: "localhost".into(),
+        port: 80,
+    };
+    let next = connection.public_health();
+    tokio::pin!(next);
+    tokio::select! {
+        biased;
+        result = &mut next => panic!("second request completed before dispatch: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+
+    tokio::spawn(driver);
+    let service = service_fn(|request: Request<hyper::body::Incoming>| async move {
+        let path = Value::from(request.uri().path());
+        Ok::<_, Infallible>(Response::new(Body::from(path.to_string())))
+    });
+    tokio::spawn(
+        hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(peer), service),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let body = to_bytes(Body::new(first.await?.into_body()), 1024).await?;
+        assert_eq!(body, "\"/first\"");
+        assert_eq!(next.await?, "/api/health");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
 }
