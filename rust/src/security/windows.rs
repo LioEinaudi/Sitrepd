@@ -5,7 +5,10 @@ use anyhow::{Result, ensure};
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::Path,
     ptr,
 };
@@ -36,9 +39,11 @@ impl Drop for Descriptor {
 
 pub fn directory(path: &Path, initialize: bool) -> Result<()> {
     let file = OpenOptions::new()
-        .access_mode(READ_CONTROL | if initialize { WRITE_DAC } else { 0 })
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | if initialize { WRITE_DAC } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
     verify(&file, initialize)
 }
 

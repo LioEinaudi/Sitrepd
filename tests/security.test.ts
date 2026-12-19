@@ -1,4 +1,3 @@
-import { pairCommand } from '../web/pairing.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -10,6 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { pairCommand } from '../web/pairing.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
@@ -199,3 +199,19 @@ test('pair commands include explicit and implicit browser ports except the CLI d
     assert.equal(pairCommand('K7M-4Q2', new URL(origin)), 'sitrepd pair K7M-4Q2' + suffix);
   }
 });
+
+if (process.platform === 'win32') {
+  test('startup refuses directory junctions before initializing any files', async t => {
+    const { dataDir, port } = await sandbox(t);
+    const junction = dataDir + '-junction';
+    await symlink(dataDir, junction, 'junction');
+    t.after(() => unlink(junction));
+    await assert.rejects(promisify(execFile)(executable,
+      ['serve', '--port', String(port), '--data-dir', junction],
+      { cwd: dataDir, windowsHide: true, timeout: 5000, env: {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dataDir, USERPROFILE: dataDir,
+      } }), { code: 1 });
+    assert.ok(!existsSync(join(dataDir, 'sitrepd.sqlite')));
+    for (const scope of ['read', 'report', 'admin']) assert.ok(!existsSync(join(dataDir, scope + '.token')));
+  });
+}
