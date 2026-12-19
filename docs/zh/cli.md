@@ -21,6 +21,8 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
 | `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在用户明确确认结案、验收收尾或开启下个独立大阶段时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
+| `sitrepd open [--task <id>]` / `sitrepd pair <code>` | 打开画布并核对配对码，或批准当前标签页的只读访问 |
+| `sitrepd privacy apply` | 将工作区的隐私设置同步到服务 |
 | `sitrepd serve` / `mcp` | 启动前台 HTTP 服务（演示时加 `--temp --demo --seed [--lang zh\|en]`），或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
 | `sitrepd replay <文件.ndjson> [--from N] [--to M]` | 通过 MCP 向已启动的服务逐行回放。行号从 1 开始，包含首尾两行。回放时禁用适配器自动启动服务的功能 |
 
@@ -58,7 +60,7 @@ sitrepd privacy apply --workspace .
 项目追踪在最近的 Git 根目录（若不在仓库内则为指定目录）写入 `.sitrepd/config.json`（版本 1，包含 `enabled` 以及可选的 `project`、`port` 和绝对路径 `data_dir`）。每个 worktree 拥有独立的配置与 `.sitrepd/current.json` 绑定，Git 公共目录的 `info/exclude` 会忽略 `/.sitrepd/`。
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
@@ -104,6 +106,7 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 | 服务参数 | 环境变量 | 默认与说明 |
 |---|---|---|
+| `--privacy` | `SITREPD_PRIVACY` | `serve`、`up` 和 `restart` 设置服务端下限，默认 `standard`，也可选 `minimal` 或 `strict`。`enable --privacy` 设置项目偏好。 |
 | `--port` | `SITREPD_PORT` | `4317`，范围 `1–65535`。 |
 | `--data-dir` | `SITREPD_DATA_DIR` | `~/.local/share/sitrepd`，使用专属本机持久目录。 |
 | `--temp` | — | 为 `serve` 新建临时目录，与 `--data-dir` 互斥。退出后目录仍会保留。回放和适配器要使用打印出的实际路径。 |

@@ -325,7 +325,7 @@ test('private canvas requires CLI approval, rotates both factors and forgets the
   const fresh = page.waitForResponse(url + '/api/web-auth/start');
   await page.locator('#pair-refresh').click();
   const challenge = await (await fresh).json();
-  await code.waitFor();
+  await code.filter({ hasText: challenge.code }).waitFor();
   assert.equal(await code.innerText(), challenge.code);
   const pair = await cookie('pair');
   assert.ok(pair?.httpOnly && pair.value !== first.value && pending.tab_proof !== challenge.tab_proof);

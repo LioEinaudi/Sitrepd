@@ -460,6 +460,9 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
         }
         let prior = pending().await?;
         show_dashboard(&address, true);
+        println!(
+            "Waiting for a new browser pairing code (up to 120 seconds). Press Ctrl+C to cancel."
+        );
         let deadline = Instant::now() + Duration::from_secs(120);
         let code = loop {
             ensure!(Instant::now() < deadline, "配对超时。");

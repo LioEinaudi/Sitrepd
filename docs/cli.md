@@ -21,6 +21,8 @@ For the built-in adapters and `--generic` setup, see [Host Setup & Agent Workflo
 | `sitrepd resolve <text> --ref <id> --evidence <proof> --next <step>` | Close an open `problem` with re-test evidence. |
 | `sitrepd answer <text> --ref <id> --next <step>` | Record a real reply received in the original host session for the pending `ask`. |
 | `sitrepd finish <text> [--result done\|failed\|cancelled] [--evidence <proof>]` | End the task only on explicit user closure, acceptance wrap-up, or starting the next independent major phase (omits `--next`; requires `--evidence` for the default result `done`). |
+| `sitrepd open [--task <id>]` / `sitrepd pair <code>` | Open the canvas and confirm a matching code, or approve a tab for read-only access. |
+| `sitrepd privacy apply` | Sync workspace privacy settings to the service. |
 | `sitrepd serve` / `mcp` | Start the foreground HTTP service (add `--temp --demo --seed [--lang zh\|en]` for a demo) or the stdio MCP adapter (`--auto-start` is opt-in). |
 | `sitrepd replay <file.ndjson> [--from N] [--to M]` | Replay through MCP to a running service. Line numbers start at 1 and include both endpoints. Replay disables adapter auto-start. |
 
@@ -58,7 +60,7 @@ These examples use the default endpoint. For a custom service, pass the same `--
 Project tracking stores opt-in settings in `.sitrepd/config.json` (version 1 with `enabled`, optional `project`, `port`, and absolute `data_dir`) at the nearest Git root, or in the selected directory outside Git. Each worktree maintains its own config and `.sitrepd/current.json` binding, and `/.sitrepd/` is added to the Git common directory `info/exclude`.
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
@@ -104,6 +106,7 @@ A legacy pointer works with `begin` without creating a config. A `follow-up` aga
 
 | Flag | Env Var | Default & Behavior |
 |---|---|---|
+| `--privacy` | `SITREPD_PRIVACY` | `serve`, `up` and `restart` set the server floor to `minimal`, `standard` (default) or `strict`. `enable --privacy` sets the project preference. |
 | `--port` | `SITREPD_PORT` | `4317` (valid range `1–65535`). |
 | `--data-dir` | `SITREPD_DATA_DIR` | `~/.local/share/sitrepd` (dedicated local persistent directory). |
 | `--temp` | — | Creates a fresh temp directory for `serve` (mutually exclusive with `--data-dir`). The directory persists after exit. Pass the printed path to replay or adapters. |
