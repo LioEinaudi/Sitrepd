@@ -108,8 +108,8 @@ test('provider shapes, keys, authorization, JWTs, URLs and secret assignments le
   }
   assert.equal((await client.list()).length, 0);
   assert.equal((await client.report({ ...start, text: 'npm_config_registry hf_hub_download ' + 'a'.repeat(40),
-    detail: Object.entries({ password: '<replace-this>', API_SECRET: 'REDACTED_value',
-      api_key: 'example_value', private_key: 'dummy_example' }).map(pair => pair.join('=')).join(' ') })).seq, 1);
+    detail: [['password', '<replace-this>'], ['API_SECRET', 'REDACTED_value'],
+      ['api_key', 'example_value'], ['private_key', 'dummy_example']].map(pair => pair.join('=')).join(' ') })).seq, 1);
 });
 
 test('path checks use both OS syntaxes, with stricter prose checks and no web-route false positive', async t => {
