@@ -101,6 +101,20 @@ test('init 幂等升级 v0.3.1 围栏，保留 BOM、CRLF、用户前后文及�
   assert.equal(read(agents), prefix + block + suffix);
 });
 
+test('init upgrades the v0.4.0 / 6981c2a block without a managed record and protects edits', t => {
+  const { run, agents, cwd } = fixture(t);
+  const old = read('tests/fixtures/v0.4.0-block.txt').replace(/\r?\n/g, '\r\n');
+  assert.equal(existsSync(join(cwd, '.sitrepd/managed.json')), false);
+  const edited = old.replace('What did we try', 'Custom guidance');
+  writeFileSync(agents, edited);
+  assert.throws(() => run('--agents'), /conflict/);
+  assert.equal(read(agents), edited);
+  writeFileSync(agents, old);
+  assert.ok(run('--agents').includes('updated ' + agents));
+  assert.match(read(agents), /method.*--parent <method_id>/);
+  assert.ok(run('--agents').includes('up-to-date ' + agents));
+});
+
 test('init 拒绝缺失、倒置或重复的围栏，不覆盖原始规则', t => {
   const { run, agents } = fixture(t);
   for (const markers of [[begin], [end], [end, begin], [begin, end, begin, end]]) {

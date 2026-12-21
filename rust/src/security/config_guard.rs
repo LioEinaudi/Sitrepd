@@ -20,7 +20,8 @@ const BACKUPS: &str = ".sitrepd/backups";
 const GLOBAL_BACKUPS: &str = ".local/share/sitrepd/skill-backups";
 
 // SHA-256 of fenced blocks, including both marker strings and using LF.
-// v0.3.0/v0.3.1 and v0.4.0 respectively.
+// v0.3.0/v0.3.1 and v0.4.0 respectively. The block at 6981c2a is byte-for-byte
+// identical to v0.4.0, unlike the bundled Skill. See the init upgrade test.
 pub(crate) const SHIPPED_BLOCKS: [&str; 2] = [
     "c575fca9e39216c65097143576d9cad91087adb1e910b13bfdad25e64642e8bb",
     "dc4028f6d061b60db6d6d0cf78448507f58137c64c37f9bcd6c7443dd78f2b8b",
