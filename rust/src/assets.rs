@@ -50,6 +50,7 @@ pub fn find(path: &str) -> Option<Asset> {
                 "layout",
                 "minimap",
                 "modules",
+                "pairing",
                 "preferences",
                 "problems",
                 "project",

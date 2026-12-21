@@ -13,10 +13,12 @@ mod project;
 mod protocol;
 mod replay;
 mod resume;
+mod security;
 mod server;
 mod skill;
 mod store;
 mod tracking;
+mod transport;
 mod workspace;
 
 const USAGE: &str = include_str!("usage.txt");
@@ -41,7 +43,9 @@ async fn run() -> anyhow::Result<()> {
             hooks::run(args);
             Ok(())
         }
-        "enable" | "disable" => project::configure(command == "enable", args),
+        "enable" | "disable" => project::configure(command == "enable", args).await,
+        "privacy" => project::privacy(args).await,
+        "open" | "pair" => daemon::pair(command, args).await,
         "serve" => server::serve(args).await,
         "begin" => begin::run(args).await,
         "status" | "doctor" => doctor::run(command, args).await,
@@ -70,7 +74,14 @@ async fn main() -> std::process::ExitCode {
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            let verified = e
+                .downcast_ref::<commands::Unconfirmed>()
+                .and_then(|retry| retry.verified_task.as_deref());
+            if security::unsafe_task_diagnostic(&e.to_string(), verified) {
+                eprintln!("操作失败，已隐藏敏感诊断信息。");
+            } else {
+                eprintln!("{e}");
+            }
             std::process::ExitCode::FAILURE
         }
     }

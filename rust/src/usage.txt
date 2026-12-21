@@ -1,11 +1,16 @@
-sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo]
+sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo] [--privacy minimal|standard|strict]
 sitrepd serve --temp --demo --seed [--lang zh|en] [--port 4317] [--stale-seconds 1800]
   --lang 仅选择演示数据语言，默认 zh。界面默认英文，可在画布右上角切换。
-sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
-sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录]
+sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录] [--privacy minimal|standard|strict]
+sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录] [--privacy minimal|standard|strict]
 sitrepd down [--port 4317] [--data-dir 目录]
+sitrepd open [--task <id>] [--port <port>] [--data-dir <dir>]
+sitrepd pair <CODE> [--port <port>] [--data-dir <dir>]
+sitrepd privacy apply [--workspace <dir>] [--port <port>] [--data-dir <dir>]
+  桌面端核对配对码后按 Enter。SSH 用户在服务主机运行 pair。仅 --temp --demo --seed 允许匿名读取。
+  SITREPD_PRIVACY 设置服务端隐私下限（默认 standard）。enable --privacy 保存项目策略，离线时请在上线后运行 privacy apply。
 sitrepd status [--workspace 目录] [--port 4317] [--data-dir 目录] [--json]
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--privacy minimal|standard|strict]
   启用项目追踪，写入 .sitrepd/config.json 并更新托管指令。--hooks 默认配置三个宿主。
   --agents 选 Codex CLI，--claude 选 Claude Code，--agy 选 Antigravity（建议 --actor agy）。
   --generic 为读取 AGENTS.md 的其他宿主启用追踪。加 --hooks 时提示沿用项目指令，不写入 Hook。

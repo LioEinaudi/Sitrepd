@@ -9,7 +9,7 @@ import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { executable, freePort, getHealth, readToken, stopDaemon, TestClient } from './backend.js';
+import { executable, freePort, getHealth, scopes, stopDaemon, TestClient, forward, relayProof } from './backend.js';
 import { mcpFixture } from './mcp-fixture.js';
 
 async function adapter(t: TestContext, { port, dataDir }: TestClient['endpoint'], auto: 'off' | 'flag' | 'env' = 'off') {
@@ -21,11 +21,10 @@ async function adapter(t: TestContext, { port, dataDir }: TestClient['endpoint']
     args: ['mcp', '--port', String(port), '--data-dir', dataDir, ...(auto === 'flag' ? ['--auto-start'] : [])],
     env: { HOME: dataDir, USERPROFILE: dataDir, SITREPD_TASK: 'ambient', SITREPD_AUTO_START: auto === 'env' ? '1' : '0' },
   }));
-  return async (name: string, args: Record<string, unknown>, code?: string) => {
+  return async (name: string, args: Record<string, unknown>, code?: string, knownId?: string) => {
     const result = await client.callTool({ name, arguments: args });
-    if (existsSync(join(dataDir, 'write.token'))) {
-      assert.ok(!JSON.stringify(result).includes(readToken(dataDir)), 'MCP response exposed the write token');
-    }
+    const output = JSON.stringify(result);
+    assert.ok(!/[a-f0-9]{64}/i.test(knownId ? output.replaceAll(knownId, '') : output), 'MCP response exposed a credential');
     const body = result.structuredContent as Record<string, unknown>;
     assert.ok(body);
     assert.equal(result.isError, !!code, name);
@@ -64,7 +63,7 @@ test('high-level MCP tools require explicit targets and only opted-in writes sta
   await call('begin_task', { ...begin, data_dir: home }, 'INVALID_EVENT');
   await call('report_update', { ...update, task_id: 'ambient', token: 'override' }, 'INVALID_EVENT');
   assert.equal(await getHealth(endpoint), null);
-  assert.ok(!existsSync(join(endpoint.dataDir, 'write.token')));
+  for (const scope of scopes) assert.ok(!existsSync(join(endpoint.dataDir, scope + '.token')));
   const { task_id, action } = await call('begin_task', begin);
   assert.equal(action, 'created');
   assert.ok(typeof task_id === 'string' && task_id !== 'ambient');
@@ -103,12 +102,13 @@ test('report_update keeps one ID across two rebases and refuses an unverified se
   await backend.report({ ...peer, type: 'start', event_id: 'first', base_version: 0 });
   const writes: { event_id: string; base_version: number }[] = [];
   let mode: 'race' | 'mismatch' | 'lost' | 'echo' = 'race';
-  let authenticated = 0;
+  let authenticatedWrites = 0;
   const port = await freePort();
   // This test relay injects a real competing write before every attempt except the third.
   // The native server decides conflicts and persists both peers' events.
   const relay = createServer(async (req, res) => {
-    if (req.headers.authorization) authenticated++;
+    if (relayProof(req, res, dataDir)) return;
+    if (req.method === 'POST' && req.headers.authorization) authenticatedWrites++;
     const body = req.method === 'POST' ? await text(req) : undefined;
     if (body) {
       if (mode === 'echo') {
@@ -122,11 +122,9 @@ test('report_update keeps one ID across two rebases and refuses an unverified se
         await backend.report({ ...peer, event_id: 'race-' + writes.length, base_version: state.version });
       }
     }
-    const reply = await fetch(backend.url.slice(0, -1) + req.url, body ? {
-      method: 'POST', body, headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
-    } : {});
+    const reply = await forward(req, backend, body);
     const data = await reply.json();
-    if (req.url === '/api/health') {
+    if (req.url === '/api/health/full') {
       data.port = port;
       if (mode === 'mismatch') data.data_dir = join(dataDir, 'other');
     }
@@ -146,7 +144,7 @@ test('report_update keeps one ID across two rebases and refuses an unverified se
   assert.deepEqual(writes.map(w => w.event_id), [first, first, first, second, second, second]);
   mode = 'mismatch';
   await report('SERVICE_UNAVAILABLE');
-  assert.equal(authenticated, 6);
+  assert.equal(authenticatedWrites, 6);
   assert.equal((await backend.get(task_id)).version, 7);
 
   // Drop only the acknowledgements. Transport retries must preserve the committed body.
@@ -155,6 +153,13 @@ test('report_update keeps one ID across two rebases and refuses an unverified se
   assert.partialDeepStrictEqual(lost.error, { task_id, event_id: writes[6].event_id, base_version: 7 });
   assert.deepEqual(writes.slice(6), [writes[6], writes[6], writes[6]]);
   assert.equal((await backend.get(task_id)).version, 8);
+  const stable = 'begin-' + 'a'.repeat(64);
+  await backend.report({ ...peer, task_id: stable, type: 'start', event_id: 'first', base_version: 0 });
+  const retry = await call('report_update', {
+    ...update, task_id: stable, base_version: 1, subtopic: 'Verification',
+  }, 'DELIVERY_UNCONFIRMED', stable);
+  assert.partialDeepStrictEqual(retry.error, { status: 503, task_id: stable, event_id: writes[9].event_id, base_version: 1 });
+  assert.equal((await backend.get(stable)).version, 2);
   mode = 'echo';
   await report('INVALID_RESPONSE');
 });

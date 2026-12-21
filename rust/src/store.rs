@@ -1,6 +1,7 @@
 //! The service owns a single connection. Keep the version check, event and
 //! snapshot in one transaction, even when a caller retries a lost receipt.
 use crate::protocol::{AppError, Snapshot, advance, branch_state, parse_payload, stage_name};
+use crate::security::privacy::Registry;
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
@@ -38,6 +39,7 @@ impl From<rusqlite::Error> for AppError {
 pub struct Store {
     db: Connection,
     cache: HashMap<String, Recovery>,
+    pub privacy: Registry,
 }
 
 // Complete v1 snapshots can have a stale handoff phase. Cache only that
@@ -73,10 +75,19 @@ impl Store {
         Ok(Self {
             db,
             cache: HashMap::new(),
+            privacy: Registry::default(),
         })
     }
 
     pub fn report(&mut self, raw: &Value) -> Result<Value, AppError> {
+        self.report_with_policy(raw, None)
+    }
+
+    pub fn report_with_policy(
+        &mut self,
+        raw: &Value,
+        hint: Option<&str>,
+    ) -> Result<Value, AppError> {
         let (mut event, payload) = parse_payload(raw)?;
         let task = event["task_id"].as_str().ok_or_else(AppError::internal)?;
         let id = event["event_id"].as_str().ok_or_else(AppError::internal)?;
@@ -103,6 +114,11 @@ impl Store {
             return Ok(json!({"task_id": task, "event_id": id, "seq": seq,
                 "version": version, "duplicate": true}));
         }
+        let project = match &previous {
+            Some(state) => state.project.as_deref(),
+            None => event["project"].as_str(),
+        };
+        self.privacy.check(&event, project, hint)?;
         if event["base_version"] != version {
             return Err(conflict(
                 "VERSION_CONFLICT",

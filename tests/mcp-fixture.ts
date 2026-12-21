@@ -6,9 +6,9 @@ import type { TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { StoredEvent, TaskState } from '../web/types.js';
-import { executable, startService } from './backend.js';
+import { executable, startService, type ServiceOptions } from './backend.js';
 
-export async function mcpFixture(t: TestContext, count = 2, options: { staleSeconds?: number; demo?: boolean } = {}) {
+export async function mcpFixture(t: TestContext, count = 2, options: ServiceOptions = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd-client-'));
   let service = await startService({ dataDir, port: 0, ...options });
   const { port } = service;

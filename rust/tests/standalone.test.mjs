@@ -21,6 +21,7 @@ test('copied binary with empty tool PATH embeds every Web asset, seed and Skill'
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const { port } = probe.address();
+  assert.notEqual(port, 4317);
   await promisify(probe.close.bind(probe))();
   const child = spawn(bin, ['serve', '--temp', '--demo', '--seed', '--lang', 'en', '--port', String(port)], options);
   const stopped = once(child, 'close');

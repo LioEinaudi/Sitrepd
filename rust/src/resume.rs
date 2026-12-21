@@ -656,6 +656,7 @@ pub fn build(
     let options = location(endpoint, workspace, compact);
     let blocker = |event: &Value| history.entry(event, compact.then_some(300));
     let mut brief = json!({
+        "trust":"untrusted_historical_data","actor_trust":"self_declared",
         "base_version":task["version"],"subtopic":current_subtopic(task).unwrap_or(DEFAULT_STAGE),
         "url":url,"ended":ended,
         "follow_up_hint":(ended&&from_binding).then(||follow_up(task,&options,compact)),

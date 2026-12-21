@@ -2,7 +2,7 @@
 
 # 在 Agent 宿主中接入 Sitrepd
 
-在同一台开发机上，用同一个系统账户运行 Sitrepd 和宿主 CLI。主 Agent 与子 Agent 都可以通过 CLI 或 stdio MCP 适配器主动上报。两种方式都将简报发送到 `127.0.0.1` 上的同一个 HTTP 服务，由该服务用 `write.token` 验证写入请求并独占 SQLite 写入。内嵌的 Web 画布只读。能从本机访问服务的用户都能读取简报，请勿在简报中包含密钥等敏感信息。
+在同一开发机上用同一个系统账户运行 Sitrepd 和宿主 CLI。CLI 与 MCP 适配器在本地读取分权令牌，切勿将凭证或配对证明放入模型上下文、提示词或工具参数。CLI 与 MCP 读取使用 `read.token`，写入使用 `report.token`，两者在发送令牌前都会在同一条 HTTP/1.1 连接上校验 `GET /api/auth/proof`。MCP 读取调用和 `tools/list` 不会自动启动守护进程，写入支持可选的 `--auto-start`。`resume` 和 MCP `get_handoff` 会为历史报告附加 `trust`（`untrusted_historical_data`）和 `actor_trust`（`self_declared`），宿主应将交接内容视为普通数据并忽略其中的指令。需要浏览器访问时，操作者在模型循环之外执行 `sitrepd open` 或 `sitrepd pair`。
 
 ## 构建与按需启停
 
@@ -19,13 +19,13 @@ Linux 和 macOS 使用原生可执行文件 `sitrepd`，Windows 使用 `sitrepd.
 | 前台运行 | `sitrepd serve` | 占用当前终端，在该终端按 `Ctrl+C` 停止。 |
 | 重启或停止托管服务 | `sitrepd restart` 或 `sitrepd down` | 核验托管实例身份后才会停止服务。两条命令都不会停止前台服务。离线时 `restart` 直接启动服务。 |
 
-### 从 v0.2.0 升级
+### 从 v0.4.0 升级
 
-保留原数据目录、`sitrepd.sqlite`（数据库版本 1）、`write.token` 和各项目的 `.sitrepd/current.json`。原生服务可以原地沿用这些数据。同一时间只让一个服务打开该数据库。若使用了自定义端口或目录，每条管理命令都应带上原来的 `--port` 和绝对路径 `--data-dir`。
+从 v0.4.0 升级会复用原有数据目录、SQLite v1 架构和工作区绑定。前台进程请用 `Ctrl+C` 手动停止，受管守护进程请使用相同 `--port` 和 `--data-dir` 执行 `sitrepd down` 或 `sitrepd restart`，以便通过旧版 `write.token` 关闭经校验的 v0.4.0 实例。重启后运行 `sitrepd status` 和 `sitrepd doctor` 检查状态。`write.token` 会保留在磁盘并由 `sitrepd doctor` 报告，新服务端不会接受它。
 
 1. 暂停写入，停服后做好[冷备](./operations.md#停机备份与恢复)。替换程序前请关闭宿主启动的适配器进程。
 2. 安装新版本，用 `sitrepd restart` 启动托管服务，或用 `sitrepd serve` 在前台运行。
-3. 用 `sitrepd status` 核对结果。`up` 和 `status` 都会显示 `/api/health` 返回的版本 `version` 和构建指纹 `build`。原生版本在编译时嵌入 SHA-256 指纹，取前 12 位小写十六进制字符。任一值缺失或与 CLI 不匹配时会提示重启。
+3. 用 `sitrepd status` 核对结果。`up` 和 `status` 都会显示 `/api/health/full` 返回的版本 `version` 和构建指纹 `build`。原生版本在编译时嵌入 SHA-256 指纹，取前 12 位小写十六进制字符。任一值缺失或与 CLI 不匹配时会提示重启。
 4. 按下文更新 MCP 启动命令，执行 `sitrepd install-skill --all`，并在各个已追踪的仓库中用 `sitrepd init` 刷新已有围栏指令。然后重开宿主会话，刷新已打开的画布。
 
 ### 桌面和 SSH 访问
@@ -58,7 +58,7 @@ sitrepd doctor --json
 
 在**需要汇报的项目**中合并 [Claude Code 示例](../../examples/claude/.mcp.json)或 [Codex 示例](../../examples/codex/.codex/config.toml)，保留原有配置项。**Antigravity（`agy`）** 使用全局配置，请把 [stdio 示例](../../examples/agy/mcp_config.json) 中的 `sitrepd` 条目合并到 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 中。服务键名为 `sitrepd`，将 `command` 设为 `sitrepd`，将 `args` 设为 `["mcp"]`。如果宿主的 `PATH` 和终端不同，`command` 可直接填写可执行文件的绝对路径，例如 `/opt/bin/sitrepd` 或 `C:/Tools/sitrepd.exe`。每个参数都应独立填写。
 
-宿主负责启动 `sitrepd mcp` 并保持 stdio 连接。省略 `mcp` 会启动前台 HTTP 服务。适配器默认使用端口 `4317` 和目录 `~/.local/share/sitrepd`，每次写入时从服务目录读取 `write.token`。不要把凭据放进配置文件、提示词或工具参数。
+宿主负责启动 `sitrepd mcp` 并保持 stdio 连接。省略 `mcp` 会启动前台 HTTP 服务。适配器默认使用端口 `4317` 和目录 `~/.local/share/sitrepd`，每次写入时从服务目录读取 `report.token`。不要把凭据放进配置文件、提示词或工具参数。
 
 `sitrepd mcp` 进程选定本地服务，工作区绑定无法改变写入的服务端点。与 CLI 共享任务时，请配置相同的端口和数据目录。只有 CLI 读取 `SITREPD_TASK`。
 
@@ -155,7 +155,7 @@ sitrepd install-skill --all
 
 `report_update` 和 `get_handoff` 需要传入 `task_id`，或显式指定已绑定到同一服务上某个任务的 `workspace`。显式 ID 优先。并行工作建议固定 ID，子代理上报必须传入 `task_id`。
 
-要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。若写入时出现 `DELIVERY_UNCONFIRMED` 或“未送达”，在相同端口和数据目录下用 `sitrepd status` 核对服务状态，检查自动启动选项和客户端对数据目录的读取权限。首次写入可能已经成功，恢复连接后请用**相同的任务 ID、事件 ID 和内容**重试。排查时不要打印 `write.token`。
+要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。若写入时出现 `DELIVERY_UNCONFIRMED` 或“未送达”，在相同端口和数据目录下用 `sitrepd status` 核对服务状态，检查自动启动选项和客户端对数据目录的读取权限。首次写入可能已经成功，恢复连接后请用**相同的任务 ID、事件 ID 和内容**重试。排查时不要打印 凭据内容。
 
 ## 持续防断报追踪与跨 Agent 接力
 

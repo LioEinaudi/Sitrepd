@@ -15,6 +15,14 @@ for (const [lang, root, images, sample] of [
   ['en', '.', 'docs', 'project-en.ndjson'],
   ['zh', 'docs/zh', '', 'fusion.ndjson'],
 ]) {
+  test(`${lang} protocol documents both JSON handoff trust fields`, () => {
+    const protocol = readFileSync(join(root, images, 'protocol.md'), 'utf8');
+    const handoff = protocol.split('### `get_handoff`')[1]?.split('\n## ')[0];
+    assert.ok(handoff);
+    assert.match(handoff, /`trust`.*`untrusted_historical_data`/);
+    assert.match(handoff, /`actor_trust`.*`self_declared`/);
+  });
+
   test(`${lang} 文档与演示的首条汇报一致，两层画布分别展示本语言的亮暗高清图`, () => {
     const protocol = readFileSync(join(root, images, 'protocol.md'), 'utf8');
     const start = readFileSync(join('demo', sample), 'utf8').split(/\r?\n/, 1)[0];

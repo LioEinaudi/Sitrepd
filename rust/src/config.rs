@@ -1,8 +1,6 @@
 use anyhow::{Result, ensure};
 use std::{
     env,
-    fs::{self, DirBuilder, OpenOptions},
-    io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -81,46 +79,4 @@ pub fn same_dir(a: &Path, b: &Path) -> bool {
     } else {
         a == b
     }
-}
-
-pub fn read_token(dir: &Path) -> Result<String> {
-    let raw = fs::read_to_string(dir.join("write.token"))?;
-    let token = raw.trim();
-    ensure!(
-        token.len() == 64
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        "写入凭据格式无效"
-    );
-    Ok(token.to_owned())
-}
-
-pub fn init_data_dir(dir: &Path) -> Result<String> {
-    let mut builder = DirBuilder::new();
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        builder.mode(0o700);
-        options.mode(0o600);
-    }
-    builder.recursive(true).create(dir)?;
-    match options
-        .write(true)
-        .create_new(true)
-        .open(dir.join("write.token"))
-    {
-        Ok(mut f) => {
-            let token = format!(
-                "{:032x}{:032x}",
-                rand::random::<u128>(),
-                rand::random::<u128>()
-            );
-            f.write_all(token.as_bytes())?;
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(e.into()),
-    }
-    read_token(dir)
 }

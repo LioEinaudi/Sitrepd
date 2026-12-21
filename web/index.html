@@ -56,7 +56,25 @@
     <button id="lang-toggle" class="pill square" aria-label="Switch to Chinese" title="Switch to Chinese">中</button>
     <button id="theme-toggle" class="pill square" aria-label="Switch to dark mode" aria-pressed="false"></button>
     <button id="settings" class="pill square" aria-label="Module settings" title="Module settings" data-label-zh="模块设置"></button>
+    <button id="lock" class="pill square" aria-label="Lock canvas" title="Lock canvas" data-label-zh="锁定画布" hidden></button>
   </div>
+  <section id="pairing" class="floating" aria-labelledby="pair-title" hidden>
+    <div class="line pair-brand"><b class="mono">Sitrepd</b></div>
+    <h2 id="pair-title" data-zh="画布已锁定">Canvas locked</h2>
+    <p data-zh="在 sitrepd open 中核对配对码，或在运行 Sitrepd 的主机上执行下方命令，授权此标签页只读访问。">Match this code in sitrepd open or run the command on the service host to give this tab read-only access.</p>
+    <div id="pair-challenge" hidden>
+      <strong id="pair-code" class="mono" aria-live="polite"></strong>
+      <div class="line pair-terminal">
+        <code id="pair-command" class="mono"></code>
+        <button id="pair-copy" aria-label="Copy command" title="Copy command" data-label-zh="复制命令"></button>
+      </div>
+    </div>
+    <div class="line pair-actions">
+      <span id="pair-time" class="mono" role="timer"></span>
+      <span id="pair-status" role="status"></span>
+      <button id="pair-refresh" data-zh="刷新配对码">New code</button>
+    </div>
+  </section>
   <section id="hud-panel" class="floating" hidden></section>
   <aside id="node-inspector" class="floating" aria-label="Node Inspector" data-label-zh="节点详情" hidden></aside>
   <div class="notices">
@@ -86,7 +104,7 @@
       <dt data-zh="关闭浮窗 / 全图 / 任务树">Close panel / fit / task map</dt><dd><kbd>Esc</kbd></dd>
       <dt data-zh="项目与任务">Projects &amp; tasks</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
     </dl>
-    <p data-zh="仅展示 Agent 自报，时间为服务端接收时间。">Only agent reports are shown. Times indicate when the server received them.</p>
+    <p data-zh="actor 和 subagent 均为自报标签。report.token 授予写入权限，无法验证作者身份。时间为服务端接收时间。">Agents declare actor and subagent labels. report.token authorizes writes without verifying author identity. Times indicate when the server received reports.</p>
   </section>
   <div id="hud-bottom-right" class="dock">
     <svg id="minimap" viewBox="0 0 172 96" aria-label="Canvas minimap" data-label-zh="画布小地图" role="img">

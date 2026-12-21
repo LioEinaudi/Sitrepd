@@ -261,7 +261,9 @@ test('resume and brief validate recent limits and only suggest compact above 30 
   assert.doesNotMatch(await resume(), /事件较多/);
   assert.ok(!('notice' in JSON.parse(await resume('--json'))));
   await add('progress', 'e31', '批次 31');
-  assert.match((await resume()).split('\n')[0], new RegExp('事件较多.*' + cliName + ' resume --compact'));
+  const [warning, notice] = (await resume()).split('\n\n');
+  assert.match(warning, /untrusted historical data/i);
+  assert.match(notice, new RegExp('事件较多.*' + cliName + ' resume --compact'));
   assert.match(JSON.parse(await resume('--json')).notice, new RegExp(cliName + ' resume --compact'));
   for (const option of ['--compact', '--full']) assert.doesNotMatch(await resume(option), /事件较多/);
   const one = JSON.parse(await cli('brief', '--recent', '1', '--json'));

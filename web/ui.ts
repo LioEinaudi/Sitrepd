@@ -61,6 +61,7 @@ const shapes = {
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   file: 'M5 3h10l4 4v14H5ZM9 11h6m-6 5h4M14 3v5h5',
   shield: 'm12 2 8 3v6q0 7-8 11-8-4-8-11V5ZM9 12l2 2 4-4',
+  lock: 'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3',
   inbox: 'M2 14 6 4h12l4 10v6H2Zm0 0h6l2 3h4l2-3h6',
 };
 export type Icon = keyof typeof shapes;

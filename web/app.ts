@@ -1,5 +1,6 @@
 import { dismiss, renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
 import { t } from './i18n.js';
+import { setupPairing } from './pairing.js';
 import { seen, setupLanguage } from './preferences.js';
 import { el, icon, button, time, statuses, type Detail, type Summary } from './ui.js';
 
@@ -9,16 +10,16 @@ const query = document.querySelector<HTMLInputElement>('#query')!;
 const offline = document.getElementById('offline')!;
 const connection = document.getElementById('connection')!;
 const collapsed = new Set<string>();
-const url = new URL(location.href);
 let tasks: Summary[] = [];
-let selected = url.searchParams.get('task') ?? '';
-let project = url.searchParams.get('project') ?? '';
+let selected = new URLSearchParams(location.search).get('task') ?? '';
+let project = new URLSearchParams(location.search).get('project') ?? '';
 let current: Detail | undefined;
 let instance = '';
 let staleMs = Infinity;
 let clockOffset = 0;
 let requestId = 0;
 let timer: number;
+let reads = new AbortController();
 
 function select(name = '', id = '') {
   project = name;
@@ -127,7 +128,11 @@ function render() {
 }
 
 async function read<T>(path: string): Promise<T> {
-  const response = await fetch(path, { signal: AbortSignal.timeout(4500), cache: 'no-store' });
+  const response = await fetch(path, {
+    signal: AbortSignal.any([reads.signal, AbortSignal.timeout(4500)]), cache: 'no-store',
+    headers: pairing.headers(), mode: 'same-origin', redirect: 'error',
+  });
+  if (response.status === 401) throw response;
   if (!response.ok) throw new Error(t('无法读取简报', 'Could not load reports'));
   return response.json();
 }
@@ -140,6 +145,7 @@ function connected(ok: boolean) {
 }
 
 async function poll() {
+  if (pairing.locked()) return;
   window.clearTimeout(timer);
   const id = ++requestId;
   try {
@@ -201,15 +207,38 @@ async function poll() {
     if (changed) renderNav();
     checkSilence();
     connected(true);
-  } catch {
-    if (id === requestId) connected(false);
+  } catch (error) {
+    if (id !== requestId) return;
+    if (error instanceof Response && error.status === 401) pairing.lock();
+    else connected(false);
   } finally {
     if (id === requestId) timer = window.setTimeout(poll, 2000);
   }
 }
 
+const pairing = setupPairing(() => {
+  // Invalidate both the index and detail requests before dropping the snapshot.
+  requestId++;
+  window.clearTimeout(timer);
+  reads.abort();
+  reads = new AbortController();
+  document.querySelector<HTMLDialogElement>('dialog[open]')?.close();
+  // Keep a requested deep link through initial pairing only.
+  if (instance || tasks.length) select();
+  tasks = [];
+  current = undefined;
+  instance = '';
+  collapsed.clear();
+  query.value = '';
+  nav.replaceChildren();
+  document.getElementById('demo')!.hidden = true;
+  showEmpty(true);
+  connected(true);
+}, poll);
+
 const relocalize = setupBoard(render, () => openProject(project));
 setupLanguage(() => {
+  pairing.translate();
   query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');
   if (connection.className) connected(offline.hidden);
   else connection.setAttribute('aria-label', t('连接中', 'Connecting'));

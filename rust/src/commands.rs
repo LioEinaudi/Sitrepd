@@ -173,11 +173,13 @@ pub(crate) struct Unconfirmed {
     pub task_id: String,
     pub event_id: String,
     pub base_version: u64,
+    pub verified_task: Option<String>,
 }
 
 async fn submit(
     client: &Client,
     mut event: Value,
+    verified_task: Option<&str>,
     automatic: bool,
     inherit: bool,
 ) -> Result<Value> {
@@ -188,6 +190,7 @@ async fn submit(
             Ok(ack) => return Ok(ack),
             Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
                 return Err(Unconfirmed {
+                    verified_task: verified_task.map(str::to_owned),
                     task_id: event["task_id"].as_str().unwrap().into(),
                     event_id: event["event_id"].as_str().unwrap().into(),
                     base_version: event["base_version"].as_u64().unwrap(),
@@ -367,13 +370,16 @@ pub(crate) async fn update(
     let requested = raw.get("event_id");
     let automatic = raw.get("base_version").is_none();
     let inherit = raw.get("subtopic").is_none();
-    let state = if requested.is_some() || automatic || inherit {
-        client
-            .get(id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
-            .await?
-    } else {
-        Value::Null
-    };
+    // A credential-shaped retry ID must be confirmed even when the caller
+    // provided all fields and no phase or version lookup was necessary.
+    let state =
+        if requested.is_some() || automatic || inherit || crate::security::request_task_id(id) {
+            client
+                .get(id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
+                .await?
+        } else {
+            Value::Null
+        };
     // Restore the original base, author and even the absence of a phase on
     // an explicit retry. The server checks payload identity before version.
     let original = requested.and_then(|key| {
@@ -406,7 +412,14 @@ pub(crate) async fn update(
             raw["subtopic"] = stage.into();
         }
     }
-    let receipt = submit(client, parse_event(&raw)?, automatic, inherit).await?;
+    let receipt = submit(
+        client,
+        parse_event(&raw)?,
+        state["task_id"].as_str(),
+        automatic,
+        inherit,
+    )
+    .await?;
     let sync_error = sync
         .filter(|_| receipt["duplicate"] == false)
         .and_then(|(dir, expected, stage)| workspace::sync_subtopic(dir, &expected, &stage).err());
@@ -517,9 +530,13 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
             raw["actor"] = "agent".into();
         }
         raw = parse_event(&raw)?;
+        let config = crate::project::read(&workspace::root(ws)?)?;
         daemon::ensure_daemon(&client.endpoint).await?;
         if !opts.has("project") {
-            let mut project = previous.as_ref().and_then(|p| p.project.clone());
+            let mut project = config
+                .filter(|c| c.enabled && c.privacy.is_some() && c.matches(&client.endpoint))
+                .and_then(|c| c.project)
+                .or_else(|| previous.as_ref().and_then(|p| p.project.clone()));
             if requested.is_some() && target.is_some() {
                 match client.get(&id, Some(MAX_SAFE)).await {
                     Ok(original) => project = original["project"].as_str().map(str::to_owned),
@@ -532,7 +549,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
                 raw = parse_event(&raw)?;
             }
         }
-        submit(&client, raw.clone(), false, false).await?
+        submit(&client, raw.clone(), None, false, false).await?
     } else {
         online(&client).await?;
         update_defaults(&mut raw);

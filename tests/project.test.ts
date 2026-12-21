@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { executable, freePort, getHealth, stopDaemon, TestClient } from './backend.js';
+import { executable, freePort, getHealth, stopDaemon, TestClient, forward, relayProof } from './backend.js';
 
 const exec = promisify(execFile);
 const read = (file: string) => readFileSync(file, 'utf8');
@@ -308,12 +308,10 @@ test('concurrent auto begins serialize, resume across agents and protect genuine
 async function unreliableService(t: TestContext, client: TestClient, drop: (path: string) => boolean) {
   const port = await freePort();
   const relay = createServer(async (req, res) => {
-    const response = await fetch(client.url.slice(0, -1) + req.url, req.method === 'POST' ? {
-      method: 'POST', body: await text(req),
-      headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
-    } : {});
+    if (relayProof(req, res, client.endpoint.dataDir)) return;
+    const response = await forward(req, client, req.method === 'POST' ? await text(req) : undefined);
     const body = await response.json();
-    if (req.url === '/api/health') body.port = port;
+    if (req.url === '/api/health/full') body.port = port;
     if (drop(req.url!)) res.writeHead(503).end('{}');
     else res.writeHead(response.status).end(JSON.stringify(body));
   }).listen(port, '127.0.0.1');
@@ -351,6 +349,13 @@ test('begin preserves the start identity for read-only recovery when every recei
     '--data-dir', dataDir, '--', result.task_id));
   assert.equal(brief.task_id, result.task_id);
   assert.equal(brief.base_version, 1);
+  assert.equal(existsSync(pointer), false);
+
+  const retry = await begin('auto', 'Codex', '--port', String(port), '--request-id', 'stable');
+  assert.match(retry.task_id, /^begin-[0-9a-f]{64}$/);
+  assert.partialDeepStrictEqual(retry, { action: 'error', code: 'DELIVERY_UNCONFIRMED', event_id: 'begin', base_version: 0 });
+  assert.ok(retry.commands[1].endsWith(' -- ' + retry.task_id));
+  assert.equal((await client.get(retry.task_id)).version, 1);
   assert.equal(existsSync(pointer), false);
 });
 
@@ -504,4 +509,23 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   assert.equal(read(codex), ambiguous);
   writeFileSync(config, 'malformed');
   assert.equal(await hook(), '');
+});
+
+test('doctor and status distinguish confirmed request IDs from forged credential-shaped bindings', async t => {
+  const { enable, begin, cli, doctor, endpoint, pointer, dataDir } = await fixture(t);
+  await enable('--agents');
+  const { task_id } = await begin('new', 'tester', '--request-id', 'retryable');
+  assert.match(task_id, /^begin-[0-9a-f]{64}$/);
+  const binding = await doctor();
+  assert.equal(binding.binding.task_id, task_id);
+  assert.ok(binding.commands.some((c: string) => c.endsWith(' -- ' + task_id)));
+  assert.ok((await cli('status', ...endpoint)).includes(task_id));
+  assert.ok((await cli('open', '--task', task_id, ...endpoint)).includes('?task=' + task_id));
+  const token = read(join(dataDir, 'read.token')).trim();
+  writeFileSync(pointer, JSON.stringify({ ...json(pointer), task_id: 'begin-' + token }));
+  for (const command of ['status', 'doctor']) {
+    const output = await cli(command, '--json', ...endpoint);
+    assert.ok(!output.includes(token), 'diagnostic output exposed a credential');
+    assert.equal(JSON.parse(output).binding.task_id, null);
+  }
 });

@@ -1,10 +1,15 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import type { Receipt, StoredEvent, TaskState, TaskSummary } from '../web/types.js';
 
@@ -21,10 +26,63 @@ interface Health {
   started_at: string;
   version: string;
   build: string;
+  read_auth: boolean;
+  auth_v: number;
+  privacy_policy: string;
 }
 
-export function readToken(dataDir: string) {
-  return readFileSync(join(dataDir, 'write.token'), 'utf8').trim();
+export const scopes = ['read', 'report', 'admin'] as const;
+export type Scope = typeof scopes[number];
+
+export function readToken(dataDir: string, scope: Scope) {
+  return readFileSync(join(dataDir, scope + '.token'), 'utf8').trim();
+}
+
+export function bearer(dataDir: string, scope: Scope) {
+  return { authorization: 'Bearer ' + readToken(dataDir, scope) };
+}
+
+// Pre-existing legacy files need a private parent *before* the first launch.
+export function privateTempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-private-'));
+  if (process.platform === 'win32') {
+    const opts = { windowsHide: true, encoding: 'utf8' } as const;
+    const user = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], opts).match(/S-1-[0-9-]+/)?.[0];
+    if (!user) throw new Error('Missing fixture owner');
+    execFileSync('icacls.exe', [dir, '/inheritance:r', '/grant:r', '*' + user + ':(OI)(CI)F'], opts);
+  }
+  return dir;
+}
+
+// Fault-injection relays stand in for the daemon. Its proof is bound to the
+// relay's own port, and every subsequent Bearer must use that same socket.
+const verified = new WeakMap<IncomingMessage['socket'], string>();
+export function relayProof(req: IncomingMessage, res: ServerResponse, dir: string) {
+  const url = new URL(req.url!, 'http://127.0.0.1');
+  if (url.pathname !== '/api/auth/proof') {
+    if (req.headers.authorization && verified.get(req.socket) !== req.headers.authorization) {
+      throw new Error('Native client sent an unverified credential');
+    }
+    return false;
+  }
+  const scope = scopes.find(value => value === url.searchParams.get('scope'));
+  const nonce = url.searchParams.get('nonce');
+  if (!scope || !nonce || !/^[0-9a-f]{32}$/.test(nonce) || req.headers.authorization) {
+    throw new Error('Invalid client proof challenge');
+  }
+  const token = readToken(dir, scope);
+  const proof = createHmac('sha256', token).update(`sitrepd-v2-proof:${scope}:${nonce}:${req.socket.localPort}`).digest('hex');
+  verified.set(req.socket, 'Bearer ' + token);
+  res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ proof }));
+  return true;
+}
+
+export function forward(req: IncomingMessage, backend: TestClient, body?: string) {
+  return fetch(backend.url.slice(0, -1) + req.url, {
+    method: req.method, body, redirect: 'error',
+    headers: { ...(req.headers.authorization && { authorization: req.headers.authorization }),
+      ...(body && { 'content-type': 'application/json' }) },
+  });
 }
 
 function base(port: number) {
@@ -34,8 +92,9 @@ function base(port: number) {
 
 export async function getHealth({ port, dataDir }: Endpoint): Promise<Health | null> {
   try {
-    const response = await fetch(base(port) + 'api/health', {
-      signal: AbortSignal.timeout(5000), redirect: 'error', headers: { connection: 'close' },
+    const response = await fetch(base(port) + 'api/health/full', {
+      signal: AbortSignal.timeout(5000), redirect: 'error',
+      headers: { connection: 'close', ...(existsSync(join(dataDir, 'read.token')) && bearer(dataDir, 'read')) },
     });
     const health: Health = await response.json();
     if (!response.ok || !health.ok || health.data_dir !== dataDir || health.port !== port) {
@@ -73,10 +132,9 @@ export class TestClient {
   private async request<T>(path: string, event?: object): Promise<T> {
     const response = await fetch(this.url + path, {
       signal: AbortSignal.timeout(15000), redirect: 'error',
-      ...(event && {
-        method: 'POST', body: JSON.stringify(event),
-        headers: { authorization: 'Bearer ' + readToken(this.endpoint.dataDir), 'content-type': 'application/json' },
-      }),
+      headers: event ? { ...bearer(this.endpoint.dataDir, 'report'), 'content-type': 'application/json' }
+        : bearer(this.endpoint.dataDir, 'read'),
+      ...(event && { method: 'POST', body: JSON.stringify(event) }),
     });
     const body = await response.json();
     if (!response.ok) {
@@ -104,24 +162,55 @@ export async function freePort() {
   await once(probe, 'listening');
   const address = probe.address();
   await new Promise<void>(resolve => probe.close(() => resolve()));
-  if (!address || typeof address === 'string') throw new Error('Missing port');
+  if (!address || typeof address === 'string' || address.port === 4317) throw new Error('Missing isolated port');
   return address.port;
 }
 
-export async function startService(options: { dataDir: string; port?: number; demo?: boolean; staleSeconds?: number }) {
-  const { dataDir, demo, staleSeconds = 1800 } = options;
+// Run the built executable as an independent user with no model keys.
+export async function launch(t: TestContext, demo: false | 'zh' | 'en' | 'unseeded') {
+  const dir = await mkdtemp(join(tmpdir(), 'sitrepd cli-'));
+  const env = isolatedEnv(dir);
+  const port = String(await freePort());
+
+  const args = demo ? ['serve', '--temp', '--demo'] : ['--data-dir', dir];
+  const seeded = demo && demo !== 'unseeded';
+  if (seeded) args.push('--seed');
+  if (demo === 'en') args.push('--lang', 'en');
+  const child = spawn(executable, [...args, '--port', port], {
+    env, windowsHide: true, timeout: 120_000,
+  });
+  const stopped = once(child, 'close');
+  t.after(async () => {
+    child.kill();
+    await stopped;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: child.stdout });
+  const output: string[] = [];
+  for await (const line of lines) {
+    output.push(line);
+    if (seeded ? /^(已回放全部|Replayed all)/.test(line) : line.startsWith('数据目录')) break;
+  }
+  const dataDir = output.find(line => line.startsWith('数据目录'))?.slice('数据目录'.length).trim();
+  if (!dataDir) throw new Error('Server exited before reporting its data directory');
+  return { port, dataDir, env, output, url: 'http://127.0.0.1:' + port };
+}
+
+export type ServiceOptions = { demo?: boolean; staleSeconds?: number; privacy?: 'minimal' | 'standard' | 'strict' };
+export async function startService(options: { dataDir: string; port?: number } & ServiceOptions) {
+  const { dataDir, demo, privacy, staleSeconds = 1800 } = options;
   const port = options.port || await freePort();
   base(port);
-  await mkdir(dataDir, { recursive: true });
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const child = spawn(executable, ['serve', '--data-dir', dataDir, '--port', String(port),
-    '--stale-seconds', String(staleSeconds), ...(demo ? ['--demo'] : [])], {
+    '--stale-seconds', String(staleSeconds), ...(demo ? ['--demo'] : []), ...(privacy ? ['--privacy', privacy] : [])], {
     cwd: dataDir, windowsHide: true, env: isolatedEnv(dataDir),
   });
   const stopped = once(child, 'close');
   let error = '';
   child.stderr.on('data', chunk => { error += chunk; });
   await Promise.race([once(child.stdout, 'data'), stopped.then(() => { throw new Error(error || 'Server exited'); })]);
-  return { port, pid: child.pid!, async close() {
+  return { port, pid: child.pid!, stderr: () => error, async close() {
     child.kill();
     await stopped;
     // Windows TerminateProcess cannot run a signal handler. Recover the

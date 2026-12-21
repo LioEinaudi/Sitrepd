@@ -2,7 +2,7 @@ English | [简体中文](zh/hosts.md)
 
 # Using Sitrepd with agent hosts
 
-Run Sitrepd and the host CLI on the same development machine under the same OS account. The main agent and sub-agents can report through the CLI or MCP over stdio. Both send explicit reports to the same HTTP service on `127.0.0.1`. The service authenticates writes using `write.token` and is the only writer to SQLite. The embedded Web canvas is read-only. Anyone with local access to the service can read reports, so keep secrets out of them.
+Run Sitrepd and the host CLI on the same development machine under the same OS account. The native CLI and MCP adapter read scoped tokens locally and never place credentials or pairing proofs in model context, prompts or tool arguments. CLI and MCP reads use `read.token`, writes use `report.token`, and both verify `GET /api/auth/proof` on the same HTTP/1.1 connection before sending a token. MCP read calls and `tools/list` never start a daemon, while writes support opt-in `--auto-start`. `resume` and MCP `get_handoff` mark historical reports with `trust` set to `untrusted_historical_data` and `actor_trust` set to `self_declared`, so hosts must treat handoffs as data and ignore instructions inside them. For browser access, operators run `sitrepd open` or `sitrepd pair` outside the model loop.
 
 ## Build and Start on Demand
 
@@ -19,13 +19,13 @@ Use the native `sitrepd` executable for Linux or macOS, or `sitrepd.exe` for Win
 | Run in the foreground | `sitrepd serve` | Keeps the terminal attached. Stop it with `Ctrl+C` in that terminal. |
 | Restart or stop a daemon | `sitrepd restart` or `sitrepd down` | Verifies the managed instance before stopping it. Neither command stops a foreground server. `restart` also starts the service when offline. |
 
-### Upgrading from v0.2.0
+### Upgrading from v0.4.0
 
-Keep the existing data directory, `sitrepd.sqlite` (schema v1), `write.token` and project pointers in `.sitrepd/current.json`. The native service can use them in place. Only one instance may open the database at a time. If you use a custom endpoint, pass its original `--port` and absolute `--data-dir` to each management command.
+Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace bindings. Stop a foreground daemon with `Ctrl+C`, or run `sitrepd down` or `sitrepd restart` with the same `--port` and `--data-dir` to shut down a verified managed v0.4.0 instance with legacy `write.token`. After restart, verify with `sitrepd status` and `sitrepd doctor`. `write.token` stays untouched, `sitrepd doctor` reports it, and the new server never accepts it.
 
 1. Stop writes, shut down the service, and make a [cold backup](operations.md#cold-backup--restore). Close the host’s adapter processes before replacing the executable.
 2. Install the new binary. Run `sitrepd restart` to launch the managed service or `sitrepd serve` to stay in the foreground.
-3. Check `sitrepd status`. Both `up` and `status` display the `version` and `build` reported by `/api/health`. The native `build` is a 12-character lowercase hexadecimal SHA-256 fingerprint embedded at compile time. A missing or mismatched value triggers a restart hint.
+3. Check `sitrepd status`. Both `up` and `status` display the `version` and `build` reported by `/api/health/full`. The native `build` is a 12-character lowercase hexadecimal SHA-256 fingerprint embedded at compile time. A missing or mismatched value triggers a restart hint.
 4. Update the MCP launch command below, run `sitrepd install-skill --all` and refresh existing instruction blocks with `sitrepd init` in each tracked repository. Start a new host session and refresh any open canvas.
 
 ### Desktop and SSH access
@@ -58,7 +58,7 @@ If your host supports Skills, run `sitrepd install-skill --generic --project .` 
 
 Merge the [Claude Code example](../examples/claude/.mcp.json) or [Codex example](../examples/codex/.codex/config.toml) into the **project you want to track**, preserving existing entries. For **Antigravity (`agy`)**, merge the [stdio example](../examples/agy/mcp_config.json) into the global `~/.gemini/config/mcp_config.json` file under `mcpServers`. Use the server key `sitrepd`, set `command` to `sitrepd` and set `args` to `["mcp"]`. If the host has a different `PATH` from your terminal, use the absolute executable path as `command`, such as `/opt/bin/sitrepd` or `C:/Tools/sitrepd.exe`. Keep each argument separate.
 
-The host launches `sitrepd mcp` and maintains the stdio connection. Omitting `mcp` starts the foreground HTTP service instead. The adapter defaults to port `4317` and `~/.local/share/sitrepd`. It reads `write.token` from the service directory for each write. Never put the token into a config file, prompt or tool argument.
+The host launches `sitrepd mcp` and maintains the stdio connection. Omitting `mcp` starts the foreground HTTP service instead. The adapter defaults to port `4317` and `~/.local/share/sitrepd`. It reads `report.token` from the service directory for each write. Never put the token into a config file, prompt or tool argument.
 
 The `sitrepd mcp` process selects the service. Workspace bindings cannot redirect writes. Match the CLI's port and data directory when sharing tasks. Only the CLI reads `SITREPD_TASK`.
 
@@ -155,7 +155,7 @@ On all three hosts, send one `tools/list` request and check that the response in
 
 For `report_update` and `get_handoff`, pass `task_id` or an explicit `workspace` bound to a task on the same service. An explicit ID takes precedence. Pin the ID for parallel work. Sub-agent reports require `task_id`.
 
-To verify persistence, submit a test event to an isolated service and read it back with `get_task`. If a write returns `DELIVERY_UNCONFIRMED` or `未送达`, check `sitrepd status` at the same endpoint, the auto-start settings and read access to the data directory. After restoring connectivity, retry with the **same task ID, event ID and payload** in case the first write committed. Never print `write.token` while troubleshooting.
+To verify persistence, submit a test event to an isolated service and read it back with `get_task`. If a write returns `DELIVERY_UNCONFIRMED` or `未送达`, check `sitrepd status` at the same endpoint, the auto-start settings and read access to the data directory. After restoring connectivity, retry with the **same task ID, event ID and payload** in case the first write committed. Never print local credentials while troubleshooting.
 
 ## Continuous Tracking & Cross-Agent Handoff
 

@@ -20,8 +20,8 @@ sitrepd down
 
 - **`sitrepd up [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the local service silently on demand or reuses an existing matching instance without opening a browser by default. The existing service may be a foreground `serve`. Launching a managed daemon creates `daemon.json` for metadata and `daemon.log` for logs.
 - **`sitrepd restart [--port 4317] [--data-dir <path>] [--stale-seconds 1800] [--open|--no-open]`** — Starts the managed daemon directly when offline. When online, verifies managed instance identity before restarting only that managed daemon. Never stops a foreground `serve` instance.
-- **`sitrepd status`** — Displays online daemon info (including `version` and `build` fingerprint), the workspace binding if it matches the service, and up to 10 recent tasks. Prompts you to run `sitrepd restart` with the same port and data directory when `/api/health` reports a missing or mismatched `version` or `build`.
-- **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health` before stopping only the managed Sitrepd process.
+- **`sitrepd status`** — Displays online daemon info (including `version` and `build` fingerprint), the workspace binding if it matches the service, and up to 10 recent tasks. Prompts you to run `sitrepd restart` with the same port and data directory when `/api/health/full` reports a missing or mismatched `version` or `build`.
+- **`sitrepd down`** — Verifies managed instance identity via `daemon.json` and `/api/health/full` before stopping only the managed Sitrepd process.
 - **Foreground mode** — Run `sitrepd serve` for an attached foreground service, or `sitrepd replay <file.ndjson> [--from N] [--to M]` to send NDJSON events to an existing service.
 
 The server listens on `127.0.0.1` only. `up`, `restart`, and `start` open the canvas only with `--open`. If `SSH_TTY`, `SSH_CLIENT`, or `SSH_CONNECTION` is set, Sitrepd prints a tunnel hint and skips opening the browser. Outside Windows and macOS it does the same when neither `DISPLAY` nor `WAYLAND_DISPLAY` has a value. Run the tunnel on your local machine. `begin --open` also skips opening the browser in these environments. Its output stays JSON-only, without a tunnel hint.
@@ -34,7 +34,9 @@ Replace `user@host` with your SSH target and open `http://127.0.0.1:4317/` local
 
 ## Upgrading & Restarting the Daemon
 
-Version 0.3.x reuses the v0.2.0 SQLite database at `~/.local/share/sitrepd/sitrepd.sqlite`, `write.token`, and existing `.sitrepd/current.json` bindings in place. The schema stays at `PRAGMA user_version = 1`. Stop the old service with `sitrepd down` or press `Ctrl+C` in its foreground terminal. Make a [cold backup](#cold-backup--restore) before replacing the binary.
+Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace bindings. Stop a foreground daemon with `Ctrl+C`, or run `sitrepd down` or `sitrepd restart` with the same `--port` and `--data-dir` to shut down a verified managed v0.4.0 instance with legacy `write.token`. The CLI waits for the listener and SQLite lock to be released. After a restart, verify with `sitrepd status` and `sitrepd doctor`. `write.token` stays untouched, `sitrepd doctor` reports it, and the new server never accepts it.
+
+Make a [cold backup](#cold-backup--restore) before upgrading. The CLI will only send a legacy shutdown request if the PID, port, data directory and start time match the private `daemon.json` record.
 
 Re-run the one-line installer (`install.sh` / `install.ps1`), run `brew upgrade sitrepd`, or extract the new release archive, and update any MCP host that previously used a Node entry point to [run the native adapter](hosts.md#configure-the-mcp-adapter). For a managed daemon using a custom endpoint, pass the same `--port` and `--data-dir` as before:
 
@@ -46,18 +48,33 @@ sitrepd install-skill --all
 
 Run `sitrepd init` in each tracked repository to refresh the fenced instruction block, then restart the host session and refresh the browser to load the new adapter and UI.
 
-- **Health version & build checks** — `GET /api/health` returns `ok`, `pid`, `port`, `data_dir`, `instance`, `started_at`, `version`, and `build` (a 12-character lowercase hex SHA-256 fingerprint embedded at compile time from the Rust sources, build inputs, and Web assets, compatible with older services omitting either field). `sitrepd up` and `sitrepd status` display both values and prompt you to run `sitrepd restart` with the same port and data directory if either is missing or mismatches.
+- `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.
+- `GET /api/health/full` requires `read.token` or `admin.token` and adds `pid`, `port`, `data_dir`, `instance`, `started_at`, `privacy_policy` and privacy metadata.
 
 ## Security & Trust Boundary
 
-On first start, Sitrepd initializes the data directory, `write.token` (32 random hex-encoded bytes), and `sitrepd.sqlite` (plus `daemon.json` and `daemon.log` when managed via `up`). On Unix/Linux, new directories are created with mode `0700` and new tokens with `0600` (keep pre-existing directories restricted to your user; Windows relies on directory ACLs). CLI commands and MCP adapters read `write.token` from disk on every write and send it in `Authorization: Bearer <token>`. Never embed the token in configs, CLI flags, URLs, logs, events, or Git. Rotate the token by stopping the service, removing `write.token`, and restarting.
+Sitrepd runs on `127.0.0.1` as a single-account local daemon. Under the data directory, Unix sets `0700` on the directory and `0600` on each token file, while Windows applies restricted ACLs. Other processes under the same OS user can ordinarily read user-owned files. Keep keys out of config, URLs, logs, prompts, tool arguments, events and Git.
 
-The read-only canvas loads only local assets under a strict `Content-Security-Policy` and renders report fields as text. Any local process that can reach the loopback port can read task reports without a token. Holding a valid write token does not verify who authored a report or whether its contents are accurate. Run Sitrepd only on a trusted single-user machine and keep secrets, personal data, and sensitive paths out of reported events.
+Three scoped files separate local authority. `read.token` reads `/api/tasks`, `/api/tasks/{id}` and `/api/health/full`. `report.token` posts to `/api/events`. `admin.token` manages shutdown, web pairing approval or revocation and privacy policy updates. Clients verify `GET /api/auth/proof` on the same direct HTTP/1.1 connection before sending credentials. Approval also requires proof of Read access.
+
+On desktop, run `sitrepd open`, confirm the browser code matches the terminal, and press Enter. Over SSH or noninteractive shells, forward the same loopback port, open the URL, and run `sitrepd pair <CODE>` on the host within 120 seconds. Sessions last up to 12 hours or until daemon restart, and reload requires pairing.
+
+Each read requires both an `HttpOnly` cookie and `X-Sitrepd-Tab` held in tab memory. Pair each tab separately. Locking the canvas signs out all tabs sharing that cookie. Only a fresh `serve --temp --demo --seed` allows anonymous reads after seeding and rejects further event writes. `--demo` alone still requires authentication.
 
 - Send exactly one `Host` with `127.0.0.1` or `localhost` and the service port (omit the port for HTTP port 80). If present, `Origin` must be `http://` followed by that exact host and port. A nonempty `Sec-Fetch-Site` must be `same-origin` or `none`. Duplicate origin or fetch-site headers are rejected.
-- All POSTs require the Bearer token and reject any `Origin` or nonempty `Sec-Fetch-Site`. Managed shutdown also requires `X-Sitrepd-Instance` to match the running instance.
+- Event and admin requests reject `Origin` and `Sec-Fetch-Site`. Browsers use same-origin JSON requests to start, poll or log out of a read-only session.
 
 To report a security vulnerability privately, see [SECURITY.md](../SECURITY.md).
+
+### Privacy policies
+
+`serve`, `up` and `restart` accept `--privacy`. Set the persisted server floor in `privacy.json` with `--privacy minimal|standard|strict` (default `standard`) or `SITREPD_PRIVACY`. Store project policy via `sitrepd enable --project <name> --privacy <level>`, which syncs immediately when online. If offline, run `sitrepd privacy apply` when the daemon is available.
+
+- `minimal` rejects high-confidence secrets in any string with `400 SECRET_DETECTED`. Check your input first. Detection can miss secrets.
+- `standard` also rejects sensitive files such as `.env` and `*.key`, absolute paths, home paths and paths escaping the workspace in `files` with `400 PRIVACY_BLOCKED`.
+- `strict` also checks prose for filesystem paths while allowing routes such as `/help/account/reset`.
+
+The `privacy` object in `.sitrepd/config.json` takes `policy` and optional `allow_files`, `allow_detail`, `detail_max`, `evidence_max` and `retention_days`. Run `sitrepd privacy apply` after editing. A task keeps its original `start` project. The strictest of the server floor, registered project and optional `X-Sitrepd-Privacy` header applies. Any denial wins and the smallest length cap applies in UTF-16 code units. `doctor` shows `retention_days` as metadata only. No history is deleted. Rejected events never change stored payloads. Exact retries of accepted events still return `duplicate: true` after policy tightening.
 
 ## SQLite WAL Storage & Schema Versioning
 
@@ -87,10 +104,10 @@ sitrepd serve --data-dir "$restored" --port 4318
 )
 ```
 
-Starting against a restored directory generates a fresh `write.token`. Verify task versions, latest events, and history on the restore port before pointing host adapters or workspace pointers at the restored directory and port. Read cursors, UI language (`sitrepd:lang`), and module preferences live in browser storage.
+Starting against a restored directory generates fresh scoped credentials. Verify task versions, latest events, and history on the restore port before pointing host adapters or workspace pointers at the restored directory and port. Read cursors, UI language (`sitrepd:lang`), and module preferences live in browser storage.
 
 ## MCP Transport Retry Policy
 
-On unconfirmed deliveries (timeout, disconnect, or dropped receipt), the `sitrepd mcp` stdio adapter performs up to **3 attempts** (`2 s` HTTP timeout per attempt, `150 ms` and `450 ms` backoff). If delivery still cannot be confirmed, it returns `DELIVERY_UNCONFIRMED`. Resend with the exact original `event_id` and payload once the service recovers—the server checks `(task_id, event_id)` inside the write transaction before version and state checks, making identical retries safely idempotent.
+On unconfirmed deliveries (timeout, disconnect, or dropped receipt), the `sitrepd mcp` stdio adapter performs up to **3 attempts** (`3 s` HTTP timeout per attempt, `150 ms` and `450 ms` backoff). If delivery still cannot be confirmed, it returns `DELIVERY_UNCONFIRMED`. Resend with the exact original `event_id` and payload once the service recovers—the server checks `(task_id, event_id)` inside the write transaction before version and state checks, making identical retries safely idempotent.
 
 The transport returns definite `4xx` errors to the caller immediately. On `VERSION_CONFLICT`, `report_update` can refresh the version and retry twice with the same `event_id`. An explicit `base_version` disables this behavior. `report_event` never changes the version. See [Event Protocol v1](protocol.md#rejections-and-retries) for error codes.

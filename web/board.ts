@@ -81,10 +81,16 @@ export function showEmpty(isLoading: boolean) {
   canvas.show(undefined, 0, true);
   loading = isLoading;
   back.hidden = true;
+  back.replaceChildren();
+  back.removeAttribute('title');
+  back.removeAttribute('aria-label');
   emptyLabels();
   unread.hidden = true;
   unread.onclick = null;
+  unread.replaceChildren();
+  unread.removeAttribute('aria-label');
   byId('silent').hidden = true;
+  byId('silent').replaceChildren();
   byId('modules').replaceChildren();
   taskInfo.replaceChildren();
   empty.hidden = false;

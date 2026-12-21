@@ -20,8 +20,8 @@ sitrepd down
 
 - **`sitrepd up [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 按需静默启动或复用匹配的本地实例（默认不弹窗）。已有实例可以是前台 `serve`。启动托管服务时才生成 `daemon.json` 与 `daemon.log`。
 - **`sitrepd restart [--port 4317] [--data-dir <路径>] [--stale-seconds 1800] [--open|--no-open]`** — 离线时直接启动托管服务。在线时先核验身份，只重启对应的托管服务，不停止前台 `serve` 进程。
-- **`sitrepd status`** — 显示在线服务信息（含 `version` 与 `build` 构建指纹）、匹配当前服务的工作区绑定和最多 10 个近期任务。发现 `/api/health` 的 `version` 或 `build` 缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
-- **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health` 核对身份后，只停止对应的托管 Sitrepd 实例。
+- **`sitrepd status`** — 显示在线服务信息（含 `version` 与 `build` 构建指纹）、匹配当前服务的工作区绑定和最多 10 个近期任务。发现 `/api/health/full` 的 `version` 或 `build` 缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
+- **`sitrepd down`** — 通过 `daemon.json` 和 `/api/health/full` 核对身份后，只停止对应的托管 Sitrepd 实例。
 - **前台运行** — `sitrepd serve` 启动前台服务，`sitrepd replay <文件.ndjson> [--from N] [--to M]` 向已启动的服务回放 NDJSON 事件。
 
 服务仅监听 `127.0.0.1`。`up`、`restart` 和 `start` 加 `--open` 才尝试打开画布。只要设置了 `SSH_TTY`、`SSH_CLIENT` 或 `SSH_CONNECTION`，Sitrepd 就会跳过弹窗并提示端口转发。在 Windows 和 macOS 以外的系统上，如果 `DISPLAY` 和 `WAYLAND_DISPLAY` 都没有值，也会这样处理。请在本地电脑上建立隧道。`begin --open` 同样遵循此限制，标准输出仅返回 JSON，不打印隧道提示。
@@ -34,7 +34,9 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 ## 升级与重启后台服务
 
-v0.3.x 原地复用 v0.2.0 的 `~/.local/share/sitrepd/sitrepd.sqlite`、`write.token` 和工作区 `.sitrepd/current.json`，保持 `PRAGMA user_version = 1`。先用旧版 `sitrepd down` 停服，或在前台服务所在终端按 `Ctrl+C`。做好[停机备份](#停机备份与恢复)后再替换程序。
+从 v0.4.0 升级会复用原有数据目录、SQLite v1 架构和工作区绑定。前台进程请用 `Ctrl+C` 手动停止，受管守护进程请使用相同 `--port` 和 `--data-dir` 执行 `sitrepd down` 或 `sitrepd restart`，以便通过旧版 `write.token` 关闭经校验的 v0.4.0 实例。CLI 会等待端口与 SQLite 锁释放。重启后运行 `sitrepd status` 和 `sitrepd doctor` 检查状态。`write.token` 会保留在磁盘并由 `sitrepd doctor` 报告，新服务端不会接受它。
+
+迁移前请先[停机备份](#停机备份与恢复)。只有健康信息与私有 `daemon.json` 中的 PID、端口、数据目录和启动时间全部一致，CLI 才会向旧实例发送关闭请求。
 
 重新运行一键安装脚本（`install.sh` / `install.ps1`）、执行 `brew upgrade sitrepd` 或手动替换新版压缩包，并将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md#准备-mcp-适配器)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`：
 
@@ -46,18 +48,33 @@ sitrepd install-skill --all
 
 在每个已追踪仓库里运行 `sitrepd init` 更新围栏指令，重启宿主会话并刷新浏览器以加载新版适配器和界面。
 
-- **健康检查版本与指纹校验** — `GET /api/health` 返回 `ok`、`pid`、`port`、`data_dir`、`instance`、`started_at`、`version` 与 `build`（编译时根据 Rust 源码、构建输入与 Web 资源生成的 12 位小写 hex SHA-256 指纹，无 Git 依赖，兼容省略任一字段的旧服务）。`sitrepd up` 和 `sitrepd status` 会同时展示版本和指纹，发现任一缺失或不匹配时，提示使用相同端口和目录执行 `sitrepd restart`。
+- `GET /api/health` 为公开接口，仅返回 `ok`、`version`、`build`、`demo`、`auth_v`（`2`）和 `read_auth`。
+- `GET /api/health/full` 需要 `read.token` 或 `admin.token`，额外返回 `pid`、`port`、`data_dir`、`instance`、`started_at`、`privacy_policy` 和隐私元数据。
 
 ## 安全与信任边界
 
-首次启动创建数据目录、`write.token`（32 个随机字节编码为 64 个十六进制字符）和 `sitrepd.sqlite`（使用 `up` 托管时额外生成 `daemon.json` 与 `daemon.log`）。Unix/Linux 下新目录权限为 `0700`，新凭据为 `0600`（使用已有目录时请保证仅当前用户可访问，Windows 依赖目录 ACL）。CLI 与 MCP 适配器每次写入时从磁盘读取 `write.token` 并通过 `Authorization: Bearer <token>` 发送，切勿将凭据放入配置文件、命令行参数、URL、日志、事件或 Git 仓库。停服后移除 `write.token` 再重启即可轮换凭据。
+Sitrepd 作为单账户本地守护进程运行在 `127.0.0.1`。数据目录在 Unix 下使用 `0700` 权限，各令牌文件独立使用 `0600` 权限，Windows 下应用受限 ACL。同一操作系统用户下的其他进程通常可读取用户自有文件。请勿将密钥写入配置、URL、日志、提示词、工具参数、事件或 Git。
 
-只读画布采用严格的 `Content-Security-Policy`，仅加载本机资源，简报字段按纯文本渲染。任何能访问本地回环端口的进程都无需令牌即可读取任务简报。持有有效写入令牌也不能验证报告的真实作者或内容准确性。请仅在受信任的单用户机器上运行 Sitrepd，并避免在上报内容中包含密钥、个人数据和敏感路径。
+每种操作使用独立凭据。`read.token` 读取 `/api/tasks`、`/api/tasks/{id}` 和 `/api/health/full`。`report.token` 仅可向 `/api/events` 提交事件。`admin.token` 管理关闭服务、Web 配对审批与吊销以及隐私策略更新。客户端会在同一条直连 HTTP/1.1 连接上验证 `GET /api/auth/proof` 后再发送凭证。 批准配对还需要 `read.token` 的证明。
+
+桌面端运行 `sitrepd open`，确认浏览器配对码与终端一致后再按 Enter。SSH 或非交互环境下，先转发相同本地回环端口并打开链接，再在服务主机上于 120 秒内执行 `sitrepd pair <CODE>`。会话最长持续 12 小时或在守护进程重启后失效，刷新页面需重新配对。
+
+浏览器用 `HttpOnly` 会话 Cookie 和仅存于标签页内存的 `X-Sitrepd-Tab` 共同读取数据。各标签页需分别配对。锁定画布会让共享该 Cookie 的所有标签页退出登录。只有全新的 `serve --temp --demo --seed` 在示例加载完成后允许匿名读取，随后拒绝事件写入。单独的 `--demo` 仍需认证。
 
 - `Host` 必须有且仅有一个，值为 `127.0.0.1` 或 `localhost` 加服务端口（HTTP 端口为 80 时省略端口）。若有 `Origin`，必须为 `http://` 加上完整的 `Host` 值。非空 `Sec-Fetch-Site` 只接受 `same-origin` 或 `none`。这两个请求头均不得重复。
-- 所有 POST 请求都必须带 Bearer 令牌，且不得带 `Origin` 或非空 `Sec-Fetch-Site`。关闭托管服务还须提供与当前实例匹配的 `X-Sitrepd-Instance`。
+- 写入事件、管理服务或策略时，服务拒绝带 `Origin` 或 `Sec-Fetch-Site` 的请求。浏览器仅可通过同源 JSON 请求开始、轮询或注销配对。
 
 如发现安全漏洞，请按 [SECURITY.md](../../SECURITY.md) 私密上报。
+
+### 隐私策略
+
+`serve`、`up` 和 `restart` 支持 `--privacy`。通过 `--privacy minimal|standard|strict`（默认 `standard`）或 `SITREPD_PRIVACY` 设置持久化在 `privacy.json` 中的服务端下限。使用 `sitrepd enable --project <name> --privacy <level>` 保存项目策略，守护进程离线时可在恢复在线后运行 `sitrepd privacy apply` 同步。
+
+- `minimal` 检查所有字符串中的高置信度凭据和密钥，命中时返回 `400 SECRET_DETECTED`。规则可能漏报，请在提交前自行检查。
+- `standard` 还会拒绝 `files` 中的敏感文件（如 `.env`、`*.key`）、绝对路径、主目录和越界路径，返回 `400 PRIVACY_BLOCKED`。
+- `strict` 还会检查正文中的系统路径，允许 `/help/account/reset` 等网页路由。
+
+在 `.sitrepd/config.json` 的 `privacy` 对象中设置 `policy`，可选 `allow_files`、`allow_detail`、`detail_max`、`evidence_max` 和 `retention_days`。编辑后运行 `sitrepd privacy apply`。项目由任务首次 `start` 确定。服务端、已登记项目和可选 `X-Sitrepd-Privacy` 请求头中最严格的规则生效。任一规则禁用字段即禁用，长度上限按 UTF-16 码元取最小值。`retention_days` 仅供 `doctor` 展示，不删除历史。服务拒绝违规事件，不改写原文。策略收紧后，原样重试已提交事件仍返回 `duplicate: true`。
 
 ## SQLite WAL 存储与版本控制
 
@@ -86,10 +103,10 @@ sitrepd serve --data-dir "$restored" --port 4318
 )
 ```
 
-针对恢复目录启动服务会自动生成新的 `write.token`。先在恢复端口核对任务版本、最后一条简报和关联历史，再将宿主适配器或工作区指针指向恢复后的目录与端口。已读游标、界面语言（`sitrepd:lang`）和模块偏好保存在浏览器本地存储中。
+针对恢复目录启动服务会自动生成新的分权凭据。先在恢复端口核对任务版本、最后一条简报和关联历史，再将宿主适配器或工作区指针指向恢复后的目录与端口。已读游标、界面语言（`sitrepd:lang`）和模块偏好保存在浏览器本地存储中。
 
 ## MCP 传输重试策略
 
-遇到无法确认投递的情况（超时、断线或回执丢失）时，`sitrepd mcp` stdio 适配器最多尝试 **3 次**（每次 HTTP 超时 2 秒，退避间隔 150 毫秒与 450 毫秒）。仍无法确认时返回 `DELIVERY_UNCONFIRMED`。服务恢复后请按完全相同的 `event_id` 与载荷重发——服务端在写入事务内优先按 `(task_id, event_id)` 查重，确保原样重试幂等安全。
+遇到无法确认投递的情况（超时、断线或回执丢失）时，`sitrepd mcp` stdio 适配器最多尝试 **3 次**（每次 HTTP 超时 3 秒，退避间隔 150 毫秒与 450 毫秒）。仍无法确认时返回 `DELIVERY_UNCONFIRMED`。服务恢复后请按完全相同的 `event_id` 与载荷重发——服务端在写入事务内优先按 `(task_id, event_id)` 查重，确保原样重试幂等安全。
 
 传输层会立即返回明确的 `4xx` 拒绝。遇到 `VERSION_CONFLICT` 时，`report_update` 会沿用原 `event_id`，刷新版本后最多重试两次。显式传入 `base_version` 时禁用此行为。`report_event` 从不自动换版本。完整错误码见[事件协议 v1](./protocol.md#拒绝与重试)。

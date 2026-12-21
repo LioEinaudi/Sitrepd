@@ -59,7 +59,7 @@ Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 
 - **可逆的精简视图** — L2 将重复进展折叠成组，预览最新标题。点击展开，或切换到「完整」查看全部事件。
 - **并行协作** — 用 `--task` 固定任务，配对使用 `--subagent` 和 `--parent` 将子代理连到派发节点。主 Agent 汇总采纳结果。
 - **纯 Agent 主动结构化上报** — 通过 CLI 或 MCP stdio 提交严格符合 v1 协议的事件，没有隐藏后台监控，也不猜测状态。
-- **本地优先架构** — 仅监听 `127.0.0.1`，数据存于本地 SQLite（`WAL` + `FULL` 同步），通过本地 `write.token` 校验写入，浏览器端严格只读，零遥测。
+- **本地优先架构** — 仅监听 `127.0.0.1`，数据存于本地 SQLite（`WAL` + `FULL` 同步），通过本地 `report.token` 校验写入，浏览器端严格只读，零遥测。
 - **轻量单文件原生部署** — 单个 Rust 可执行文件（Windows x64 约 10.6 MiB），内嵌 Web 画布、演示样例与 `SKILL.md`，运行无需 Node.js、npm 或 Python。
 
 <a name="先看演示"></a>
@@ -146,7 +146,7 @@ flowchart LR
   Client -.->|"CLI resume --compact"| Agents
 ```
 
-每个数据目录由一个本机 HTTP 服务管理。服务将数据写入 SQLite（默认路径 `~/.local/share/sitrepd/sitrepd.sqlite`），通过 `write.token` 校验写入请求。只读画布从本机加载资源，其他本机进程无需令牌即可读取任务数据。使用远程开发机时，通过 SSH 隧道访问（`ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`），服务仍只监听回环地址。
+Sitrepd 在本地 `127.0.0.1` 运行，通过数据目录下权限受限的 `read.token`、`report.token` 和 `admin.token` 隔离本地权限。CLI、回放和 MCP 客户端会在同一条 HTTP/1.1 连接上校验 `GET /api/auth/proof` 后再发送凭证，避免令牌进入 URL、日志或模型上下文。浏览器通过 `sitrepd open` 或 `sitrepd pair` 建立只读会话，并同时绑定 `HttpOnly` Cookie 与内存中的 `X-Sitrepd-Tab`，可配置的隐私规则会在入库前拦截识别出的密钥和敏感路径。 远程访问请使用 [SSH 隧道](operations.md#托管守护进程与-ssh-隧道)。
 
 ## 文档导航
 

@@ -136,6 +136,18 @@ impl<'a> Request<'a> {
     }
 }
 
+// Only these error actions carry an ID from a locally built start or a
+// successful, identity-checked task read. Other IDs can be pointer input.
+pub(crate) fn verified_error_id(out: &Value) -> Option<&str> {
+    if out["action"] == "requires_terminal"
+        || (out["action"] == "error" && out["code"] == "DELIVERY_UNCONFIRMED")
+    {
+        out["task_id"].as_str()
+    } else {
+        None
+    }
+}
+
 fn task_id(root: &Path, request: Option<&str>) -> String {
     if let Some(key) = request {
         let mut hash = Sha256::new();
@@ -309,7 +321,9 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 "The binding points to another service. Verify the endpoint before untracking.",
                 root,
             );
-            result["task_id"] = json!(p.task_id);
+            if !crate::security::unsafe_diagnostic(&p.task_id) {
+                result["task_id"] = json!(p.task_id);
+            }
             return Ok(result);
         }
     } else if matches!(intent, "continue" | "follow-up") {
@@ -336,7 +350,9 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                     "Verify the service and task ID. Untrack only if the binding is obsolete.",
                     root,
                 );
-                result["task_id"] = json!(p.task_id);
+                if !crate::security::unsafe_diagnostic(&p.task_id) {
+                    result["task_id"] = json!(p.task_id);
+                }
                 result["commands"]
                     .as_array_mut()
                     .unwrap()
@@ -377,7 +393,10 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         }
         if intent == "follow-up" {
             event["parent_task"] = json!(p.task_id);
-            if event.get("project").is_none() && current["project"].is_string() {
+            if event.get("project").is_none()
+                && current["project"].is_string()
+                && config.as_ref().is_none_or(|c| c.privacy.is_none())
+            {
                 event["project"] = current["project"].clone();
             }
         }
@@ -502,6 +521,14 @@ pub async fn run(args: &[String]) -> Result<()> {
     let out = execute(req, &root, Service::Cli(&options))
         .await
         .unwrap_or_else(|e| problem("error", &e.to_string(), &root));
+    if out["action"] == "error"
+        && crate::security::auth::any_string(&out, &|s| {
+            crate::security::unsafe_task_diagnostic(s, verified_error_id(&out))
+        })
+    {
+        println!("{}", response("error"));
+        return Ok(());
+    }
     println!("{out}");
     if open && let Some(url) = out["handoff"]["url"].as_str() {
         daemon::display(url, true, false);

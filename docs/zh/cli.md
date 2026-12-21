@@ -2,7 +2,7 @@
 
 # Sitrepd CLI 参考
 
-CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP 服务（每个数据目录一个服务），并使用 `write.token` 提交写入凭据。CLI 支持通过工作区指针定位目标任务。MCP 的 `report_event` 和 `get_task` 需要显式传入 `task_id`。[任务工具](./protocol.md) `report_update` 和 `get_handoff` 也接受显式指定的 `workspace`，该工作区须已绑定同一服务上的任务。
+CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP 服务（每个数据目录一个服务），并使用 `report.token` 提交写入凭据。CLI 支持通过工作区指针定位目标任务。MCP 的 `report_event` 和 `get_task` 需要显式传入 `task_id`。[任务工具](./protocol.md) `report_update` 和 `get_handoff` 也接受显式指定的 `workspace`，该工作区须已绑定同一服务上的任务。
 
 内置适配器和 `--generic` 的用法见[宿主接入说明](./hosts.md)。守护进程、安全边界与冷备恢复见[运维、安全与持久化](./operations.md)。协议字段与错误码见[事件协议 v1](./protocol.md)。
 
@@ -21,15 +21,46 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
 | `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在用户明确确认结案、验收收尾或开启下个独立大阶段时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
+| `sitrepd open [--task <id>]` / `sitrepd pair <code>` | 打开画布并核对配对码，或批准当前标签页的只读访问 |
+| `sitrepd privacy apply` | 将工作区的隐私设置同步到服务 |
 | `sitrepd serve` / `mcp` | 启动前台 HTTP 服务（演示时加 `--temp --demo --seed [--lang zh\|en]`），或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
 | `sitrepd replay <文件.ndjson> [--from N] [--to M]` | 通过 MCP 向已启动的服务逐行回放。行号从 1 开始，包含首尾两行。回放时禁用适配器自动启动服务的功能 |
+
+### 浏览器配对与隐私策略
+
+在桌面端打开指定任务且不在 URL 中附带凭证，确认配对码一致后再按 Enter。
+
+```bash
+sitrepd open --task task-123
+```
+
+在 SSH 或非交互环境下，于服务主机批准配对码。
+
+```bash
+sitrepd pair K7M-4Q2
+```
+
+通过参数或 `SITREPD_PRIVACY` 设置服务端隐私下限（`minimal`、`standard` 或 `strict`）。
+
+```bash
+sitrepd restart --privacy strict
+```
+
+将项目隐私级别写入 `.sitrepd/config.json`。若守护进程离线，上线后执行同步。
+
+```bash
+sitrepd enable --project App --privacy strict --workspace .
+sitrepd privacy apply --workspace .
+```
+
+示例使用默认端点。自定义服务须在每条命令中指定同一 `--port` 和 `--data-dir`。配对码有效期为 120 秒。未指定项目名时，首次设置项目策略会生成 `workspace-` 开头的项目标识。
 
 ## 项目追踪
 
 项目追踪在最近的 Git 根目录（若不在仓库内则为指定目录）写入 `.sitrepd/config.json`（版本 1，包含 `enabled` 以及可选的 `project`、`port` 和绝对路径 `data_dir`）。每个 worktree 拥有独立的配置与 `.sitrepd/current.json` 绑定，Git 公共目录的 `info/exclude` 会忽略 `/.sitrepd/`。
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
@@ -75,13 +106,14 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 | 服务参数 | 环境变量 | 默认与说明 |
 |---|---|---|
+| `--privacy` | `SITREPD_PRIVACY` | `serve`、`up` 和 `restart` 设置服务端下限，默认 `standard`，也可选 `minimal` 或 `strict`。`enable --privacy` 设置项目偏好。 |
 | `--port` | `SITREPD_PORT` | `4317`，范围 `1–65535`。 |
 | `--data-dir` | `SITREPD_DATA_DIR` | `~/.local/share/sitrepd`，使用专属本机持久目录。 |
 | `--temp` | — | 为 `serve` 新建临时目录，与 `--data-dir` 互斥。退出后目录仍会保留。回放和适配器要使用打印出的实际路径。 |
 | `--stale-seconds` | — | 默认 `1800`，取值为 1 到 2⁵³ − 1 的整数。仅在 `serve`、`up`、`restart` 启动服务时设置静默阈值，复用服务时保持原值。 |
 | `--open` / `--no-open` | — | 用于 `up`、`restart`、`start` 和 `begin`，两者互斥，默认不弹窗。传入 `--open` 才尝试打开画布，[检测到 SSH 或无桌面环境](./operations.md#托管守护进程与-ssh-隧道)时仍不弹窗。 |
 | `--demo` | — | 给本次画布加“模拟数据”标记，手动回放时使用单独的演示目录。 |
-| `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报。 |
+| `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报后才开放匿名读取，并禁止继续写入。 |
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关。 |
 | `--task` | `SITREPD_TASK` | `start` 接受 `--task` 但忽略环境变量。后续上报时 `--task` 优先于该变量。`resume` 和 `brief` 使用位置 ID，不接受 `--task`。只有 CLI 会读取此变量。 |
 | `--auto-start`（`sitrepd mcp`） | `SITREPD_AUTO_START` | 默认关闭。传入该选项或将环境变量设为 `1`，允许 `begin_task`、`report_update` 和 `report_event` 按需启动服务。列出工具和读取任务都不会启动服务。 |

@@ -59,7 +59,7 @@ Sitrepd ships as a single Rust executable with an embedded web UI that turns exp
 - **Condensed view** — L2 groups repeated updates and previews the latest title. Click to expand a group or switch to **Full** to see every event.
 - **Parallel agents** — Pin the task with `--task` and pair `--subagent` with `--parent` to link each branch to the dispatch. The main agent summarizes the adopted results.
 - **Strictly agent-reported events** — Records only explicit structured events under a strict v1 schema over CLI or MCP stdio. No hidden background watchers or inferred status.
-- **Local-first by design** — Binds exclusively to `127.0.0.1`, stores events in local SQLite (`WAL` + `FULL` sync), authenticates writes with a local `write.token`, keeps the browser strictly read-only, and sends zero telemetry.
+- **Local-first by design** — Binds exclusively to `127.0.0.1`, stores events in local SQLite (`WAL` + `FULL` sync), authenticates writes with a local `report.token`, keeps the browser strictly read-only, and sends zero telemetry.
 - **Single native binary** — One self-contained Rust executable (~10.6 MiB on Windows x64) with the Web Canvas, demos, and `SKILL.md` embedded. No Node.js, npm, or Python runtime required.
 
 <a name="quick-demo"></a>
@@ -146,7 +146,7 @@ flowchart LR
   Client -.->|"CLI resume --compact"| Agents
 ```
 
-Each data directory has one local HTTP service. It writes to SQLite (default `~/.local/share/sitrepd/sitrepd.sqlite`) and checks writes against `write.token`. The read-only canvas loads its assets locally. Other local processes can read task data without a token. For a remote host, use an SSH tunnel (`ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`) and keep the service on loopback.
+Sitrepd runs locally on `127.0.0.1` and separates local authority across `read.token`, `report.token` and `admin.token` stored under the data directory with restricted permissions. CLI, replay and MCP clients verify `GET /api/auth/proof` on the same HTTP/1.1 connection before sending a credential, keeping tokens out of URLs, logs and model context. Browser access uses `sitrepd open` or `sitrepd pair` to bind a read-only session to both an `HttpOnly` cookie and an in-memory `X-Sitrepd-Tab` token, while configurable privacy rules reject detected secrets and sensitive paths before storage. For remote access use an [SSH tunnel](docs/operations.md#managed-daemon--ssh-tunneling).
 
 ## Documentation
 

@@ -192,22 +192,6 @@ async fn dispatch(client: &Client, name: &str, args: Value) -> Result<Value> {
     }
 }
 
-// A local proxy can echo the Authorization header in an error. Discard
-// credential-shaped diagnostics without opening the token file on reads.
-fn public_error(app: &AppError) -> Value {
-    if [&app.code, &app.message].iter().any(|s| {
-        s.split(|c: char| !c.is_ascii_hexdigit())
-            .any(|run| run.len() >= 64)
-    }) {
-        return json!({"status":502,"code":"INVALID_RESPONSE","message":"本地服务返回异常错误信息。"});
-    }
-    let mut obj = json!({"status":app.status,"code":app.code,"message":app.message});
-    if let Some(version) = app.version {
-        obj["version"] = version.into();
-    }
-    obj
-}
-
 pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolResult {
     match dispatch(client, name, args).await {
         Ok(mut out) => {
@@ -233,22 +217,27 @@ pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolRe
                     .as_str()
                     .unwrap_or("Follow-up requires a terminal task.");
                 out["error"] = json!({"code":code,"message":message});
-                return CallToolResult::structured_error(out);
+                let verified = begin::verified_error_id(&out).map(str::to_owned);
+                return super::failure(out, verified.as_deref());
             }
             CallToolResult::structured(out)
         }
         Err(err) => {
             // Never serialize an arbitrary I/O error, its context, or a server
             // response body. Preserve retry coordinates for ambiguous writes.
-            let error = if let Some(retry) = err.downcast_ref::<commands::Unconfirmed>() {
+            let retry = err.downcast_ref::<commands::Unconfirmed>();
+            let error = if let Some(retry) = retry {
                 json!({"status":503,"code":"DELIVERY_UNCONFIRMED","message":"请用原 ID 和内容重试。",
                     "task_id":retry.task_id,"event_id":retry.event_id,"base_version":retry.base_version})
             } else if let Some(app) = err.downcast_ref::<AppError>() {
-                public_error(app)
+                super::public_error(app)
             } else {
                 json!({"status":500,"code":"INTERNAL_ERROR","message":"任务操作未完成，请检查工作区与本地服务。"})
             };
-            CallToolResult::structured_error(json!({"error":error}))
+            super::failure(
+                json!({"error":error}),
+                retry.and_then(|e| e.verified_task.as_deref()),
+            )
         }
     }
 }

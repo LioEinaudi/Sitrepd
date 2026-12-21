@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { cliName, executable, startService, TestClient, getHealth, stopDaemon } from './backend.js';
+import { cliName, executable, startService, TestClient, getHealth, stopDaemon, forward, relayProof } from './backend.js';
 
 const run = promisify(execFile);
 
@@ -563,12 +563,12 @@ test('compact progress and answer commands require real input and pin the origin
   }
 });
 
-test('compact refuses to generate a command for an unverified service directory', async t => {
+test('all resume modes reject an unverified service directory', async t => {
   const { cli, report, service, client } = await trackedWorkspace(t);
   try {
     await report('start', '独立任务', '--no-bind', '--task', 'solo', '--next', '继续');
     const port = String(service.port);
-    assert.match(await cli('resume', 'solo', '--port', port), /独立任务/);
+    await assert.rejects(cli('resume', 'solo', '--port', port), /READ_FAILED/);
     await assert.rejects(cli('resume', 'solo', '--compact', '--port', port), /--data-dir/);
     const { handoff_command } = JSON.parse(await report('resume', 'solo', '--compact', '--json'));
     assert.ok(handoff_command.includes(`--port ${port}`));
@@ -769,6 +769,7 @@ test('VERSION_CONFLICT refreshes a legacy phase even when a branch reported last
   const task_id = 'rebase';
   const attempts: (string | undefined)[] = [];
   const relay = createServer(async (req, res) => {
+    if (relayProof(req, res, dataDir)) return;
     const body = req.method === 'POST' ? await text(req) : undefined;
     if (body) {
       const event = JSON.parse(body);
@@ -783,11 +784,9 @@ test('VERSION_CONFLICT refreshes a legacy phase even when a branch reported last
           subagent: 'qa', session: 'branch' });
       }
     }
-    const response = await fetch(client.url.slice(0, -1) + req.url, body ? {
-      method: 'POST', body, headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
-    } : {});
+    const response = await forward(req, client, body);
     const data = await response.json();
-    if (req.url === '/api/health') data.port = port;
+    if (req.url === '/api/health/full') data.port = port;
     res.writeHead(response.status).end(JSON.stringify(data));
   }).listen(0, '127.0.0.1');
   await once(relay, 'listening');
@@ -822,14 +821,12 @@ test('parallel CLI sub-agents rebase rejected versions without dropping or dupli
   let reads = 0;
   let conflicts = 0;
   const relay = createServer(async (req, res) => {
+    if (relayProof(req, res, dataDir)) return;
     const post = req.method === 'POST';
-    const response = await fetch(client.url.slice(0, -1) + req.url, post ? {
-      method: 'POST', body: await text(req),
-      headers: { authorization: req.headers.authorization!, 'content-type': 'application/json' },
-    } : {});
+    const response = await forward(req, client, post ? await text(req) : undefined);
     const data = await response.json();
-    if (req.url === '/api/health') data.port = port;
-    else if (!post) {
+    if (req.url === '/api/health/full') data.port = port;
+    else if (req.url?.startsWith('/api/tasks/')) {
       if (++reads >= agents.length) release();
       await gate;
     } else if (data.error?.code === 'VERSION_CONFLICT') conflicts++;

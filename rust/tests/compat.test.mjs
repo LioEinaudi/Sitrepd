@@ -5,15 +5,14 @@ import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { executable, freePort } from '../../dist/tests/backend.js';
+import { executable, freePort, bearer, readToken, privateTempDir } from '../../dist/tests/backend.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const archive = JSON.parse(readFileSync(join(root, 'tests/fixtures/v0.2.0-fusion.json'), 'utf8'));
@@ -26,13 +25,13 @@ const byId = id => '/api/tasks/' + encodeURIComponent(id);
 const reverseKeys = event => Object.fromEntries(Object.entries(event).reverse());
 
 function sandbox(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'sitrepd-compat-'));
+  const dir = privateTempDir();
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   return dir;
 }
 
 async function serve(dir, action) {
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const port = await freePort();
   assert.notEqual(port, 4317);
   const base = 'http://127.0.0.1:' + port;
@@ -56,9 +55,11 @@ async function serve(dir, action) {
     ]);
     assert.ok(chunk.toString().includes(base));
     ready = true;
-    const token = readFileSync(join(dir, 'write.token'), 'utf8').trim();
+    const token = readToken(dir, 'report');
     const request = async (path, status = 200, options = {}) => {
-      const res = await fetch(base + path, { signal: AbortSignal.timeout(4000), redirect: 'error', ...options });
+      const res = await fetch(base + path, {
+        signal: AbortSignal.timeout(4000), redirect: 'error', headers: bearer(dir, 'read'), ...options,
+      });
       const body = await res.json();
       assert.equal(res.status, status, path + ' ' + (body.error?.code ?? ''));
       assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -70,7 +71,7 @@ async function serve(dir, action) {
       method: 'POST', body: typeof event === 'string' ? event : JSON.stringify(event),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers },
     });
-    const health = await request('/api/health');
+    const health = await request('/api/health/full');
     assert.equal(health.ok, true);
     assert.equal(health.port, port);
     assert.equal(health.data_dir, dir);
@@ -107,7 +108,7 @@ async function serve(dir, action) {
 
 function coldCopy(from, to) {
   assert.equal(existsSync(join(from, 'daemon.json')), false);
-  mkdirSync(to);
+  mkdirSync(to, { mode: 0o700 });
   for (const file of readdirSync(from).filter(name => /^sitrepd\.sqlite(?:-wal|-shm)?$/.test(name))) {
     copyFileSync(join(from, file), join(to, file));
   }
@@ -161,7 +162,7 @@ function normalized(value) {
 // It keeps the original schema text, payload bytes and snapshots at e05/e15.
 // Rebuild a fresh cold database without executing any archived application.
 function restoreArchivedPrefix(dir) {
-  mkdirSync(dir);
+  mkdirSync(dir, { mode: 0o700 });
   inspect(dir, db => {
     assert.equal(archive.user_version, 1);
     db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;');
@@ -255,9 +256,9 @@ function summary(state) {
 }
 
 const errors = {
-  UNAUTHORIZED: '需要有效的写入凭据',
+  UNAUTHORIZED: '需要有效凭据',
+  SECRET_DETECTED: 'sitrepd_credential',
   READ_ONLY: '浏览器只读',
-  BAD_ORIGIN: '不允许跨站访问',
   CONTENT_TYPE: '仅接受 application/json',
   INVALID_JSON: '请提交 UTF-8 JSON',
   PAYLOAD_TOO_LARGE: '单条简报不能超过 16 KiB',
@@ -307,12 +308,12 @@ async function exercise({ get, post, index, token, base }) {
   const start = legacy[0];
   await reject(post(start, 401, { authorization: 'Bearer invalid' }), 'UNAUTHORIZED');
   await reject(post(start, 403, { origin: base }), 'READ_ONLY');
-  await reject(post(start, 403, { 'sec-fetch-site': 'cross-site' }), 'BAD_ORIGIN');
+  await reject(post(start, 403, { 'sec-fetch-site': 'cross-site' }), 'READ_ONLY');
   await reject(post(start, 415, { 'content-type': 'text/plain' }), 'CONTENT_TYPE');
   await reject(post('{', 400), 'INVALID_JSON');
   await reject(post('{"v":1,"text":"\\ud800"}', 400), 'INVALID_JSON');
   await reject(post(' '.repeat(16385), 413), 'PAYLOAD_TOO_LARGE');
-  await reject(post({ ...start, files: [token] }, 400), 'INVALID_EVENT', '请勿在简报中包含写入凭据');
+  await reject(post({ ...start, files: [token] }, 400), 'SECRET_DETECTED');
   await reject(post({ ...start, v: 2 }, 400), 'UNSUPPORTED_VERSION');
   await reject(get('/api/tasks/missing', 404), 'TASK_NOT_FOUND');
   for (const query of ['?x=1', '?after_seq=', '?after_seq=-1', '?after_seq=9007199254740992',

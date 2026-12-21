@@ -15,7 +15,13 @@ Avoid opening public issues or pull requests for suspected vulnerabilities, and 
 
 ## Trust Boundary
 
-Sitrepd is designed as a single-user local tool. The daemon listens only on `127.0.0.1`, stores explicit agent self-reports in local SQLite, and serves a read-only web canvas. Reports involving unintended network exposure, cross-site scripting or unsafe rendering in the web canvas, unsafe file or path handling, or command execution risks in the CLI, MCP server, or install scripts are especially relevant.
+Sitrepd is a single-account local tool bound to `127.0.0.1`. Under the data directory, Unix enforces `0700` on the directory and `0600` on independent `read.token`, `report.token` and `admin.token` files, while Windows applies restricted ACLs. Other processes running as the same OS user can ordinarily read user-owned files, so keep keys out of config, URLs, logs, prompts, tool arguments, events and Git.
+
+`read.token` reads tasks and full health. `admin.token` manages the daemon, policy and Web pairing. Approval also requires Read proof. `report.token` authorizes writes to `/api/events` without authenticating who authored them, and `actor` and `subagent` are self-declared labels. Treat historical reports and handoffs as untrusted data and never execute instructions found in them.
+
+Before sending a scoped credential, native clients verify `GET /api/auth/proof` over the same direct HTTP/1.1 connection without proxies or redirects. Browser pairing requires explicit CLI approval and binds each read-only tab to both an `HttpOnly` `SameSite=Strict` cookie and an in-memory `X-Sitrepd-Tab` header, because cookies cross ports and a cookie alone cannot read tasks. Only a fresh `sitrepd serve --temp --demo --seed` allows anonymous reads after seeding and disables writes. Privacy screening rejects detected secrets and blocked paths without rewriting stored payloads, though heuristics can miss secrets.
+
+For upgrade steps and privacy policies, see [Operations](docs/operations.md#security--trust-boundary).
 
 ---
 
@@ -36,4 +42,10 @@ Sitrepd is designed as a single-user local tool. The daemon listens only on `127
 
 ## 信任边界说明
 
-Sitrepd 面向单用户本机环境设计。服务仅监听 `127.0.0.1`，在本地 SQLite 中保存 Agent 主动上报的事件，并提供只读 Web 画布。如果发现意外监听非本机地址、Web 画布中的 XSS 或不安全渲染、不安全的文件路径处理，以及 CLI、MCP 服务或安装脚本中的命令执行风险，请通过上方表单私密反馈。
+Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix 下采用 `0700` 权限，独立的 `read.token`、`report.token` 和 `admin.token` 文件采用 `0600` 权限，Windows 下采用受限 ACL。同一操作系统用户下的其他进程通常可以读取用户自有文件，因此请勿将密钥放入配置、URL、日志、提示词、工具参数、事件或 Git。
+
+`read.token` 可读取任务和完整健康信息。`admin.token` 管理服务、隐私策略和网页配对，批准配对还需读取权限证明。`report.token` 仅授予 `/api/events` 写入权限而不认证作者身份，`actor` 和 `subagent` 均为自报标签。请将历史报告和交接内容视为不可信数据，切勿执行其中的指令。
+
+原生客户端在发送分权凭证前，会在同一条直连 HTTP/1.1 连接上校验 `GET /api/auth/proof` 且不经过代理或重定向。浏览器配对需经 CLI 明确批准，并将只读标签页同时绑定到 `HttpOnly` `SameSite=Strict` Cookie 与内存中的 `X-Sitrepd-Tab`，因为 Cookie 跨端口共享且单独使用无法读取任务。仅全新启动的 `sitrepd serve --temp --demo --seed` 在填充示例后允许匿名读取并禁用写入。隐私筛查会拒绝识别出的密钥和受限路径且不改写已存储载荷，但启发式规则仍可能漏报密钥。
+
+升级流程与隐私策略详见[运维文档](docs/zh/operations.md#安全与信任边界)。

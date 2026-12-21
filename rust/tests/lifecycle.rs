@@ -14,11 +14,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0))
+    let port = TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
         .unwrap()
-        .port()
+        .port();
+    assert_ne!(port, 4317);
+    port
 }
 
 struct Fixture {
@@ -28,10 +30,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-            port: port(),
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         }
+        Self { dir, port: port() }
     }
 
     fn command(&self, action: &str) -> Command {
@@ -69,6 +74,11 @@ impl Fixture {
     async fn get(&self, client: &Client, path: &str) -> Value {
         client
             .get(self.url(path))
+            .bearer_auth(
+                fs::read_to_string(self.dir.path().join("read.token"))
+                    .unwrap()
+                    .trim(),
+            )
             .send()
             .await
             .unwrap()
@@ -110,7 +120,7 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
     let output = f.run("restart", &["--open", "--stale-seconds", "77"]);
     assert!(output.starts_with("Sitrepd 在线"));
     assert!(output.contains("ssh -N -L "));
-    let health = f.get(&http, "health").await;
+    let health = f.get(&http, "health/full").await;
     let owner_path = dir.join("daemon.json");
     let original = fs::read(&owner_path).unwrap();
     let mut owner: Value = serde_json::from_slice(&original).unwrap();
@@ -120,12 +130,12 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
     assert_eq!(owner["data_dir"], json!(dir));
     assert_eq!(f.get(&http, "tasks").await["stale_seconds"], 77);
     assert!(f.run("up", &[]).contains(health["build"].as_str().unwrap()));
-    let token = fs::read_to_string(dir.join("write.token")).unwrap();
+    let token = fs::read_to_string(dir.join("report.token")).unwrap();
     let event = json!({"v":1,"task_id":"before","event_id":"first","actor":"test",
         "type":"start","text":"before restart","next":"verify","base_version":0});
     let receipt: Value = http
         .post(f.url("events"))
-        .bearer_auth(&token)
+        .bearer_auth(token.trim())
         .json(&event)
         .send()
         .await
@@ -136,7 +146,7 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
     assert_eq!(receipt["seq"], 1);
     let wrong_instance = http
         .post(f.url("shutdown"))
-        .bearer_auth(&token)
+        .bearer_auth(fs::read_to_string(dir.join("admin.token")).unwrap().trim())
         .header("x-sitrepd-instance", "replaced")
         .send()
         .await
@@ -168,13 +178,16 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
         port: f.port,
     };
     assert!(!other.command("up").output().unwrap().status.success());
-    assert!(!other.dir.path().join("write.token").exists());
-    assert_eq!(f.get(&http, "health").await, health);
+    assert!(!other.dir.path().join("report.token").exists());
+    assert_eq!(f.get(&http, "health/full").await, health);
     f.run("restart", &["--stale-seconds", "9"]);
-    assert_ne!(f.get(&http, "health").await["instance"], health["instance"]);
+    assert_ne!(
+        f.get(&http, "health/full").await["instance"],
+        health["instance"]
+    );
     assert_eq!(f.get(&http, "tasks").await["stale_seconds"], 9);
     assert_eq!(f.get(&http, "tasks/before").await["version"], 1);
-    assert!(fs::read_to_string(dir.join("write.token")).unwrap() == token);
+    assert!(fs::read_to_string(dir.join("report.token")).unwrap() == token);
     f.run("down", &[]);
     assert!(!owner_path.exists());
     assert!(!dir.join("sitrepd.sqlite-wal").exists());
@@ -224,7 +237,7 @@ async fn foreground_service_is_never_stopped_or_shared_with_a_second_port() {
     let mut process = Foreground(f.command("serve").stdout(Stdio::piped()).spawn().unwrap());
     let mut output = BufReader::new(process.0.stdout.take().unwrap()).lines();
     assert!(output.next().unwrap().unwrap().contains("127.0.0.1"));
-    let before = f.get(&http, "health").await;
+    let before = f.get(&http, "health/full").await;
     for action in ["down", "restart"] {
         assert!(!f.command(action).output().unwrap().status.success());
     }
@@ -236,5 +249,5 @@ async fn foreground_service_is_never_stopped_or_shared_with_a_second_port() {
         .unwrap();
     assert!(!result.status.success());
     assert!(!f.dir.path().join("daemon.json").exists());
-    assert_eq!(f.get(&http, "health").await, before);
+    assert_eq!(f.get(&http, "health/full").await, before);
 }
