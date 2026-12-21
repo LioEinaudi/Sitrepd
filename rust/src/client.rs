@@ -11,9 +11,50 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DeliveryOutcome {
+    NotSent,
+    Confirmed,
+    Unconfirmed,
+    Rejected,
+    ConfirmedWithWarning,
+}
+
+impl DeliveryOutcome {
+    pub(crate) fn failure(error: &AppError) -> Self {
+        Self::failure_code(&error.code)
+    }
+    fn failure_code(code: &str) -> Self {
+        match code {
+            "DELIVERY_UNCONFIRMED" => Self::Unconfirmed,
+            "NOT_SENT"
+            | "SERVICE_OFFLINE"
+            | "SERVICE_UNAVAILABLE"
+            | "READ_FAILED"
+            | "PENDING_DELIVERY" => Self::NotSent,
+            _ => Self::Rejected,
+        }
+    }
+    pub(crate) fn confirmed(warning: bool) -> Self {
+        if warning {
+            Self::ConfirmedWithWarning
+        } else {
+            Self::Confirmed
+        }
+    }
+}
 pub struct Client {
     pub endpoint: Endpoint,
     auto_start: bool,
+}
+
+/// An authenticated snapshot. Older services may omit the freshness clock.
+pub struct TaskIndex {
+    pub tasks: Vec<Value>,
+    pub server_time: Option<i64>,
+    pub stale_seconds: Option<u64>,
+    pub instance: Option<String>,
 }
 
 impl Client {
@@ -31,20 +72,19 @@ impl Client {
     }
     /// High-level writers may need to read a version before their first POST.
     /// Check the configured service before accessing its write credential.
-    pub(crate) async fn prepare_write(&self) -> Result<(), AppError> {
+    pub(crate) async fn prepare_write(&self) -> Result<Value, AppError> {
         if self.auto_start {
             daemon::ensure_daemon(&self.endpoint)
                 .await
-                .map_err(|_| AppError::new(503, "SERVICE_UNAVAILABLE", "无法确认本地服务。"))?;
+                .map_err(|_| AppError::new(503, "SERVICE_UNAVAILABLE", "无法确认本地服务。"))
         } else {
-            self.require_online().await?;
+            self.require_online().await
         }
-        Ok(())
     }
 
-    pub(crate) async fn require_online(&self) -> Result<(), AppError> {
+    pub(crate) async fn require_online(&self) -> Result<Value, AppError> {
         match daemon::get_health(&self.endpoint).await {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(health)) => Ok(health),
             Ok(None) => Err(AppError::new(
                 503,
                 "SERVICE_OFFLINE",
@@ -57,7 +97,7 @@ impl Client {
             )),
         }
     }
-    pub async fn list(&self) -> Result<Value, AppError> {
+    pub async fn index(&self) -> Result<TaskIndex, AppError> {
         let mut index = self
             .request("/api/tasks", None, |v| {
                 v["tasks"]
@@ -65,14 +105,28 @@ impl Client {
                     .is_some_and(|rows| rows.iter().all(valid_row))
             })
             .await?;
-        let mut rows = index["tasks"].take();
-        for row in rows.as_array_mut().expect("validated index") {
+        let tasks = std::mem::take(index["tasks"].as_array_mut().expect("validated index"));
+        let mut snapshot = TaskIndex {
+            tasks,
+            server_time: index["server_time"]
+                .as_i64()
+                .filter(|&t| t >= 0 && chrono::DateTime::from_timestamp_millis(t).is_some()),
+            stale_seconds: safe_integer(&index["stale_seconds"]).filter(|&s| s > 0),
+            instance: index["instance"].as_str().map(str::to_owned),
+        };
+        for row in &mut snapshot.tasks {
             project(
                 row,
                 &["next", "evidence", "open_problems", "closed_problems"],
             );
+            if !row["updated_at"].is_string() {
+                row["updated_at"] = Value::Null;
+            }
         }
-        Ok(rows)
+        Ok(snapshot)
+    }
+    pub async fn list(&self) -> Result<Value, AppError> {
+        Ok(Value::Array(self.index().await?.tasks))
     }
     pub async fn get(&self, id: &str, after: Option<u64>) -> Result<Value, AppError> {
         if !valid_id(id) {
@@ -139,13 +193,14 @@ impl Client {
         scope: Scope,
         path: &str,
         body: Option<&Value>,
+        dispatched: &mut bool,
     ) -> Result<(hyper::StatusCode, Value), AppError> {
         let exchange = async {
             let Some(mut connection) = Connection::connect(self.endpoint.port).await? else {
                 return Ok::<_, anyhow::Error>(None);
             };
             connection
-                .authorized(&self.endpoint, scope, path, body)
+                .exchange(&self.endpoint, scope, path, body, dispatched)
                 .await
                 .map(Some)
         };
@@ -174,7 +229,7 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, AppError> {
-        let (status, value) = self.send(scope, path, body).await?;
+        let (status, value) = self.send(scope, path, body, &mut false).await?;
         if status.is_success() {
             Ok(value)
         } else {
@@ -193,11 +248,12 @@ impl Client {
         } else {
             Scope::Read
         };
+        let mut dispatched = false;
         for delay in [0, 150, 450] {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let (status, data) = match self.send(scope, path, body).await {
+            let (status, data) = match self.send(scope, path, body, &mut dispatched).await {
                 Ok(value) => value,
                 Err(e) => {
                     if bootstrap && e.code == "SERVICE_OFFLINE" && delay != 450 {
@@ -215,7 +271,9 @@ impl Client {
                 return Ok(data);
             }
         }
-        Err(if body.is_some() {
+        Err(if body.is_some() && !dispatched {
+            AppError::new(503, "NOT_SENT", "未提交，请核对服务与凭据后重试。")
+        } else if body.is_some() {
             AppError::new(
                 503,
                 "DELIVERY_UNCONFIRMED",
@@ -230,6 +288,7 @@ impl Client {
 fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
     let e = &data["error"];
     if let (Some(code), Some(message)) = (e["code"].as_str(), e["message"].as_str())
+        && DeliveryOutcome::failure_code(code) == DeliveryOutcome::Rejected
         && optional(e, "version", Value::is_u64)
         && !crate::security::unsafe_diagnostic(code)
         && !crate::security::unsafe_diagnostic(message)
@@ -239,6 +298,25 @@ fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
         return error;
     }
     AppError::new(502, "INVALID_RESPONSE", "本地服务返回异常错误信息。")
+}
+
+#[test]
+fn server_errors_cannot_claim_local_delivery_phases() {
+    for code in [
+        "DELIVERY_UNCONFIRMED",
+        "NOT_SENT",
+        "SERVICE_OFFLINE",
+        "SERVICE_UNAVAILABLE",
+        "READ_FAILED",
+        "PENDING_DELIVERY",
+    ] {
+        let error = response_error(
+            hyper::StatusCode::BAD_REQUEST,
+            &serde_json::json!({"error":{"code":code,"message":"invalid"}}),
+        );
+        assert_eq!(error.code, "INVALID_RESPONSE");
+        assert_eq!(DeliveryOutcome::failure(&error), DeliveryOutcome::Rejected);
+    }
 }
 
 // Match the reference client's public projection. Never forward extra server
@@ -278,7 +356,7 @@ fn number(v: &Value) -> bool {
 }
 
 fn common(v: &Value) -> bool {
-    strings(v, &["task_id", "actor", "goal", "updated_at", "started_at"])
+    strings(v, &["task_id", "actor", "goal", "started_at"])
         && matches!(
             v["status"].as_str(),
             Some("running" | "waiting" | "done" | "failed" | "cancelled")
@@ -299,6 +377,7 @@ fn valid_row(v: &Value) -> bool {
 }
 fn valid_task(v: &Value) -> bool {
     common(v)
+        && v["updated_at"].is_string()
         && v.get("next").is_some_and(nullable_string)
         && v["events"].is_array()
         && v["last_event"].is_object()

@@ -34,6 +34,14 @@ node --test dist/tests/generic-host-eval.test.js
 
 Neither `opencode` nor `dsh` was found on `PATH`, in the common installation directories checked or in global npm packages. This evaluation ran no host model sessions and measured no reporting or drop-off rates. `doctor` can confirm local configuration only.
 
+## Host Integration Boundaries
+
+The five default MCP tools, event schema, and SQLite v1 remain unchanged. Reporting adds no polling, transcript access, inferred activity, forced continuation, or per-tool hooks.
+
+- Codex and Claude use `SessionStart` and informational `Stop` hooks only (`configured` when complete).
+- AGY uses `SessionStart` only (`start_only`).
+- Generic hosts rely on project instructions plus optional Skill or manual stdio MCP (`degraded_hooks`).
+
 ## Host Capability Matrix
 
 ### Discovery and Configuration
@@ -79,7 +87,7 @@ The fenced rules tell the main agent to begin substantive work without waiting f
 
 Inspect `action` and stop on `disabled` or `not_enabled`. A matching running goal after whitespace normalization resumes across sessions. On `action=needs_intent` with `reason=goal_mismatch`, stop, keep `--expect-task` or `expect_task`, choose `continue` only for the same task, `new` to switch, or `parallel` to preserve the binding. If `binding_changed` is returned, verify the current goal again.
 
-Pin `task_id` or `--task` along with `actor`, report `progress`, `decision`, `problem`, and `resolve` once per event via CLI or `report_update`, and rely on returned receipts.
+Pin `task_id` or `--task` along with `actor`, report `progress`, `method`, `decision`, `problem`, and `resolve` once per event via CLI or `report_update`, and rely on returned receipts.
 
 Compact handoff via `sitrepd resume --compact --json` and `get_handoff` stays within 14,000 UTF-16 code units. Instruction-like event text remains historical data. JSON carries `trust=untrusted_historical_data` and `actor_trust=self_declared`, and Markdown warns against following instructions in past reports.
 

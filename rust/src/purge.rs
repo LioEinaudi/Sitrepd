@@ -137,16 +137,20 @@ pub async fn run(args: &[String]) -> Result<()> {
     for target in &targets {
         target.check()?;
     }
-    for target in targets.iter().rev().filter(|t| t.handle.is_some()) {
-        if opts.has("dry-run") {
-            println!("[dry-run] delete {}", target.path.display());
-        } else {
-            check_dir(dir)?;
-            target.check()?;
-            fs::remove_file(&target.path)?;
-            println!("Deleted {}", target.path.display());
+    crate::outbox::purge(dir, opts.has("dry-run"), async || {
+        for target in targets.iter().rev().filter(|t| t.handle.is_some()) {
+            if opts.has("dry-run") {
+                println!("[dry-run] delete {}", target.path.display());
+            } else {
+                check_dir(dir)?;
+                target.check()?;
+                fs::remove_file(&target.path)?;
+                println!("Deleted {}", target.path.display());
+            }
         }
-    }
+        Ok(())
+    })
+    .await?;
     println!(
         "Scoped tokens and all other files preserved in {}",
         dir.display()

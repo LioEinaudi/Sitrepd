@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -9,7 +9,7 @@ import type { StoredEvent, TaskState } from '../web/types.js';
 import { executable, startService, type ServiceOptions } from './backend.js';
 
 export async function mcpFixture(t: TestContext, count = 2, options: ServiceOptions = {}) {
-  const dataDir = await mkdtemp(join(tmpdir(), 'sitrepd-client-'));
+  const dataDir = await realpath(await mkdtemp(join(tmpdir(), 'sitrepd-client-')));
   let service = await startService({ dataDir, port: 0, ...options });
   const { port } = service;
   const clients = Array.from({ length: count }, (_, i) => new Client({ name: 'test-' + i, version: '1' }));

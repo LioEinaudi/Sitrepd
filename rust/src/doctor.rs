@@ -3,7 +3,7 @@
 use crate::{
     adapter::AdapterRegistry,
     args::Args,
-    client::Client,
+    client::{Client, TaskIndex},
     commands,
     config::BUILD,
     daemon, hooks, lifecycle, project, resume,
@@ -12,6 +12,7 @@ use crate::{
     tracking, workspace,
 };
 use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
 use std::{path::Path, sync::LazyLock};
 
@@ -151,6 +152,88 @@ fn inspect_hosts(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DeliveryCounts {
+    pub pending: usize,
+    pub blocked: usize,
+    pub expired: usize,
+    pub verification: usize,
+}
+
+fn delivery(counts: Option<DeliveryCounts>) -> Value {
+    let state = match counts {
+        None => "unknown",
+        Some(c) if c.blocked > 0 => "blocked",
+        Some(c) if c.pending > 0 || c.verification > 0 => "pending_delivery",
+        Some(_) => "clear",
+    };
+    json!({
+        "state":state,
+        "pending_count":counts.map(|c| c.pending),
+        "blocked_count":counts.map(|c| c.blocked),
+        "expired_count":counts.map(|c| c.expired),
+        "verification_count":counts.map(|c| c.verification),
+    })
+}
+
+// Only a matching authenticated snapshot can establish task state. Keep all
+// free-form content (including malformed timestamps) out of the diagnostic.
+fn reporting(
+    config: &str,
+    binding: &str,
+    config_matches: bool,
+    index: Option<&TaskIndex>,
+    bound: Option<&Value>,
+    hooks: &Value,
+    counts: Option<DeliveryCounts>,
+) -> Value {
+    let row = bound.filter(|_| config_matches && binding == "valid" && index.is_some());
+    let status = row
+        .and_then(|r| r["status"].as_str())
+        .filter(|s| matches!(*s, "running" | "waiting" | "done" | "failed" | "cancelled"));
+    let last = row
+        .and_then(|r| r["updated_at"].as_str())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+    let age = index
+        .and_then(|i| i.server_time)
+        .zip(last)
+        .and_then(|(now, t)| now.checked_sub(t.timestamp_millis()))
+        .map(|ms| ms.max(0) as u64);
+    let stale = index.and_then(|i| i.stale_seconds).filter(|&n| n > 0);
+    let threshold = stale.and_then(|s| s.checked_mul(1000));
+    let (state, reason) = match (config, binding) {
+        ("disabled", _) => ("disabled", "opted_out"),
+        ("invalid", _) | (_, "invalid") => ("invalid_binding", "invalid_settings"),
+        ("not_enabled", "missing") => ("untracked", "no_binding"),
+        (_, "endpoint_mismatch") => ("service_unavailable", "endpoint_mismatch"),
+        _ if !config_matches => ("service_unavailable", "endpoint_mismatch"),
+        (_, "missing") => ("not_reported_yet", "no_binding"),
+        _ if index.is_none() => ("service_unavailable", "unverified_index"),
+        (_, "task_not_found") => ("task_not_found", "missing_task"),
+        _ => match (status, age, threshold) {
+            (None, _, _) => ("service_unavailable", "unverified_index"),
+            (Some("done" | "failed" | "cancelled"), _, _) => ("ended", "terminal"),
+            (_, Some(ms), Some(limit)) if ms > limit => ("silent", "stale"),
+            (_, Some(_), Some(_)) => ("healthy", "recent"),
+            _ => ("freshness_unknown", "invalid_clock"),
+        },
+    };
+    // Hook drivers already require every recognized checkpoint for "installed".
+    let hook = |name: &str| match (name, hooks[name].as_str()) {
+        ("codex" | "claude", Some("installed")) => "configured",
+        ("agy", Some("installed")) => "start_only",
+        _ => "degraded_hooks",
+    };
+    json!({
+        "state":state, "reason":reason, "task_status":status,
+        "last_report_at":last.map(|t| t.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        "age_ms":age, "stale_seconds":stale,
+        "delivery":delivery(counts),
+        "hooks":{"codex":hook("codex"), "claude":hook("claude"),
+            "agy":hook("agy"), "generic":hook("generic")},
+    })
+}
+
 pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut args = args.to_vec();
     commands::decode_options(&mut args).context("Invalid encoded option")?;
@@ -224,18 +307,16 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         tips.push("The service version or build differs from the CLI. Restart the managed service on the same endpoint.");
         repairs.push(format!("sitrepd restart{flags}"));
     }
-    let mut tasks = Vec::new();
-    let mut listed = false;
-    if health.is_some() {
-        match Client::new(ep.clone(), false).list().await {
-            Ok(Value::Array(rows)) => {
-                tasks = rows;
-                listed = true;
+    let mut index = None;
+    if let Some(health) = health {
+        match Client::new(ep.clone(), false).index().await {
+            Ok(i) if i.instance.as_deref() == health["instance"].as_str() => {
+                index = Some(i);
             }
             _ => tips.push("Could not read tasks. Check the service version and retry."),
         }
     }
-    let mut status = None;
+    let mut bound = None;
     if let Some(p) = &pointer {
         if !p.matches(&ep) {
             validity = "endpoint_mismatch";
@@ -243,10 +324,10 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
                 "sitrepd doctor{}",
                 resume::location(&p.endpoint(), Some(&root), true)
             ));
-        } else if listed {
-            if let Some(row) = tasks.iter().find(|row| row["task_id"] == p.task_id) {
+        } else if let Some(i) = &index {
+            bound = i.tasks.iter().find(|row| row["task_id"] == p.task_id);
+            if bound.is_some() {
                 validity = "valid";
-                status = row["status"].as_str();
             } else {
                 validity = "task_not_found";
                 tips.push("Verify the service before removing an obsolete binding.");
@@ -254,6 +335,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             }
         }
     }
+    let status = bound.and_then(|row| row["status"].as_str());
     if validity == "invalid" || validity == "missing" {
         tips.push("To recover a binding, verify the intended task ID and use sitrepd use with its endpoint.");
     }
@@ -312,6 +394,15 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     {
         repairs.push(format!("sitrepd resume --compact{flags} -- {id}"));
     }
+    let reporting = reporting(
+        state,
+        validity,
+        config.as_ref().is_none_or(|c| c.matches(&ep)),
+        index.as_ref(),
+        bound,
+        &hooks,
+        crate::outbox::inspect(&root, &ep),
+    );
     if opts.has("json") {
         let report = json!({"v":1,"workspace":root,
             "config":{"state":state,"path":config_path,"project":project,"settings":config},
@@ -323,7 +414,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
                 "version":health.map(|h|&h["version"]),"build":health.map(|h|&h["build"]),
                 "version_matches":version,"build_matches":build},
             "instructions":instructions,"adapters":adapters,"hooks":hooks,"hook_checkpoints":hook_checkpoints,
-            "diagnostics":tips,"commands":repairs});
+            "diagnostics":tips,"commands":repairs,"reporting":reporting});
         println!("{report}");
         return Ok(());
     }
@@ -370,6 +461,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         status.unwrap_or("-"),
         pointer_path.display()
     );
+    println!("Reporting {reporting}");
     println!("{instruction_line}\nHook {hooks}\n{hook_checkpoints}");
     for tip in tips {
         println!("{tip}");
@@ -377,7 +469,9 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     for suggestion in repairs {
         println!("  {suggestion}");
     }
-    if command == "status" && listed {
+    if command == "status"
+        && let Some(TaskIndex { mut tasks, .. }) = index
+    {
         println!("最近任务");
         // Legacy rows may predate server-side filtering.
         tasks.truncate(10);
@@ -405,6 +499,157 @@ mod tests {
     use crate::adapter::{
         Capabilities, HookCapability, HookDriver, HostAdapter, HostId, McpSupport, Selection,
     };
+
+    fn snapshot(now: i64) -> TaskIndex {
+        TaskIndex {
+            tasks: vec![],
+            server_time: Some(now),
+            stale_seconds: Some(17),
+            instance: None,
+        }
+    }
+
+    #[test]
+    fn binding_priority_does_not_depend_on_daemon_availability() {
+        for (config, pointer, matches, state) in [
+            ("disabled", "invalid", false, "disabled"),
+            ("invalid", "missing", true, "invalid_binding"),
+            ("not_enabled", "invalid", true, "invalid_binding"),
+            ("not_enabled", "missing", true, "untracked"),
+            ("enabled", "missing", false, "service_unavailable"),
+            ("enabled", "endpoint_mismatch", true, "service_unavailable"),
+            ("enabled", "missing", true, "not_reported_yet"),
+            ("enabled", "unverified", true, "service_unavailable"),
+            ("enabled", "task_not_found", true, "service_unavailable"),
+        ] {
+            let result = reporting(config, pointer, matches, None, None, &Value::Null, None);
+            assert_eq!(result["state"], state);
+            assert!(result["age_ms"].is_null());
+            assert!(result["task_status"].is_null());
+        }
+        let missing = reporting(
+            "enabled",
+            "task_not_found",
+            true,
+            Some(&snapshot(0)),
+            None,
+            &Value::Null,
+            None,
+        );
+        assert_eq!(missing["state"], "task_not_found");
+    }
+
+    #[test]
+    fn legacy_binding_uses_authenticated_clock_and_independent_dimensions() {
+        let hooks = json!({"codex":"installed", "claude":"outdated", "agy":"installed", "generic":"installed"});
+        let counts = DeliveryCounts {
+            pending: 2,
+            expired: 1,
+            ..Default::default()
+        };
+        for task_status in ["waiting", "running"] {
+            let task = json!({"status":task_status, "updated_at":"1970-01-01T00:00:01.000Z",
+                "task_id":"CANARY", "goal":"CANARY"});
+            for (now, state, age) in [
+                (0, "healthy", 0),
+                (18_000, "healthy", 17_000),
+                (18_001, "silent", 17_001),
+            ] {
+                let report = reporting(
+                    "not_enabled",
+                    "valid",
+                    true,
+                    Some(&snapshot(now)),
+                    Some(&task),
+                    &hooks,
+                    Some(counts),
+                );
+                assert_eq!(report["state"], state);
+                assert_eq!(report["task_status"], task_status);
+                assert_eq!(report["age_ms"], age);
+                assert_eq!(report["stale_seconds"], 17);
+                assert_eq!(report["last_report_at"], task["updated_at"]);
+                assert_eq!(
+                    report["delivery"],
+                    json!({"state":"pending_delivery", "pending_count":2,
+                    "blocked_count":0, "expired_count":1, "verification_count":0})
+                );
+                assert_eq!(
+                    report["hooks"],
+                    json!({"codex":"configured", "claude":"degraded_hooks",
+                    "agy":"start_only", "generic":"degraded_hooks"})
+                );
+                assert!(!report.to_string().contains("CANARY"));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_metadata_does_not_leak_or_override_terminal_status() {
+        let classify = |index: TaskIndex, task: Value| {
+            reporting(
+                "enabled",
+                "valid",
+                true,
+                Some(&index),
+                Some(&task),
+                &Value::Null,
+                None,
+            )
+        };
+        for status in ["running", "done", "failed", "cancelled"] {
+            let report = classify(
+                snapshot(99_000),
+                json!({"status":status,"updated_at":"CANARY"}),
+            );
+            assert_eq!(
+                report["state"],
+                if status == "running" {
+                    "freshness_unknown"
+                } else {
+                    "ended"
+                }
+            );
+            assert!(!report.to_string().contains("CANARY"));
+            assert!(report["last_report_at"].is_null());
+            assert!(report["age_ms"].is_null());
+        }
+        for index in [
+            TaskIndex {
+                server_time: None,
+                ..snapshot(0)
+            },
+            TaskIndex {
+                stale_seconds: None,
+                ..snapshot(0)
+            },
+            TaskIndex {
+                stale_seconds: Some(u64::MAX),
+                ..snapshot(0)
+            },
+        ] {
+            let report = classify(
+                index,
+                json!({"status":"waiting","updated_at":"1970-01-01T00:00:00Z"}),
+            );
+            assert_eq!(report["state"], "freshness_unknown");
+        }
+    }
+
+    #[test]
+    fn delivery_prioritizes_blockers_and_counts_expiry_separately() {
+        assert_eq!(delivery(None)["state"], "unknown");
+        assert!(delivery(None)["pending_count"].is_null());
+        let mut counts = DeliveryCounts {
+            expired: 1,
+            ..Default::default()
+        };
+        assert_eq!(delivery(Some(counts))["state"], "clear");
+        counts.verification = 1;
+        assert_eq!(delivery(Some(counts))["state"], "pending_delivery");
+        counts.blocked = 1;
+        assert_eq!(delivery(Some(counts))["state"], "blocked");
+    }
 
     #[tokio::test]
     async fn generic_enable_uses_instructions_without_hooks() -> Result<()> {

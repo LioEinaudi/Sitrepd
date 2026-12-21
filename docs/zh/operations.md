@@ -77,7 +77,7 @@ sitrepd purge-history --confirm --port <port> --data-dir <dir> --dry-run
 sitrepd purge-history --confirm --port <port> --data-dir <dir>
 ```
 
-`purge-history` 即使搭配 `--dry-run` 也必须传入 `--confirm`。命令会删除 `sitrepd.sqlite` 及其 `-wal`、`-shm` 文件，以及存在的 `session-links.sqlite` 及其 `-wal`、`-shm`、`-journal` 文件，保留分权令牌。
+`purge-history` 即使搭配 `--dry-run` 也必须传入 `--confirm`。命令会删除 `sitrepd.sqlite` 及其 `-wal`、`-shm` 文件，以及存在的 `session-links.sqlite` 及其 `-wal`、`-shm`、`-journal` 文件。命令同时删除待送达的简报，保留分权令牌。
 
 `sitrepd doctor --json` 在 `security` 下列出 `tokens`（仅表示是否存在）、`permissions`、`git_excluded`、`managed_conflicts` 相对路径、`backups_count`、`read_auth`、`legacy_write_token` 与 `privacy` 字段。输出不包含令牌值或备份内容。
 
@@ -216,8 +216,14 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 针对恢复目录启动服务会自动生成新的分权凭据。先在恢复端口核对任务版本、最后一条简报和关联历史，再将宿主适配器或工作区指针指向恢复后的目录与端口。已读游标、界面语言（`sitrepd:lang`）和模块偏好保存在浏览器本地存储中。
 
-## MCP 传输重试策略
+## 待补报队列存储、维护与传输恢复
 
-遇到无法确认投递的情况（超时、断线或回执丢失）时，`sitrepd mcp` stdio 适配器最多尝试 **3 次**（每次 HTTP 超时 3 秒，退避间隔 150 毫秒与 450 毫秒）。仍无法确认时返回 `DELIVERY_UNCONFIRMED`。服务恢复后请按完全相同的 `event_id` 与载荷重发——服务端在写入事务内优先按 `(task_id, event_id)` 查重，确保原样重试幂等安全。
+待补报的语义事实以未加密形式保存在属主私有的 `<data_dir>/outbox/` 目录中，Unix 使用 `0700`/`0600` 权限，Windows 使用私有 DACL。`<data_dir>` 必须位于代码仓库之外。入队和重放前，客户端会核对目录安全性、项目设置和已认证服务的隐私策略，并拒绝疑似密钥或凭证。
+
+队列上限为 64 条、总计 1 MiB、单条规范事件 16 KiB，超出时返回 `OUTBOX_FULL` 拒绝新增。每条记录自首次入队起保留 24 小时，重试不延长有效期。过期记录仅在维护操作时清理，只读检查（`doctor`、`status`）不会改动队列。
+
+备份与冷恢复时应排除 `<data_dir>/outbox/`。离线清理可先运行 `sitrepd purge-history --confirm --dry-run` 预览队列清理范围，再运行 `sitrepd purge-history --confirm` 一并删除历史记录与待补报队列。
+
+每条事件最多发送三次完全相同的请求，单次超时 3 秒，退避间隔依次为 150 ms 与 450 ms。若返回 `DELIVERY_UNCONFIRMED`，应在原工作区与原端点执行 `sitrepd flush` 按序核对，并在核对历史记录后再决定是否重试。
 
 传输层会立即返回明确的 `4xx` 拒绝。遇到 `VERSION_CONFLICT` 时，`report_update` 会沿用原 `event_id`，刷新版本后最多重试两次。显式传入 `base_version` 时禁用此行为。`report_event` 从不自动换版本。完整错误码见[事件协议 v1](./protocol.md#拒绝与重试)。

@@ -157,6 +157,26 @@ fn omitted(lines: &mut Vec<String>, brief: &Value, key: &str, kind: &str) {
 }
 
 fn compact_history(lines: &mut Vec<String>, brief: &Value) {
+    let methods = array(&brief["methods_without_outcome"]);
+    if !methods.is_empty() {
+        lines.push("\n## 尚未记录结果的方法（Methods Without Outcome）".into());
+        for method in methods {
+            let mut row = format!("- #{} `{}`", method["seq"], field(method, "event_id"));
+            if let Some(parent) = method["parent_id"].as_str() {
+                row.push_str(&format!(" · parent_id=`{}`", plain(parent)));
+            }
+            if let Some(agent) = method["subagent"].as_str() {
+                row.push_str(&format!(" 【{}】", plain(agent)));
+            }
+            lines.push(format!("{row} {}", field(method, "text")));
+        }
+        omitted(
+            lines,
+            brief,
+            "omitted_methods_without_outcome",
+            "未记录结果的方法",
+        );
+    }
     let recent = array(&brief["recent"]);
     let mut featured = HashSet::new();
     for (key, title, count, kind) in [

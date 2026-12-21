@@ -250,11 +250,18 @@ test('Claude and Codex reminders ignore stdin and pointer text, never contact th
     assert.ok(!output.includes('secret'));
     if (name === 'stop') {
       assert.deepEqual(Object.keys(payload), ['systemMessage']);
-      assert.match(payload.systemMessage, /milestones/);
+      assert.match(payload.systemMessage, /milestones.*methods.*measurements.*decisions.*fixes.*receipts/);
+      assert.match(payload.systemMessage, /Ending a turn does not authorize/);
+      assert.ok(Buffer.byteLength(payload.systemMessage) <= 192);
     } else {
       assert.deepEqual(Object.keys(payload), ['hookSpecificOutput']);
       assert.equal(payload.hookSpecificOutput.hookEventName, 'SessionStart');
-      assert.match(payload.hookSpecificOutput.additionalContext, /pointer present.*sitrepd begin.*--intent parallel/);
+      const message = payload.hookSpecificOutput.additionalContext;
+      assert.ok(Buffer.byteLength(message) <= 384);
+      assert.match(message, /pointer present.*sitrepd begin.*--intent parallel/);
+      if (name === 'session-start') assert.match(message, /Verify the goal.*action/);
+      if (name === 'resume') assert.match(message, /pinned task.*resume --compact.*get_handoff.*sitrepd begin/);
+      if (name === 'compact') assert.match(message, /pinned task.*main next step.*pending ask.*open problems.*method results.*delivery/);
     }
     await checkStdin(args, options, output);
   }

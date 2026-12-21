@@ -334,16 +334,13 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         ));
     }
 
-    let reporting = match service {
+    let (reporting, health) = match service {
         Service::Cli(opts) => {
             let trace = crate::session::Trace::workspace(config.as_ref(), &client.endpoint);
             let health = daemon::ensure_tracing(&client.endpoint, trace).await?;
-            Some((opts, trace, health))
+            (Some((opts, trace)), health)
         }
-        Service::Mcp(_) => {
-            client.prepare_write().await?;
-            None
-        }
+        Service::Mcp(_) => (None, client.prepare_write().await?),
     };
     let mut event = req.event;
     if let Some(p) = &pointer {
@@ -427,10 +424,10 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
     };
     // A read-only handoff from begin creates no event and needs no native context.
     let native = match reporting {
-        Some((opts, trace, health)) => crate::session::capture(opts, trace, &health)?,
+        Some((opts, trace)) => crate::session::capture(opts, trace, &health)?,
         None => None,
     };
-    let receipt = match client.report(&event).await {
+    let receipt = match crate::outbox::report_start(client, root, &health, &event).await {
         Ok(receipt) => receipt,
         Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
             // The write may have committed. Keep the original identity even
@@ -440,6 +437,20 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 "Start delivery unconfirmed. Check this task ID before retrying to avoid a duplicate.",
                 "resume --compact",
             );
+            out["delivery"] = json!(crate::client::DeliveryOutcome::Unconfirmed);
+            let (queued, reason) = crate::outbox::Delivery {
+                root,
+                health: &health,
+                state: &Value::Null,
+                automatic: false,
+            }
+            .enqueue(&client.endpoint, &event)
+            .await;
+            out["queued"] = queued.into();
+            if !reason.is_empty() {
+                out["queue_code"] = reason.into();
+            }
+            out["retryable"] = true.into();
             out["code"] = err.code.into();
             out["event_id"] = event["event_id"].clone();
             out["base_version"] = event["base_version"].clone();
@@ -534,7 +545,14 @@ pub async fn run(args: &[String]) -> Result<()> {
     let open = options.has("open");
     let out = execute(req, &root, Service::Cli(&options))
         .await
-        .unwrap_or_else(|e| problem("error", &e.to_string(), &root));
+        .unwrap_or_else(|e| {
+            let mut out = problem("error", &e.to_string(), &root);
+            if let Some(app) = e.downcast_ref::<AppError>() {
+                out["delivery"] = json!(crate::client::DeliveryOutcome::failure(app));
+                out["code"] = json!(app.code);
+            }
+            out
+        });
     if out["action"] == "error"
         && crate::security::auth::any_string(&out, &|s| {
             crate::security::unsafe_task_diagnostic(s, verified_error_id(&out))

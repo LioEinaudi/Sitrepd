@@ -129,6 +129,19 @@ impl Connection {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(StatusCode, Value)> {
+        self.exchange(endpoint, scope, path, body, &mut false).await
+    }
+
+    // Keep the phase outside the timed future. Cancellation after dispatch
+    // must not turn a possibly committed POST into a failed connection.
+    pub async fn exchange(
+        &mut self,
+        endpoint: &Endpoint,
+        scope: Scope,
+        path: &str,
+        body: Option<&Value>,
+        dispatched: &mut bool,
+    ) -> Result<(StatusCode, Value)> {
         let key = self.authenticate(endpoint, scope).await?;
         let request = if let Some(value) = body {
             let mut post = Request::post(path).header("content-type", "application/json");
@@ -150,6 +163,8 @@ impl Connection {
                 .header("authorization", format!("Bearer {key}"))
                 .body(Body::empty())?
         };
+        self.sender.ready().await?;
+        *dispatched = true;
         self.send(request, usize::MAX).await
     }
     // Only called by explicit down/restart after checking the private

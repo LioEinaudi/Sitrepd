@@ -21,8 +21,10 @@ sitrepd uninstall [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--dry-
   移除项目 hooks、围栏内的指令、Skill、配置与指针，保留其余内容、备份、守护进程、二进制和 SQLite，传入 --global-skills 时一并移除全局 Skill
 sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]
   仅恢复项目文件，默认回滚最新快照，文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚
+sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+  核对原数据库和任务，按序处理待送达的简报，不改绑也不自动启动服务。
 sitrepd purge-history --confirm [--port <port>] [--data-dir <dir>] [--dry-run]
-  离线删除 sitrepd.sqlite 及其 -wal、-shm 和可选的 session-links.sqlite 及其 -wal、-shm、-journal，预览也需传入 --confirm，请与 down 使用相同的 --port 和 --data-dir，保留分权令牌
+  离线删除 sitrepd.sqlite 及其 -wal、-shm 和可选的 session-links.sqlite 及其 -wal、-shm、-journal，同时清理待送达的简报，预览也需传入 --confirm，请与 down 使用相同的 --port 和 --data-dir，保留分权令牌
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
   主 Agent 开始实质工作时调用。运行中目标不同则 auto 返回 needs_intent 和 goal_mismatch。
   使用建议命令时保留 --expect-task，绑定 ID 变化时返回 binding_changed。

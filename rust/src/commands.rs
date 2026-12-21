@@ -13,10 +13,10 @@ use std::{
 
 use crate::{
     args::Args,
-    client::Client,
+    client::{Client, DeliveryOutcome},
     config::{Endpoint, absolute},
     daemon,
-    protocol::{MAX_SAFE, assert_main_control, parse_event, valid_id, valid_text},
+    protocol::{AppError, MAX_SAFE, assert_main_control, parse_event, valid_id, valid_text},
     resume::{self, Mode},
     skill, tracking,
     workspace::{self, Pointer},
@@ -47,7 +47,22 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         "install-skill" => skill::install(&args),
         "resume" | "brief" | "use" => handoff(command, &args).await,
         "start" | "progress" | "method" | "decision" | "problem" | "resolve" | "ask" | "answer"
-        | "finish" => report(command, &args).await,
+        | "finish" => report(command, &args).await.map_err(|err| {
+            if args
+                .iter()
+                .take_while(|s| s.as_str() != "--")
+                .any(|s| s == "--json")
+            {
+                let error = err
+                    .downcast_ref::<Unconfirmed>()
+                    .map(Unconfirmed::error)
+                    .or_else(|| err.downcast_ref::<AppError>().map(write_error));
+                if let Some(value) = error {
+                    return err.context(json!({"error":value}).to_string());
+                }
+            }
+            err
+        }),
         _ => bail!("未知命令。"),
     }
 }
@@ -166,30 +181,81 @@ fn phase<'a>(task: &'a Value, fallback: Option<&'a str>) -> Option<&'a str> {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "DELIVERY_UNCONFIRMED · 未能确认回执，请用原 ID 和内容重试。 --task {task_id} --event-id {event_id} --base-version {base_version}"
+    "DELIVERY_UNCONFIRMED · 未能确认回执，请先核对历史。 queued={queued} {reason} --task {task_id} --event-id {event_id} --base-version {base_version}"
 )]
 pub(crate) struct Unconfirmed {
     pub task_id: String,
     pub event_id: String,
     pub base_version: u64,
     pub verified_task: Option<String>,
+    pub queued: bool,
+    pub reason: &'static str,
+}
+
+impl Unconfirmed {
+    pub fn error(&self) -> Value {
+        let mut error = json!({"status":503,"code":"DELIVERY_UNCONFIRMED","message":"未能确认回执，请先核对历史。",
+            "task_id":self.task_id,"event_id":self.event_id,"base_version":self.base_version,
+            "delivery":DeliveryOutcome::Unconfirmed,"queued":self.queued,"retryable":true});
+        if !self.reason.is_empty() {
+            error["queue_code"] = self.reason.into();
+        }
+        error
+    }
+}
+
+pub fn write_error(app: &AppError) -> Value {
+    let delivery = DeliveryOutcome::failure(app);
+    let mut error = json!({"status":app.status,"code":app.code,"message":app.message,"delivery":delivery,
+        "queued":false,"retryable":delivery!=DeliveryOutcome::Rejected});
+    if let Some(version) = app.version {
+        error["version"] = version.into();
+    }
+    error
 }
 
 async fn submit(
     client: &Client,
     mut event: Value,
-    verified_task: Option<&str>,
+    root: &Path,
+    health: &Value,
+    mut state: Value,
     automatic: bool,
     inherit: bool,
 ) -> Result<Value> {
     // The HTTP client handles ambiguous delivery without changing the body.
     // Only a definitive VERSION_CONFLICT permits recomputing the payload.
     for attempt in 0..=2 {
-        match client.report(&event).await {
+        let response = if event["type"] == "start" {
+            crate::outbox::report_start(client, root, health, &event).await
+        } else {
+            client.report(&event).await
+        };
+        match response {
             Ok(ack) => return Ok(ack),
             Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
+                // An explicit manual start has no authenticated task read
+                // and cannot claim the deterministic begin-ID exception.
+                let (queued, reason) = if event["type"] == "start"
+                    && event["task_id"]
+                        .as_str()
+                        .is_some_and(crate::security::request_task_id)
+                {
+                    (false, "OUTBOX_UNAVAILABLE")
+                } else {
+                    crate::outbox::Delivery {
+                        root,
+                        health,
+                        state: &state,
+                        automatic,
+                    }
+                    .enqueue(&client.endpoint, &event)
+                    .await
+                };
                 return Err(Unconfirmed {
-                    verified_task: verified_task.map(str::to_owned),
+                    queued,
+                    reason,
+                    verified_task: state["task_id"].as_str().map(str::to_owned),
                     task_id: event["task_id"].as_str().unwrap().into(),
                     event_id: event["event_id"].as_str().unwrap().into(),
                     base_version: event["base_version"].as_u64().unwrap(),
@@ -204,7 +270,7 @@ async fn submit(
             {
                 let delay = rand::random_range(15..90) * (attempt + 1);
                 tokio::time::sleep(Duration::from_millis(delay)).await;
-                let state = client
+                state = client
                     .get(
                         event["task_id"].as_str().unwrap_or_default(),
                         Some(MAX_SAFE),
@@ -345,7 +411,8 @@ pub(crate) fn update_defaults(raw: &mut Value) {
 pub(crate) struct Updated {
     pub receipt: Value,
     // Local synchronization can fail after the server accepted the event.
-    pub sync_error: Option<anyhow::Error>,
+    pub delivery: DeliveryOutcome,
+    sync_warning: &'static str,
 }
 
 /// Resolve one semantic update on an already selected service. Both adapters
@@ -355,7 +422,16 @@ pub(crate) async fn update(
     mut raw: Value,
     binding: Option<&Pointer>,
     root: Option<&Path>,
+    health: &Value,
 ) -> Result<Updated> {
+    let cwd;
+    let scope = if let Some(dir) = root {
+        dir
+    } else {
+        cwd = workspace::tracking_root(None)?;
+        &cwd
+    };
+    let retry = crate::outbox::before_write(client, scope, health, &raw).await?;
     let id = raw["task_id"].as_str().context("Missing task ID")?;
     // An explicit ID never inherits pointer fields. Only synchronize a
     // matching, pre-existing binding for a main agent's explicit phase.
@@ -414,20 +490,22 @@ pub(crate) async fn update(
             raw["subtopic"] = stage.into();
         }
     }
-    let receipt = submit(
-        client,
-        parse_event(&raw)?,
-        state["task_id"].as_str(),
-        automatic,
-        inherit,
-    )
-    .await?;
+    let event = parse_event(&raw)?;
+    let receipt = if let Some(retry) = retry {
+        retry.send(client, scope, health, &state, &event).await?
+    } else {
+        submit(client, event, scope, health, state, automatic, inherit).await?
+    };
     let sync_error = sync
         .filter(|_| receipt["duplicate"] == false)
         .and_then(|(dir, expected, stage)| workspace::sync_subtopic(dir, &expected, &stage).err());
     Ok(Updated {
         receipt,
-        sync_error,
+        delivery: DeliveryOutcome::confirmed(sync_error.is_some()),
+        sync_warning: match sync_error {
+            Some(e) if e.to_string().contains("符号链接") => "不允许使用符号链接。",
+            _ => "请检查工作区绑定和权限。",
+        },
     })
 }
 
@@ -554,24 +632,30 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
                 raw = parse_event(&raw)?;
             }
         }
-        submit(&client, raw.clone(), None, false, false).await?
+        submit(
+            &client,
+            raw.clone(),
+            &workspace::root(ws)?,
+            &health,
+            Value::Null,
+            false,
+            false,
+        )
+        .await?
     } else {
+        let health = client.require_online().await?;
         native = if crate::session::requested(&opts) {
             let cfg = crate::project::read(&workspace::tracking_root(ws)?)?;
             let trace = crate::session::Trace::workspace(cfg.as_ref(), &client.endpoint);
-            let health = daemon::get_health(&client.endpoint)
-                .await?
-                .context("Service offline")?;
             crate::session::capture(&opts, trace, &health)?
         } else {
-            online(&client).await?;
             None
         };
         update_defaults(&mut raw);
-        let dir = stage.and_then(|_| workspace::root(ws).ok());
-        let result = update(&client, raw.take(), binding, dir.as_deref()).await?;
-        if let Some(err) = result.sync_error {
-            eprintln!("简报已送达，工作区阶段未同步。{err}");
+        let dir = workspace::tracking_root(ws)?;
+        let result = update(&client, raw.take(), binding, Some(&dir), &health).await?;
+        if result.delivery == DeliveryOutcome::ConfirmedWithWarning {
+            eprintln!("简报已送达，工作区阶段未同步。{}", result.sync_warning);
         }
         result.receipt
     };
@@ -582,8 +666,12 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
             "简报已送达。下次使用 --subagent 时请加 --parent <派发或分支事件ID>，让画布显示分叉。"
         );
     }
-    if start {
-        after_start(&opts, &client, &raw, previous.as_ref()).await?;
+    if start
+        && after_start(&opts, &client, &raw, previous.as_ref())
+            .await
+            .is_err()
+    {
+        eprintln!("任务已创建，工作区绑定失败。请核对回执并用 sitrepd use 重新绑定。");
     }
     Ok(())
 }

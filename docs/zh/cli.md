@@ -26,13 +26,35 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `down` | `--port <port>`、`--data-dir <dir>` | 仅停止经校验的受管守护进程 |
 | `uninstall` | `--workspace <dir>`、`--port <port>`、`--data-dir <dir>`、`--dry-run`、`--force`、`--global-skills` | 移除项目 hooks、围栏内的指令、Skill、配置与指针。保留其余内容、备份、守护进程、二进制和 SQLite。仅在传入 `--global-skills` 时移除全局 Skill |
 | `rollback` | `--workspace <dir>`、`--list`、`--dry-run`、`--id <id>` | 仅恢复项目文件，默认使用最新快照。文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚 |
-| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。删除事件库及其 WAL、SHM 文件和可选的[会话库及附属文件](operations.md#会话回溯)，保留分权令牌，绝不自动触发 |
+| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。删除事件库及其 WAL、SHM 文件和可选的[会话库及附属文件](operations.md#会话回溯)，同时清除待送达的简报，保留分权令牌，绝不自动触发 |
 
 ## 备份与 doctor 输出
 
 托管配置变更会在已被 Git 忽略的 `.sitrepd/backups/<id>/` 下生成快照，包含 `manifest.json` 和原始文件（可能包含密钥），归属哈希记录在 `.sitrepd/managed.json`，权限为 Unix `0700`/`0600` 或 Windows 私有 ACL。全局 Skill 备份单独存放在 `~/.local/share/sitrepd/skill-backups/`，其父目录保存 `managed-skills.json`。请保持两处目录私有。
 
 `sitrepd doctor --json` 在 `security` 下列出 `tokens`（仅表示是否存在）、`permissions`、`git_excluded`、`managed_conflicts` 相对路径、`backups_count`、`read_auth`、`legacy_write_token` 与 `privacy` 字段。输出不包含令牌值或备份内容。
+
+## 恢复待送达的简报并检查汇报状态
+
+在原工作区连接原服务。以下命令会核对数据库和任务，再按顺序处理待送达的简报。
+
+```sh
+sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+```
+
+`sitrepd flush` 不启动后台进程，不修改绑定关系，也不自动拉起服务。
+
+`sitrepd doctor --json` 与 `sitrepd status --json` 新增只读的 `reporting` 字段，且不暴露队列内容或路径。
+
+- `reporting.state` 取值为 `disabled`、`invalid_binding`、`untracked`、`service_unavailable`、`not_reported_yet`、`task_not_found`、`ended`、`freshness_unknown`、`silent` 或 `healthy`。仅当任务处于 `running` 或 `waiting` 且根据服务端时钟计算的距上次汇报时间严格超过 `stale_seconds`（默认 `1800`）时才标记为 `silent`。分支上报会刷新活跃时间，静默状态不会修改数据，也不会导致命令失败退出。
+- `reporting.hooks` 按 `codex`、`claude`、`agy` 与 `generic` 分别报告 `configured`、`start_only` 或 `degraded_hooks`。
+- `reporting.delivery.state` 取值为 `unknown`、`blocked`、`pending_delivery` 或 `clear`，并附带限定于当前工作区与端点的 `pending_count`、`blocked_count`、`expired_count` 与 `verification_count`。
+
+精简交接输出（`sitrepd resume --compact <task_id>`）的 JSON 与 Markdown 各自不超过 14,000 个 UTF-16 码元，包含 `methods_without_outcome`（最多四条最近无显式结果或关联结论的方法）及 `omitted_methods_without_outcome`。
+
+若写入返回 `DELIVERY_UNCONFIRMED`，即使已入队也视为未成功。应先检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，再执行 `sitrepd flush` 并核对历史记录后再重试。服务端已确认接收时，即使本地同步失败也不要重发。
+
+若队列中的简报因隐私策略或权限受阻，请先恢复权限并核对历史。手动重试时须指定原始 `--event-id` 和 `--base-version`，或在 `report_update` 中提供对应字段。简报内容须完全一致，任务版本、阶段和当前策略仍须允许此次写入。单独执行 `flush` 不会重发受阻的简报。
 
 ## 命令一览
 

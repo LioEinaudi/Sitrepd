@@ -34,6 +34,14 @@ node --test dist/tests/generic-host-eval.test.js
 
 本机 `PATH`、常见安装目录和全局 npm 包中均未找到 `opencode` 或 `dsh`。本次未运行宿主模型会话，也未测量主动上报率或漏报率。`doctor` 只能确认本地配置。
 
+## 宿主接入边界
+
+五个默认 MCP 工具、事件结构与 SQLite v1 保持不变。汇报功能不轮询、不读取对话记录、不推断活跃度、不强制续跑，也不挂接单工具 Hook。
+
+- Codex 与 Claude 仅使用 `SessionStart` 与提示性 `Stop` Hook（完整配置时 `reporting.hooks` 中的状态为 `configured`）。
+- AGY 仅使用 `SessionStart` Hook（状态为 `start_only`）。
+- 通用宿主仅依赖项目指令以及可选 Skill 或手动 stdio MCP（状态为 `degraded_hooks`）。
+
 ## 宿主能力矩阵
 
 ### 发现与配置
@@ -79,7 +87,7 @@ Hook 列只标注 Sitrepd 能写入的提醒配置。宿主是否实际触发取
 
 检查返回的 `action`。若为 `disabled` 或 `not_enabled`，停止上报。进行中的目标在合并空白后相同，便会跨会话续接。遇到 `action=needs_intent` 且 `reason=goal_mismatch` 时应暂停，保留 `--expect-task` 或 `expect_task`，仅在同一任务下选择 `continue`，`new` 会切换绑定，`parallel` 会保留原绑定。若返回 `binding_changed`，重新核对当前目标。
 
-后续上报需固定 `task_id` 或 `--task` 与 `actor`，通过 CLI 或 `report_update` 按每个事件上报一次 `progress`、`decision`、`problem` 或 `resolve`，并以返回回执为准。
+后续上报需固定 `task_id` 或 `--task` 与 `actor`，通过 CLI 或 `report_update` 按每个事件上报一次 `progress`、`method`、`decision`、`problem` 或 `resolve`，并以返回回执为准。
 
 通过 `sitrepd resume --compact --json` 与 `get_handoff` 获取的紧凑交接内容不超过 14,000 个 UTF-16 码元。事件中形似指令的文本仅作为历史数据保留。JSON 标记 `trust=untrusted_historical_data` 与 `actor_trust=self_declared`，Markdown 也会提醒读者不要执行历史指令。
 

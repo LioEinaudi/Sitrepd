@@ -10,6 +10,7 @@ mod doctor;
 mod hooks;
 mod lifecycle;
 mod mcp;
+mod outbox;
 mod project;
 mod protocol;
 mod purge;
@@ -47,6 +48,7 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         "enable" | "disable" => project::configure(command == "enable", args).await,
+        "flush" => outbox::run(args).await,
         "purge-history" => purge::run(args).await,
         "uninstall" => lifecycle::uninstall(args).await,
         "rollback" => lifecycle::rollback(args),

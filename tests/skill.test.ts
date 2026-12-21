@@ -35,6 +35,21 @@ async function fixture(t: TestContext) {
   return { home, project, run };
 }
 
+test('install-skill recognizes unmanaged bundles across line endings and preserves user edits', async t => {
+  const { home, run } = await fixture(t);
+  const file = destination(home, '.agents');
+  await mkdir(dirname(file), { recursive: true });
+  const alternate = source.toString().replace(/\r?\n/g, source.includes('\r\n') ? '\n' : '\r\n');
+  const edited = alternate + 'Local instruction';
+  await writeFile(file, edited);
+  await assert.rejects(run(['--codex']), /conflict/);
+  assert.equal(await readFile(file, 'utf8'), edited);
+  await writeFile(file, alternate);
+  assert.deepEqual(await run(['--codex']), ['updated ' + file]);
+  assert.deepEqual(await readFile(file), source);
+  assert.deepEqual(await run(['--codex']), ['up-to-date ' + file]);
+});
+
 test('install-skill installs all three hosts by default and updates only changed files', async t => {
   const { home, run } = await fixture(t);
   const claude = destination(home, '.claude');

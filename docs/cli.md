@@ -26,13 +26,35 @@ Start project onboarding with `sitrepd install-skill --project .`, `sitrepd enab
 | `down` | `--port <port>`, `--data-dir <dir>` | Stops a verified managed daemon only |
 | `uninstall` | `--workspace <dir>`, `--port <port>`, `--data-dir <dir>`, `--dry-run`, `--force`, `--global-skills` | Removes project hooks, fenced instructions, Skills, config, and pointer. Keeps other content, backups, daemon, binary, and SQLite. Removes global Skills only when `--global-skills` is passed |
 | `rollback` | `--workspace <dir>`, `--list`, `--dry-run`, `--id <id>` | Restores project files only, defaulting to the latest snapshot. Refuses all changes if post-change hashes or expected absence mismatch |
-| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes the event database, its WAL and SHM files and any [session database and companions](operations.md#session-traceability), preserving scoped tokens. Never runs automatically |
+| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes the event database, its WAL and SHM files and any [session database and companions](operations.md#session-traceability). Clears queued reports and preserves scoped tokens. Never runs automatically |
 
 ## Backups and doctor output
 
 Project mutations create snapshots under Git-excluded `.sitrepd/backups/<id>/` with `manifest.json` and raw originals (may contain secrets), paired with ownership hashes in `.sitrepd/managed.json`, using `0700`/`0600` on Unix or private ACL on Windows. Global Skill backups are stored separately under `~/.local/share/sitrepd/skill-backups/` with `managed-skills.json` in the parent directory. Keep both directories private.
 
 In `sitrepd doctor --json`, `security` includes `tokens` (presence only), `permissions`, `git_excluded`, `managed_conflicts` relative paths, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`. Output never includes token values or backup contents.
+
+## Explicit Reconciliation and Reporting Health
+
+Run this command on the original service to reconcile queued reports in order. It verifies the database and task before replay.
+
+```sh
+sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+```
+
+`sitrepd flush` does not run a background worker, change task bindings, or auto-start the service.
+
+`sitrepd doctor --json` and `sitrepd status --json` add a read-only `reporting` object without exposing queue payloads or paths.
+
+- `reporting.state` reports `disabled`, `invalid_binding`, `untracked`, `service_unavailable`, `not_reported_yet`, `task_not_found`, `ended`, `freshness_unknown`, `silent`, or `healthy`. `silent` applies only to `running` or `waiting` tasks when the time since the last report, measured on the authenticated server clock, strictly exceeds `stale_seconds` (default `1800`). Branch reports advance freshness, and silence does not mutate state or exit with failure.
+- `reporting.hooks` reports `configured`, `start_only`, or `degraded_hooks` per `codex`, `claude`, `agy`, and `generic`.
+- `reporting.delivery.state` reports `unknown`, `blocked`, `pending_delivery`, or `clear` alongside `pending_count`, `blocked_count`, `expired_count`, and `verification_count` scoped to the workspace and endpoint.
+
+For compact handoffs (`sitrepd resume --compact <task_id>`), JSON and Markdown outputs are each limited to 14,000 UTF-16 units and include `methods_without_outcome` (at most four latest methods with no explicit outcome or linked result or resolution) plus `omitted_methods_without_outcome`.
+
+When a write returns `DELIVERY_UNCONFIRMED`, treat the call as unsuccessful even if queued. Inspect `delivery`, `queued`, `retryable`, `task_id`, `event_id`, and `base_version`, then run `sitrepd flush` and inspect task history before retrying. Once the server confirms receipt, do not resend the event even if local synchronization fails.
+
+If a privacy or authorization rejection blocked a queued report, restore access first. After checking history, you can explicitly retry the identical report with the original `--event-id` and `--base-version` or the corresponding `report_update` fields. The task version, phase and policy must still permit it. `flush` alone never resends blocked reports.
 
 ## Commands
 

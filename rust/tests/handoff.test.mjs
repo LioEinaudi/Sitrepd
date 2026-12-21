@@ -41,6 +41,12 @@ function fingerprint(raw, asJson, port, dataDir, workspace) {
     assert.equal(legacy.actor_trust, 'self_declared');
     delete legacy.trust;
     delete legacy.actor_trust;
+    if (legacy.mode === 'compact') {
+      assert.deepEqual(legacy.methods_without_outcome, []);
+      assert.equal(legacy.omitted_methods_without_outcome, 0);
+      delete legacy.methods_without_outcome;
+      delete legacy.omitted_methods_without_outcome;
+    }
     for (const key of ['key_decisions', 'resolved_problems', 'omitted_decisions', 'omitted_resolved', 'events']) {
       delete legacy[key];
     }

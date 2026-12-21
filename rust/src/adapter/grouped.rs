@@ -237,18 +237,20 @@ impl HookDriver for GroupedHooks {
 
     fn reminder(&self, name: &str, pointer: bool) -> Option<Value> {
         let checkpoint = match name {
-            "session-start" => "Start substantive work with sitrepd begin.",
+            "session-start" => {
+                "Start substantive work with sitrepd begin --intent auto. Verify the goal. A shared pointer does not prove ownership."
+            }
             "resume" => {
-                "On resume, check the goal with sitrepd begin before continuing substantive work."
+                "On resume, first recover the pinned task on its original service with sitrepd resume --compact <task_id> or get_handoff. Without a trusted pin, use sitrepd begin --intent auto."
             }
             "compact" => {
-                "After compaction, recheck the task and next step with sitrepd begin before continuing substantive work."
+                "After compaction, check the pinned task, main next step, pending ask, open problems, method results and outstanding delivery. Without a trusted pin, use sitrepd begin --intent auto."
             }
             // Stop feedback that reaches the model synchronously can force another
             // turn. Only surface an informational warning for a bound workspace.
             "stop" if pointer => {
                 return Some(json!({
-                    "systemMessage": "For substantive work, check Sitrepd milestones, failures, test results and the next step. Ending a turn does not close the task."
+                    "systemMessage": "For substantive work, check Sitrepd milestones, methods, measurements, decisions, fixes, next steps and receipts. Ending a turn does not authorize closing the task."
                 }));
             }
             _ => return None,

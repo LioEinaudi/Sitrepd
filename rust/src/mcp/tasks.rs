@@ -169,15 +169,20 @@ async fn report(client: &Client, mut args: Value) -> Result<Value> {
     args["v"] = 1.into();
     commands::update_defaults(&mut args);
     validate_update(&args)?;
-    client.prepare_write().await?;
+    let health = client.prepare_write().await?;
+    let missing_parent = args.get("subagent").is_some() && args.get("parent_id").is_none();
     let mut result = commands::update(
         client,
         args,
         target.binding.as_ref(),
         target.root.as_deref(),
+        &health,
     )
     .await?;
-    if result.sync_error.is_some() {
+    if missing_parent {
+        eprintln!("Report accepted. Include parent_id on the next branch update.");
+    }
+    if result.delivery == crate::client::DeliveryOutcome::ConfirmedWithWarning {
         result.receipt["warning"] = "SUBTOPIC_NOT_SYNCED".into();
     }
     Ok(result.receipt)
@@ -217,6 +222,19 @@ pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolRe
                     .as_str()
                     .unwrap_or("Follow-up requires a terminal task.");
                 out["error"] = json!({"code":code,"message":message});
+                for key in [
+                    "delivery",
+                    "queued",
+                    "retryable",
+                    "task_id",
+                    "event_id",
+                    "base_version",
+                    "queue_code",
+                ] {
+                    if let Some(value) = out.get(key).cloned() {
+                        out["error"][key] = value;
+                    }
+                }
                 let verified = begin::verified_error_id(&out).map(str::to_owned);
                 return super::failure(out, verified.as_deref());
             }
@@ -227,10 +245,13 @@ pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolRe
             // response body. Preserve retry coordinates for ambiguous writes.
             let retry = err.downcast_ref::<commands::Unconfirmed>();
             let error = if let Some(retry) = retry {
-                json!({"status":503,"code":"DELIVERY_UNCONFIRMED","message":"请用原 ID 和内容重试。",
-                    "task_id":retry.task_id,"event_id":retry.event_id,"base_version":retry.base_version})
+                retry.error()
             } else if let Some(app) = err.downcast_ref::<AppError>() {
-                super::public_error(app)
+                if name == "get_handoff" {
+                    super::public_error(app)
+                } else {
+                    commands::write_error(app)
+                }
             } else {
                 json!({"status":500,"code":"INTERNAL_ERROR","message":"任务操作未完成，请检查工作区与本地服务。"})
             };

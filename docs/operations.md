@@ -77,7 +77,7 @@ sitrepd purge-history --confirm --port <port> --data-dir <dir> --dry-run
 sitrepd purge-history --confirm --port <port> --data-dir <dir>
 ```
 
-`purge-history` requires `--confirm` even with `--dry-run`. It deletes `sitrepd.sqlite` with its `-wal` and `-shm` files and any `session-links.sqlite` with its `-wal`, `-shm` and `-journal` files, preserving scoped tokens.
+`purge-history` requires `--confirm` even with `--dry-run`. It deletes `sitrepd.sqlite` with its `-wal` and `-shm` files and any `session-links.sqlite` with its `-wal`, `-shm` and `-journal` files, along with queued reports. Scoped tokens are preserved.
 
 In `sitrepd doctor --json`, `security` includes `tokens` (presence only), `permissions`, `git_excluded`, `managed_conflicts` relative paths, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`. Output omits token values and backup contents.
 
@@ -217,8 +217,14 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 Starting against a restored directory generates fresh scoped credentials. Verify task versions, latest events, and history on the restore port before pointing host adapters or workspace pointers at the restored directory and port. Read cursors, UI language (`sitrepd:lang`), and module preferences live in browser storage.
 
-## MCP Transport Retry Policy
+## Outbox Storage, Maintenance, and Transport Recovery
 
-On unconfirmed deliveries (timeout, disconnect, or dropped receipt), the `sitrepd mcp` stdio adapter performs up to **3 attempts** (`3 s` HTTP timeout per attempt, `150 ms` and `450 ms` backoff). If delivery still cannot be confirmed, it returns `DELIVERY_UNCONFIRMED`. Resend with the exact original `event_id` and payload once the service recovers—the server checks `(task_id, event_id)` inside the write transaction before version and state checks, making identical retries safely idempotent.
+Pending semantic facts are stored unencrypted in the owner-private `<data_dir>/outbox/` directory using Unix `0700` directory and `0600` file permissions or a private Windows DACL. Keep `<data_dir>` outside repositories. Enqueue and replay require safe storage outside repositories, high-confidence secret and credential-shaped value checks, and project plus authenticated policy checks.
+
+Queue bounds are fixed at 64 entries, 1 MiB total size, and 16 KiB per canonical event. Additional enqueue attempts fail with `OUTBOX_FULL`. Each entry carries a 24-hour TTL from initial enqueue that is never extended. Maintenance operations remove expired entries, while read-only inspection (`doctor`, `status`) never mutates the queue.
+
+Exclude `<data_dir>/outbox/` from backups and cold restores. For offline cleanup, run `sitrepd purge-history --confirm --dry-run` to preview outbox removal, and `sitrepd purge-history --confirm` to delete both history and queued entries.
+
+Each event submission makes up to three identical attempts with a 3-second timeout and 150 ms then 450 ms backoff. If delivery ends in `DELIVERY_UNCONFIRMED`, run `sitrepd flush` against the original workspace and endpoint to reconcile pending entries in order, then verify task history before retrying any unconfirmed write.
 
 The transport returns definite `4xx` errors to the caller immediately. On `VERSION_CONFLICT`, `report_update` can refresh the version and retry twice with the same `event_id`. An explicit `base_version` disables this behavior. `report_event` never changes the version. See [Event Protocol v1](protocol.md#rejections-and-retries) for error codes.

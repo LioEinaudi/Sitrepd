@@ -233,8 +233,29 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | DISABLED、MISSING_BINDING、BINDING_CHANGED、ENDPOINT_MISMATCH | 核对追踪开关、预期任务 ID，以及项目、指针与适配器指定的端口和数据目录。不要猜测其他任务。 |
 | REQUIRES_TERMINAL | 只有绑定任务已结束时才可用 `follow-up`。 |
 | SERVICE_OFFLINE、SERVICE_UNAVAILABLE、INVALID_RESPONSE、READ_FAILED | 核实服务健康状态和端点配置。只读操作不会拉起服务。 |
+| OUTBOX_FULL | 队列已满时 `queued=false`。更新操作在 `error.queue_code` 返回此码，`begin` 和 `begin_task` 在顶层 `queue_code` 返回此码。MCP `begin_task` 还会将其复制到 `error.queue_code`。已有记录保留。使用 `sitrepd flush` 处理队列并核对任务历史。 |
 | DELIVERY_UNCONFIRMED | 向宿主说明送达尚未确认。`report_update` 在 `error` 内返回 `task_id`、`event_id`、`base_version`，`begin_task` 在顶层返回这些字段。先通过 `get_task` 核实，再按原身份和载荷重试。 |
 | UNKNOWN_TOOL | 对照 `tools/list` 的响应核对工具名。 |
+
+## 投递阶段与重放条件
+
+事件写入最多执行三次完全相同的请求，单次超时 3 秒，退避间隔依次为 150 ms 与 450 ms。
+
+- `not_sent` 表示事件未提交，例如无法确认服务身份、读取版本失败或有前置简报待处理。不会生成待补报的模板。
+- `confirmed` 返回原样回执，不得重发。
+- `confirmed_with_warning` 表示服务端已确认但本地同步或会话关联失败，同样不得重发。
+- `rejected` 不会入队。
+- `unconfirmed`（`DELIVERY_UNCONFIRMED`）即使已入队也视为未成功。调用方需检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，先执行 `sitrepd flush` 并核对历史记录后再决定是否重试。
+
+只有已核实目标、已生成完整载荷但未确认送达的语义事件（`progress`、`method`、`decision`、`problem`、`resolve`）允许入队重放。`begin` 与 `start` 可在队列中保留含标识和摘要的核验记录，不保存事件正文。恢复时不会自动创建或重绑任务。`ask`、`answer` 与 `finish` 需要主 Agent 核实后处理。指定固定版本的原始 `report_event` 以及会话关联写入不进入队列。
+
+本地时钟比入队时间落后不超过 5 分钟时，队列返回 `CLOCK_SKEW`，等时钟追上后再投递。原定的 24 小时到期时间不变。入队时间超前超过 5 分钟的条目按过期处理。
+
+在线语义更新前最多尝试恢复一条相关的早期简报，不允许依赖项越序提交，`finish done` 必须完成核对。处于 `WAITING_FOR_ANSWER` 时，主线事实延后，独立分支事实仍可继续上报。
+
+恢复时先用原始载荷（包括 `base_version`）核对历史。若事件尚未提交，先按原版本尝试。仅当自动版本收到明确的 `409 VERSION_CONFLICT`，且新增事件全部来自独立分支，父节点、引用、目标、阶段和任务状态仍然有效时，才允许调整版本，最多重试两次。每次重试前保存新载荷。锁定版本发生冲突、标识不符、任务结束或策略与鉴权拒绝时，停止重放并核对完整历史。
+
+对已受阻的条目，显式执行 `sitrepd flush` 只核对已认证的历史。人工重试后，记录完全匹配即可清除条目，无需再次写入。载荷或版本不同的条目仍会受阻，直至过期。
 
 ## 本机 HTTP 接口
 

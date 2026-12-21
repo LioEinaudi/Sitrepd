@@ -31,6 +31,12 @@ Link metadata is isolated in `session-links.sqlite` and excluded from the v1 dat
 
 Location reveals native identifiers. A read-only query needs a separate `allow_read_query` grant and host support. Sitrepd never scans private session files or stores transcripts. It can print a validated manual resume hint on request. Automatic resume and continuation are forbidden.
 
+## Outbox Trust Boundary
+
+Pending semantic facts in `<data_dir>/outbox/` are stored unencrypted on disk inside an owner-private directory (`0700` directory and `0600` files on Unix, private Windows DACL). Keep `<data_dir>` outside Git repositories and exclude `<data_dir>/outbox/` from backups and cold restores.
+
+Before enqueue and before replay, Sitrepd enforces safe storage outside repositories, high-confidence secret and credential-shaped value checks, and project plus authenticated policy checks. Policy or auth rejections block replay without automatic bypass. Queue capacity is bounded to 64 entries, 1 MiB total, and 16 KiB per canonical event (`OUTBOX_FULL` rejects overflow), with a non-extending 24-hour TTL from initial enqueue. `doctor --json` and `status --json` report only queue states and counts and never output queue payloads or paths.
+
 ## User security guidance
 
 ### Pinned release verification
@@ -47,7 +53,7 @@ Project mutations snapshot under Git-excluded `.sitrepd/backups/<id>/` (`manifes
 
 ### Rollback and separate history purge
 
-`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` restores project files only and refuses all changes when post-change hashes or expected absence mismatch. `uninstall` leaves backups, daemon, binary, and SQLite data intact. Deleting SQLite history is a separate offline step. Stop the managed daemon with `sitrepd down`, then run `sitrepd purge-history --confirm` with the same explicit `--port` and `--data-dir`. `purge-history` requires `--confirm` even with `--dry-run`, deletes `sitrepd.sqlite` with its WAL and SHM files and any `session-links.sqlite` with its WAL, SHM and rollback journal, preserves scoped tokens, and never runs automatically.
+`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` restores project files only and refuses all changes when post-change hashes or expected absence mismatch. `uninstall` leaves backups, daemon, binary, and SQLite data intact. Deleting SQLite history is a separate offline step. Stop the managed daemon with `sitrepd down`, then run `sitrepd purge-history --confirm` with the same explicit `--port` and `--data-dir`. `purge-history` requires `--confirm` even with `--dry-run`, deletes `sitrepd.sqlite` with its WAL and SHM files and any `session-links.sqlite` with its WAL, SHM and rollback journal, clears queued reports, preserves scoped tokens, and never runs automatically.
 
 ---
 
@@ -84,6 +90,12 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 
 定位会返回原生会话标识。只读查询还需单独授权 `allow_read_query` 并由宿主提供支持。Sitrepd 不扫描私有会话文件，不存储会话原文。仅在明确请求时打印经过校验的手动恢复提示，禁止自动恢复或续跑。
 
+## 待送达简报的安全边界
+
+`<data_dir>/outbox/` 中的待补报语义事实以未加密形式落盘，目录与文件受属主私有权限保护（Unix 为 `0700`/`0600`，Windows 为私有 DACL）。请将 `<data_dir>` 置于代码仓库之外，并在备份与冷恢复时排除 `<data_dir>/outbox/`。
+
+入队与重放前，Sitrepd 都会执行仓库外安全存储校验、高置信度密钥与凭证形态检查，以及项目与认证策略校验。策略或鉴权拒绝会直接阻断重放。队列容量限制为 64 条、总计 1 MiB、单条规范事件 16 KiB（超出返回 `OUTBOX_FULL`），每条记录自首次入队起保留 24 小时，重试不续期。`doctor --json` 与 `status --json` 仅返回队列状态和计数，不输出队列内容或路径。
+
 ## 用户安全指引
 
 ### 固定版本与来源校验
@@ -100,4 +112,4 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 
 ### 回滚与历史清理
 
-`sitrepd rollback` 仅恢复项目文件，默认选择最新快照，可用 `--list` 查看列表、`--id` 选择快照、`--dry-run` 预览。如果有文件在操作后被修改，或已删除的文件重新出现，整次回滚会中止。`sitrepd uninstall` 保留备份、守护进程、程序和 SQLite 历史。删除历史须单独执行 `sitrepd purge-history --confirm`，与 `sitrepd down` 使用相同的 `--port` 和 `--data-dir`。该命令仅限离线执行，预览也需 `--confirm`，删除 `sitrepd.sqlite` 及其 WAL、SHM 文件，以及存在的 `session-links.sqlite` 及其 WAL、SHM 文件与回滚日志，保留分权令牌。
+`sitrepd rollback` 仅恢复项目文件，默认选择最新快照，可用 `--list` 查看列表、`--id` 选择快照、`--dry-run` 预览。如果有文件在操作后被修改，或已删除的文件重新出现，整次回滚会中止。`sitrepd uninstall` 保留备份、守护进程、程序和 SQLite 历史。删除历史须单独执行 `sitrepd purge-history --confirm`，与 `sitrepd down` 使用相同的 `--port` 和 `--data-dir`。该命令仅限离线执行，预览也需 `--confirm`，删除 `sitrepd.sqlite` 及其 WAL、SHM 文件，以及存在的 `session-links.sqlite` 及其 WAL、SHM 文件与回滚日志，同时清除待送达的简报，保留分权令牌。

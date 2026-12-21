@@ -46,7 +46,20 @@ impl ServerHandler for Adapter {
                 return Ok(tasks::call(&self.client, name, args).await);
             }
             "report_event" => match parse_event(&args) {
-                Ok(e) => self.client.report(&e).await,
+                Ok(e) => match self.client.report(&e).await {
+                    Ok(receipt) => Ok(receipt),
+                    Err(app) => {
+                        let mut error = crate::commands::write_error(&app);
+                        // Keep the raw tool's historical error code on connection failure.
+                        if app.code == "NOT_SENT" {
+                            error["code"] = "DELIVERY_UNCONFIRMED".into();
+                        }
+                        for k in ["task_id", "event_id", "base_version"] {
+                            error[k] = e[k].clone();
+                        }
+                        return Ok(failure(json!({"error":error}), None));
+                    }
+                },
                 Err(e) => Err(e),
             },
             name @ ("locate_session" | "query_session")

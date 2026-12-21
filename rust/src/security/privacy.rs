@@ -197,6 +197,47 @@ pub fn valid_project(project: &str) -> bool {
 }
 
 impl Registry {
+    // Use only the registry returned by authenticated full health. An
+    // out-of-date or unparseable local copy cannot authorize persistence.
+    pub(crate) fn evaluate(
+        dir: &Path,
+        health: &Value,
+        event: &Value,
+        project: Option<&str>,
+        local: Option<&Privacy>,
+    ) -> Result<()> {
+        static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+            r"(?i)(?:cookie|token|secret|password|authorization|tab_proof|sitrepd_(?:ro|pair)_\d+)\s*[:=]|\bbearer\s+\S+"
+        ).unwrap()
+        });
+        let sensitive = || AppError::new(400, "SECRET_DETECTED", "Unsafe outbox content");
+        ensure!(
+            !super::auth::any_string(event, &|s| CREDENTIAL.is_match(s)),
+            sensitive()
+        );
+        let policy: Self = serde_json::from_value(health["privacy"].clone())?;
+        let disk: Self = serde_json::from_slice(
+            &read_private(&dir.join("privacy.json"))?.context("missing privacy policy")?,
+        )?;
+        ensure!(
+            policy.metadata() == disk.metadata()
+                && policy.projects.keys().all(|p| valid_project(p))
+        );
+        let hint = local.map(serde_json::to_string).transpose()?;
+        policy.check(event, project, hint.as_deref())?;
+        for (key, value) in event.as_object().context("invalid event")? {
+            if key == "task_id" && value.as_str().is_some_and(super::request_task_id) {
+                continue;
+            }
+            ensure!(
+                !super::auth::any_string(value, &super::unsafe_diagnostic),
+                sensitive()
+            );
+        }
+        Ok(())
+    }
+
     pub fn load(dir: &Path, floor: Option<Level>) -> Result<Self> {
         let path = dir.join("privacy.json");
         let mut registry: Self = match read_private(&path)? {
