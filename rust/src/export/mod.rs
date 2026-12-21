@@ -1,11 +1,19 @@
 //! Shared, explicit selection and publication for the CLI and in-process consumers.
 mod context;
+mod envelope;
+mod invoke;
 mod output;
 mod render;
 pub(crate) mod selection;
 mod source;
 
+pub(crate) use crate::adapter::visualize::VisualFormat;
+use crate::adapter::{
+    AdapterRegistry,
+    visualize::{INSTRUCTION, InputProtocol, OutputProtocol, VisualizerStatus},
+};
 use crate::args::Args;
+pub(crate) use invoke::{Cancellation, ProgressSink};
 use output::Destination;
 pub(crate) use output::OutputOptions;
 use render::Document;
@@ -15,6 +23,7 @@ use serde::Serialize;
 use source::Guard;
 pub(crate) use source::{TaskSnapshot, TaskTarget, load_task};
 use std::sync::Arc;
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ExportError {
@@ -40,6 +49,26 @@ pub(crate) enum ExportError {
     OutputConflict,
     #[error("EXPORT_WRITE_FAILED")]
     WriteFailed,
+    #[error("EXPORT_INVALID_PROMPT")]
+    InvalidPrompt,
+    #[error("AGENT_UNAVAILABLE")]
+    AgentUnavailable,
+    #[error("AGENT_ISOLATION_UNSUPPORTED")]
+    IsolationUnsupported,
+    #[error("AGENT_SPAWN_FAILED")]
+    SpawnFailed,
+    #[error("AGENT_TIMEOUT")]
+    Timeout,
+    #[error("AGENT_CANCELLED")]
+    Cancelled,
+    #[error("AGENT_OUTPUT_LIMIT")]
+    OutputLimit,
+    #[error("AGENT_INVALID_RESPONSE")]
+    InvalidResponse,
+    #[error("AGENT_EXIT_FAILED")]
+    ExitFailed,
+    #[error("AGENT_INVALID_OPTIONS")]
+    AgentOptions,
 }
 
 /// Contains no raw IDs, endpoints or unrestricted terminal text.
@@ -86,7 +115,126 @@ pub struct Preview {
     pub format: &'static str,
     pub estimate: Estimate,
     pub output: &'static str,
-    pub invocation: Option<()>,
+    pub invocation: Option<InvocationPreview>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InvocationPreview {
+    #[serde(flatten)]
+    pub readiness: VisualizerStatus,
+    pub argv: Vec<String>,
+    pub instruction: &'static str,
+    pub stdin: String,
+    pub input_protocol: InputProtocol,
+    pub output_protocol: OutputProtocol,
+    pub timeout: u64,
+    pub disclosure: &'static str,
+}
+
+pub struct VisualizeRequest {
+    pub agent: String,
+    pub format: VisualFormat,
+    pub command: Option<PathBuf>,
+    pub prompt: Option<String>,
+    pub timeout: u64,
+}
+
+pub struct PreparedVisualization {
+    guard: Arc<Guard>,
+    document: Document,
+    preview: Preview,
+    program: invoke::Program,
+    args: Vec<OsString>,
+    format: VisualFormat,
+}
+
+impl TaskSnapshot {
+    pub fn prepare_visualization(
+        &self,
+        plan: &SelectionPlan,
+        request: VisualizeRequest,
+    ) -> Result<PreparedVisualization, ExportError> {
+        let document = self.project(plan)?;
+        let driver = AdapterRegistry::builtin()
+            .visualizers()
+            .find(|v| v.capability().name == request.agent)
+            .ok_or(ExportError::AgentUnavailable)?;
+        if !(1..=600).contains(&request.timeout)
+            || driver.capability().custom_program != request.command.is_some()
+        {
+            return Err(ExportError::AgentOptions);
+        }
+        let spec = driver
+            .invocation(request.format)
+            .map_err(|_| ExportError::IsolationUnsupported)?;
+        let stdin = envelope::encode(
+            &document,
+            request.format,
+            spec.stdin,
+            request.prompt.as_deref(),
+        )?;
+        let program =
+            invoke::Program::resolve(&spec, request.command.as_deref(), self.guard.data_dir())?;
+        let argv = std::iter::once(program.path.as_os_str())
+            .chain(spec.args.iter().map(OsString::as_os_str))
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let mut preview = self.preview(plan, request.format.extension(), &stdin);
+        if matches!(spec.stdin, InputProtocol::SystemPrompt) {
+            preview.estimate = Estimate::new(&format!("{INSTRUCTION}{stdin}"));
+        }
+        preview.invocation = Some(InvocationPreview {
+            readiness: program.status,
+            argv,
+            instruction: INSTRUCTION,
+            stdin,
+            input_protocol: spec.stdin,
+            output_protocol: spec.stdout,
+            timeout: request.timeout,
+            disclosure: "The external host may send graph structure and your preference to its provider.",
+        });
+        Ok(PreparedVisualization {
+            guard: self.guard.clone(),
+            document,
+            preview,
+            program,
+            args: spec.args,
+            format: request.format,
+        })
+    }
+}
+
+impl PreparedVisualization {
+    pub fn preview(&self) -> Preview {
+        self.preview.clone()
+    }
+
+    pub fn preview_for(&self, output: Option<&OutputOptions>) -> Result<Preview, ExportError> {
+        self.preview().check_output(output, &self.guard)
+    }
+
+    async fn invoke(
+        &self,
+        cancel: Cancellation,
+        progress: ProgressSink,
+    ) -> Result<Vec<u8>, ExportError> {
+        let invocation = self.preview.invocation.as_ref().unwrap();
+        self.guard.verify().await?;
+        self.program.verify(self.guard.data_dir())?;
+        invoke::execute(
+            &self.program.path,
+            &self.args,
+            &invocation.stdin,
+            Duration::from_secs(invocation.timeout),
+            cancel,
+            progress,
+            &[
+                self.guard.workspace.clone(),
+                self.guard.data_dir().to_owned(),
+            ],
+        )
+        .await
+    }
 }
 
 #[derive(Serialize)]

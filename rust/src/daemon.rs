@@ -147,7 +147,7 @@ pub async fn get_health(endpoint: &Endpoint) -> Result<Option<Value>> {
 }
 
 #[cfg(windows)]
-fn detach_pipes() {
+pub(crate) fn detach_pipes() {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 

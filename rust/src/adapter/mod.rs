@@ -4,6 +4,8 @@ mod agy;
 mod driver;
 mod grouped;
 mod session;
+pub(crate) mod visualize;
+use visualize::VisualizeDriver;
 
 use crate::args::Args;
 use agy::AgyHooks;
@@ -93,6 +95,9 @@ pub struct Capabilities {
 }
 
 pub trait HostAdapter: Sync {
+    fn visualizer(&self) -> Option<&dyn VisualizeDriver> {
+        None
+    }
     fn id(&self) -> HostId;
     fn name(&self) -> &'static str {
         self.id().name()
@@ -131,6 +136,9 @@ struct ClaudeAdapter;
 struct AgyAdapter;
 
 impl HostAdapter for GenericAdapter {
+    fn visualizer(&self) -> Option<&dyn VisualizeDriver> {
+        Some(&HostId::Generic)
+    }
     fn id(&self) -> HostId {
         HostId::Generic
     }
@@ -154,6 +162,9 @@ impl HostAdapter for GenericAdapter {
 }
 
 impl HostAdapter for CodexAdapter {
+    fn visualizer(&self) -> Option<&dyn VisualizeDriver> {
+        Some(&HostId::Codex)
+    }
     fn id(&self) -> HostId {
         HostId::Codex
     }
@@ -189,6 +200,9 @@ impl HostAdapter for CodexAdapter {
 }
 
 impl HostAdapter for ClaudeAdapter {
+    fn visualizer(&self) -> Option<&dyn VisualizeDriver> {
+        Some(&HostId::Claude)
+    }
     fn id(&self) -> HostId {
         HostId::Claude
     }
@@ -226,6 +240,9 @@ impl HostAdapter for ClaudeAdapter {
 }
 
 impl HostAdapter for AgyAdapter {
+    fn visualizer(&self) -> Option<&dyn VisualizeDriver> {
+        Some(&HostId::Agy)
+    }
     fn id(&self) -> HostId {
         HostId::Agy
     }
