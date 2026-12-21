@@ -2,11 +2,15 @@
 use crate::{
     adapter::{AdapterRegistry, HookCapability, HookDriver, HookEdit, Host},
     args::Args,
-    project, workspace,
+    project,
+    security::config_guard::{Batch, State},
+    workspace,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{fs, io::Write, path::Path};
+#[cfg(test)]
+use std::fs;
+use std::{io::Write, path::Path};
 
 fn reminder(registry: &AdapterRegistry, name: &str, opts: &Args) -> Result<Option<Value>> {
     if !opts.pos.is_empty() {
@@ -54,41 +58,31 @@ pub fn run(args: &[String]) {
 
 struct Settings {
     doc: Value,
-    mode: u32,
-    original: Option<String>,
+    original: State,
 }
 
 fn read(root: &Path, name: &str, driver: &dyn HookDriver) -> Result<Settings> {
     let file = root.join(name);
-    let dir = file.parent().context("Hook directory")?;
     ensure!(
-        workspace::entry(dir)?.is_none_or(|m| m.is_dir()),
+        workspace::entry(file.parent().context("Hook directory")?)?.is_none_or(|m| m.is_dir()),
         "Unsafe hook directory"
     );
-    let Some(meta) = workspace::entry(&file)? else {
-        return Ok(Settings {
-            doc: json!({}),
-            mode: 0o600,
-            original: None,
-        });
-    };
     ensure!(
-        workspace::single_file(&file, &meta)? && meta.len() <= 1024 * 1024,
-        "Unsafe hook settings file"
+        workspace::entry(&file)?.is_none_or(|m| m.len() <= 1024 * 1024),
+        "Host settings too large"
     );
-    let raw = fs::read_to_string(file)?;
-    let doc = driver.parse(&raw)?;
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o777
+    let original = State::read(root, name)?;
+    let doc = if let Some(bytes) = &original.bytes {
+        driver.parse(std::str::from_utf8(bytes)?)?
+    } else {
+        json!({})
     };
-    #[cfg(windows)]
-    let mode = 0o600;
-    Ok(Settings {
-        doc,
-        mode,
-        original: Some(raw),
+    Ok(Settings { doc, original })
+}
+
+pub fn conflict(root: &Path, name: &str, driver: &dyn HookDriver) -> bool {
+    read(root, name, driver).map_or(true, |s| {
+        driver.state(Some(&s.doc)).0 == "fallback" || driver.customized(&s.doc)
     })
 }
 
@@ -107,72 +101,63 @@ pub fn statuses(root: &Path, registry: &AdapterRegistry) -> (Value, Value) {
 }
 
 fn update(
-    root: &Path,
+    batch: &mut Batch,
     cap: &HookCapability,
     driver: &dyn HookDriver,
     install: bool,
-    dry: bool,
 ) -> Result<()> {
     let name = cap.config_path;
-    let file = root.join(name);
-    let Settings {
-        mut doc,
-        mode,
-        original,
-    } = read(root, name, driver)?;
+    let file = batch.root.join(name);
+    let Settings { mut doc, original } = read(&batch.root, name, driver)?;
+    let existed = original.bytes.is_some();
     let (status, _) = driver.state(Some(&doc));
     if install || !driver.can_remove_on_fallback() {
         ensure!(status != "fallback", "Host hooks disabled or conflicting");
     }
+    ensure!(
+        batch.force || !driver.customized(&doc),
+        "Edited managed hooks. Inspect or rerun with --force."
+    );
     if install && let Some(rule) = cap.private_git_exclude {
-        workspace::protect_private_file(root, rule, dry)?;
+        workspace::protect_private_file(&batch.root, rule, batch.dry)?;
     }
     if install && status == "installed" {
+        batch.record(name, original.bytes.as_deref());
         println!("up-to-date {}", file.display());
         return Ok(());
     }
-    let edit = driver.merge(&mut doc, name, install, dry, original.is_some());
+    let edit = driver.merge(&mut doc, name, install, batch.dry, existed);
     if edit == HookEdit::Unchanged {
+        if !install {
+            batch.record(name, None);
+        }
         return Ok(());
     }
-    let dir = file.parent().unwrap();
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     ensure!(bytes.len() <= 1024 * 1024, "Host settings too large");
-    if dry {
+    if batch.dry {
+        let dir = file.parent().unwrap();
         if !dir.exists() {
             println!("[dry-run] mkdir {}", dir.display());
         }
-        // Never print other settings (they can contain credentials).
         if !install {
             let what = driver.removal_label();
             println!("[dry-run] remove managed {what} from {}", file.display());
         }
-        return Ok(());
-    }
-    if workspace::entry(dir)?.is_none() {
-        fs::create_dir(dir)?;
-    }
-    // The host may have rewritten its own settings while we checked Git.
-    let current = read(root, name, driver)?;
-    ensure!(
-        current.original == original && current.mode == mode,
-        "Host settings changed"
-    );
-    if edit == HookEdit::Delete {
-        fs::remove_file(&file)?;
     } else {
-        workspace::replace(&file, &bytes, mode)?;
+        println!(
+            "{} {}",
+            if install { "installed" } else { "removed" },
+            file.display()
+        );
     }
-    println!(
-        "{} {}",
-        if install { "installed" } else { "removed" },
-        file.display()
-    );
+    batch.record(name, install.then_some(bytes.as_slice()));
+    batch.change(original, (edit != HookEdit::Delete).then_some(bytes));
     Ok(())
 }
 
-pub fn configure(root: &Path, hosts: &[Host], install: bool, dry: bool) {
+pub fn plan(batch: &mut Batch, hosts: &[Host], install: bool, strict: bool) -> Result<()> {
     let mut supported = false;
     for host in hosts {
         let Some((cap, driver)) = host.hook_config() else {
@@ -185,9 +170,14 @@ pub fn configure(root: &Path, hosts: &[Host], install: bool, dry: bool) {
             continue;
         };
         supported = true;
-        if update(root, &cap, driver, install, dry).is_err() {
+        if update(batch, &cap, driver, install).is_err() {
+            ensure!(
+                !strict,
+                "Hook conflict: {}. Inspect settings before uninstalling. Only recognized managed entries can be replaced with --force.",
+                cap.config_path
+            );
             eprintln!(
-                "Hook fallback · {} unchanged. Check JSON, file permissions and host support. Use project instructions.",
+                "Hook fallback · {} unchanged. Inspect edited handlers before using --force. Check JSON, file permissions and host support. Use project instructions.",
                 cap.config_path
             );
         }
@@ -197,6 +187,7 @@ pub fn configure(root: &Path, hosts: &[Host], install: bool, dry: bool) {
             "Use a trusted sitrepd on PATH. Review the configured hooks in your host. Follow project instructions if hooks are unavailable."
         );
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -222,11 +213,15 @@ mod tests {
     #[test]
     fn agy_preserves_named_hooks_and_rejects_duplicate_keys() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let root = root.path();
+        let root = &root.path().canonicalize()?;
         let registry = AdapterRegistry::builtin();
         let (cap, driver) = registry.hook(Some("agy")).unwrap();
         let file = root.join(cap.config_path);
-        let update = |install, dry| update(root, &cap, driver, install, dry);
+        let update = |install, dry| -> Result<()> {
+            let mut batch = Batch::open(root, false, dry, false)?;
+            update(&mut batch, &cap, driver, install)?;
+            batch.commit(if install { "enable" } else { "disable" })
+        };
         let read = || read(root, cap.config_path, driver);
         update(true, true)?;
         assert!(!file.exists());

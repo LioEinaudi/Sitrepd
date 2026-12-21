@@ -120,6 +120,41 @@ impl HookDriver for GroupedHooks {
         (status, checks)
     }
 
+    fn customized(&self, doc: &Value) -> bool {
+        // A single unfiltered SessionStart was shipped before checkpoint
+        // routing. Duplicate exact handlers also remain recognizable.
+        let mut found = std::collections::BTreeSet::new();
+        let mut legacy = false;
+        for event in EVENTS {
+            for group in doc["hooks"][event].as_array().into_iter().flatten() {
+                for item in group["hooks"].as_array().into_iter().flatten() {
+                    let Some(((name, kind, matcher), keep)) = managed(item) else {
+                        continue;
+                    };
+                    let actual = group.get("matcher").and_then(Value::as_str);
+                    if event != kind
+                        || *item != self.handler(name, keep)
+                        || (actual != matcher && !(name == "session-start" && actual.is_none()))
+                        || group
+                            .as_object()
+                            .unwrap()
+                            .keys()
+                            .any(|k| k != "hooks" && k != "matcher")
+                    {
+                        return true;
+                    }
+                    legacy |= name == "session-start" && actual.is_none();
+                    found.insert(name);
+                }
+            }
+        }
+        if legacy {
+            found.len() != 1
+        } else {
+            !found.is_empty() && found.len() != CHECKPOINTS.len()
+        }
+    }
+
     fn merge(
         &self,
         doc: &mut Value,

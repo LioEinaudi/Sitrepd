@@ -5,6 +5,7 @@ use crate::{
     client::Client,
     config::{Endpoint, absolute, parse_port, same_dir},
     hooks,
+    security::config_guard::{Batch, State},
     security::privacy::{Level, Privacy, valid_project},
     tracking,
     workspace::{self, Pointer},
@@ -217,13 +218,13 @@ pub async fn configure(enable: bool, args: &[String]) -> Result<()> {
             Selection::Project,
             args,
             &["workspace", "project", "port", "data-dir", "privacy"],
-            &["hooks", "dry-run"],
+            &["hooks", "dry-run", "force"],
         )?
     } else {
         Args::parse(
             args,
             &["workspace", "port", "data-dir"],
-            &["remove-hooks", "dry-run"],
+            &["remove-hooks", "dry-run", "force"],
         )?
     };
     ensure!(opts.pos.is_empty(), "Unexpected positional argument.");
@@ -234,23 +235,24 @@ pub async fn configure(enable: bool, args: &[String]) -> Result<()> {
     let file = root.join(FILE);
     // Validate before touching Git or creating the persistent guard. Never
     // apply the optimistic snapshot after waiting for a concurrent writer.
-    let mut change = plan(&root, &opts, enable)?;
-    let _lock = if dry {
-        None
-    } else {
+    if !dry {
+        plan(&root, &opts, enable)?;
         if enable {
             tracking::validate_instructions(&root, &instructions)?;
         }
-        workspace::prepare(&root, false)?;
-        let guard = workspace::lock(&root, 1200)?;
-        change = plan(&root, &opts, enable)?;
-        Some(guard)
+    }
+    let mut batch = Batch::open(&root, false, dry, opts.has("force"))?;
+    let original = State::read(&root, FILE)?;
+    let pointer = if enable {
+        None
+    } else {
+        Some(State::read(&root, ".sitrepd/current.json")?)
     };
     let Change {
         config,
         changed,
         remove,
-    } = change;
+    } = plan(&root, &opts, enable)?;
     let pointer_path = root.join(".sitrepd/current.json");
     let mut bytes = serde_json::to_vec_pretty(&config)?;
     bytes.push(b'\n');
@@ -267,20 +269,18 @@ pub async fn configure(enable: bool, args: &[String]) -> Result<()> {
         }
     }
     if enable {
-        tracking::instructions(&root, &instructions, dry, true)?;
+        tracking::plan(&mut batch, &instructions, false)?;
     }
-    // Disable reminders before unbinding, even if optional hook cleanup fails.
-    if !dry {
-        if changed {
-            workspace::replace(&file, &bytes, 0o600)?;
-        }
-        if remove {
-            fs::remove_file(pointer_path)?;
-        }
+    if changed {
+        batch.change(original, Some(bytes));
+    }
+    if remove {
+        batch.change(pointer.context("Missing pointer state")?, None);
     }
     if opts.has("hooks") || opts.has("remove-hooks") {
-        hooks::configure(&root, &hosts, enable, dry);
+        hooks::plan(&mut batch, &hosts, enable, false)?;
     }
+    batch.commit(if enable { "enable" } else { "disable" })?;
     if !dry {
         println!(
             "Project tracking {} · {}",

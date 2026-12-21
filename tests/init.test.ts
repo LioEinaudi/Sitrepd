@@ -61,7 +61,8 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
     assert.equal(statSync(file).mtimeMs, stamp.getTime());
     assert.equal(read(file), block);
   }
-  assert.ok(!existsSync(join(cwd, '.sitrepd')));
+  assert.ok(existsSync(join(cwd, '.sitrepd/managed.json')));
+  assert.ok(!existsSync(join(cwd, '.sitrepd/config.json')));
 });
 
 test('init 从子目录选取最近的 Git 根，单选宿主时只追加指定文件', t => {
@@ -85,17 +86,12 @@ test('init 从子目录选取最近的 Git 根，单选宿主时只追加指定�
   assert.deepEqual(readdirSync(cwd).sort(), ['.git', 'nested repo']);
 });
 
-test('init 将旧版 resume 围栏幂等升级为 --compact，保留 BOM、CRLF、用户前后文及末尾空格', t => {
+test('init 幂等升级 v0.3.1 围栏，保留 BOM、CRLF、用户前后文及末尾空格', t => {
   const { run, agents, claude } = fixture(t);
   run('--claude');
   const block = read(claude).trimEnd().replace(/\r?\n/g, '\r\n');
   const prefix = '\uFEFF# 规则\r\n\r\n', suffix = '\r\n\r\n## 其他\r\n保留  ';
-  const old = prefix + [
-    begin, '## sitrepd Continuous Task Tracking', '',
-    '- If present, run `sitrepd resume` first.',
-    '- After `done`, start linked work with `sitrepd start "<goal>" --parent-task <previous_task_id>`.',
-    end,
-  ].join('\r\n') + suffix;
+  const old = prefix + read('tests/fixtures/v0.3.1-block.txt').trimEnd().replace(/\r?\n/g, '\r\n') + suffix;
   writeFileSync(agents, old);
   run('--agents', '--dry-run');
   assert.equal(read(agents), old);
@@ -111,6 +107,7 @@ test('init 拒绝缺失、倒置或重复的围栏，不覆盖原始规则', t =
     const original = markers.join('\n用户规则\n');
     writeFileSync(agents, original);
     assert.throws(() => run('--agents'));
+    assert.throws(() => run('--agents', '--force'));
     assert.equal(read(agents), original);
   }
 });

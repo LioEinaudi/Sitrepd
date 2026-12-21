@@ -116,7 +116,7 @@ pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
 
 // A managed daemon can remove its registration after the directory
 // entry check. Validate link count and permissions on the open handle.
-fn open_regular(path: &Path) -> Result<Option<fs::File>> {
+pub(crate) fn open_regular(path: &Path) -> Result<Option<fs::File>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]

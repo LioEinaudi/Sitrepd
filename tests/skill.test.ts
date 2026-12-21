@@ -54,7 +54,18 @@ test('install-skill installs all three hosts by default and updates only changed
   assert.deepEqual(await run(['--all']), ['up-to-date ' + claude, 'up-to-date ' + codex, 'up-to-date ' + agy]);
   assert.equal((await stat(agy)).mtimeMs, agyBefore.mtimeMs);
   await writeFile(claude, 'old');
-  assert.deepEqual(await run(['--claude', '--codex']), ['updated ' + claude, 'up-to-date ' + codex]);
+  await assert.rejects(run(['--claude', '--codex']), /--force/);
+  assert.equal(await readFile(claude, 'utf8'), 'old');
+  assert.deepEqual(await run(['--claude', '--codex', '--force']), ['updated ' + claude, 'up-to-date ' + codex]);
+  const state = join(home, '.local/share/sitrepd');
+  const backups = join(state, 'skill-backups');
+  const copies = (await readdir(backups, { recursive: true })).filter(path => path.endsWith('.bin'));
+  const contents = await Promise.all(copies.map(path => readFile(join(backups, path), 'utf8')));
+  assert.ok(contents.includes('old'));
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(join(state, 'managed-skills.json'))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(backups, copies[contents.indexOf('old')]))).mode & 0o777, 0o600);
+  }
   assert.deepEqual(await readFile(claude), source);
   assert.equal((await stat(codex)).mtimeMs, before.mtimeMs);
   assert.equal(await readFile(join(other, 'SKILL.md'), 'utf8'), 'unrelated');

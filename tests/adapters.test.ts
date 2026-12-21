@@ -27,7 +27,7 @@ test('init --generic selects only AGENTS.md and shares it with Codex and agy', a
   const rules = join(cwd, 'AGENTS.md');
   const created = await cli('init', '--generic');
   assert.ok(created.stdout.includes('created ' + rules));
-  assert.deepEqual(await readdir(cwd), ['AGENTS.md']);
+  assert.deepEqual((await readdir(cwd)).sort(), ['.sitrepd', 'AGENTS.md']);
   const repeat = await cli('init', '--generic', '--agy', '--agents');
   assert.equal(repeat.stdout.split(rules).length - 1, 1);
   assert.equal((await readFile(rules, 'utf8')).split('<!-- sitrepd:begin -->').length - 1, 1);
@@ -86,7 +86,7 @@ test('install-skill --generic writes only the shared .agents skill in each scope
   const project = join(cwd, skill);
   const install = async (...flags: string[]) => (await cli('install-skill', '--generic', ...flags)).stdout.trim();
   assert.equal(await install('--project', cwd), 'installed ' + project);
-  assert.deepEqual(await readdir(cwd), ['.agents']);
+  assert.deepEqual((await readdir(cwd)).sort(), ['.agents', '.sitrepd']);
   const source = new URL('../../skills/agent-report/SKILL.md', import.meta.url);
   assert.deepEqual(await readFile(project), await readFile(source));
   assert.equal(await install('--agy', '--codex', '--project', cwd), 'up-to-date ' + project);

@@ -146,8 +146,7 @@ test('opt-in and preview are independent of manual binding and daemon lifetime',
 test('doctor identifies old lifecycle fences and previews targeted init and enable upgrades', async t => {
   const { root, cli, enable, agents, doctor, config } = await fixture(t);
   const claude = join(root, 'CLAUDE.md');
-  const old = '# Local rules\n<!-- sitrepd:begin -->\n## Sitrepd Continuous Task Tracking\n' +
-    'Use sitrepd begin and resume --compact.\n<!-- sitrepd:end -->\nUser notes\n';
+  const old = '# Local rules\n' + read('tests/fixtures/v0.3.1-block.txt').replaceAll('\r\n', '\n') + 'User notes\n';
   for (const path of [agents, claude]) writeFileSync(path, old);
   const report = await doctor();
   assert.deepEqual(report.instructions, { agents: 'outdated', claude: 'outdated' });
@@ -472,7 +471,9 @@ test('SessionStart uses fixed output, ignores stdin, merges only its marker and 
   changed.hooks.SessionStart[1].hooks[0].timeout = 99;
   writeFileSync(claude, JSON.stringify(changed));
   assert.equal((await doctor()).hooks.claude, 'outdated');
-  await enable('--hooks', '--claude');
+  assert.match((await run('enable', '--hooks', '--claude')).stderr, /fallback/);
+  assert.deepEqual(json(claude), changed);
+  await enable('--hooks', '--claude', '--force');
   assert.equal(read(claude), original);
   const hook = () => cli('hook', 'session-start', '--managed-v1');
   const clean = await hook();

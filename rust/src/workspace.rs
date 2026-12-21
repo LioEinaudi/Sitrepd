@@ -76,12 +76,12 @@ pub fn entry(path: &Path) -> Result<Option<Metadata>> {
 }
 
 #[cfg(windows)]
-fn file_identity(path: &Path, _: &Metadata) -> Result<(u64, u64, u64)> {
+pub(crate) fn file_identity(path: &Path, _: &Metadata) -> Result<(u64, u64, u64)> {
     handle_identity(&File::open(path)?)
 }
 
 #[cfg(windows)]
-fn handle_identity(file: &File) -> Result<(u64, u64, u64)> {
+pub(crate) fn handle_identity(file: &File) -> Result<(u64, u64, u64)> {
     let info = winapi_util::file::information(file)?;
     Ok((
         info.volume_serial_number(),
@@ -91,12 +91,12 @@ fn handle_identity(file: &File) -> Result<(u64, u64, u64)> {
 }
 
 #[cfg(unix)]
-fn file_identity(_: &Path, info: &Metadata) -> Result<(u64, u64, u64)> {
+pub(crate) fn file_identity(_: &Path, info: &Metadata) -> Result<(u64, u64, u64)> {
     Ok(unix_identity(info))
 }
 
 #[cfg(unix)]
-fn handle_identity(file: &File) -> Result<(u64, u64, u64)> {
+pub(crate) fn handle_identity(file: &File) -> Result<(u64, u64, u64)> {
     Ok(unix_identity(&file.metadata()?))
 }
 
@@ -178,7 +178,10 @@ pub fn check_private(root: &Path) -> Result<()> {
     }
     const UNCONFIRMED: &str =
         "Git 未确认工作区指针和锁文件已忽略，请检查 Git 命令、已跟踪文件和忽略规则。";
-    const FILES: [&str; 4] = [
+    const FILES: [&str; 7] = [
+        ".sitrepd/",
+        ".sitrepd/managed.json",
+        ".sitrepd/backups/",
         ".sitrepd/config.json",
         ".sitrepd/current.json",
         ".sitrepd/current.json.lock",
@@ -186,12 +189,13 @@ pub fn check_private(root: &Path) -> Result<()> {
     ];
     // check-ignore exits successfully if *any* path is ignored. A tracked
     // lock or an exception in .gitignore must also stop stale-file eviction.
-    let ignored = git(
-        root,
-        &["check-ignore", "--", FILES[0], FILES[1], FILES[2], FILES[3]],
-    )
-    .context(UNCONFIRMED)?;
-    ensure!(ignored.lines().eq(FILES), UNCONFIRMED);
+    let mut args = vec!["check-ignore", "--"];
+    args.extend(FILES);
+    let ignored = git(root, &args).context(UNCONFIRMED)?;
+    ensure!(
+        ignored.lines().eq(FILES) && git(root, &["ls-files", "--", ".sitrepd/"])?.is_empty(),
+        UNCONFIRMED
+    );
     Ok(())
 }
 
@@ -407,7 +411,7 @@ fn tolerate_missing(result: Result<()>) -> Result<()> {
 
 // All writers lock the same persistent file. Never truncate or unlink it:
 // waiters must still coordinate on that inode after a crash or handoff.
-fn try_guard(path: &Path) -> Result<Option<File>> {
+pub(crate) fn try_guard(path: &Path) -> Result<Option<File>> {
     const INVALID_GUARD: &str = "工作区保护锁必须是普通文件，不能是链接。";
     ensure!(entry(path)?.is_none_or(|m| m.is_file()), INVALID_GUARD);
     let mut options = OpenOptions::new();
@@ -553,6 +557,8 @@ pub fn prepare(root: &Path, preview: bool) -> Result<()> {
                 builder.mode(0o700);
             }
             builder.recursive(true).create(&dir)?;
+            #[cfg(windows)]
+            crate::security::windows::directory(&dir, true)?;
         }
     }
     if preview {

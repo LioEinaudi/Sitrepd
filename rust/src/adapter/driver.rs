@@ -24,6 +24,9 @@ pub trait HookDriver {
     }
     fn validate(&self, doc: &Value) -> Result<()>;
     fn state(&self, doc: Option<&Value>) -> (&'static str, Value);
+    fn customized(&self, doc: &Value) -> bool {
+        self.state(Some(doc)).0 == "outdated"
+    }
     fn merge(
         &self,
         doc: &mut Value,
