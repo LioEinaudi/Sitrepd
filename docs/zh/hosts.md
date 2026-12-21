@@ -352,7 +352,7 @@ sitrepd start \
 sitrepd down --data-dir "$drill/data" --port 4318
 ```
 
-若只想暂停某项目的自动上报，请在该项目执行 `sitrepd disable`。如需移除宿主接入，先执行 `sitrepd disable --remove-hooks`，再删除本次加入的 MCP 条目、已安装的 Skill（全局或项目目录）、`<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 间的围栏指令及工作区指针，然后重开会话。服务数据保留在本机目录。
+若只想暂停自动上报，请在项目内执行 `sitrepd disable`。如需移除项目接入，先用 `sitrepd uninstall --dry-run` 预览，再运行 `sitrepd uninstall`。仅在需要同时移除全局 Skill 时加 `--global-skills`。手动移除自行添加的 MCP 条目后重开会话。守护进程与 SQLite 历史保留。
 
 ## 开发自测范围
 

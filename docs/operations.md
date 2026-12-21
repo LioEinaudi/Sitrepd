@@ -137,10 +137,9 @@ Re-run the pinned installer (`install.sh` / `install.ps1`), run `brew upgrade si
 ```sh
 sitrepd restart
 sitrepd status
-sitrepd install-skill --project .
 ```
 
-Run `sitrepd init` in each tracked repository to refresh the fenced instruction block, then restart the host session and refresh the browser to load the new adapter and UI.
+In each tracked repository, run `sitrepd install-skill --project .` and `sitrepd init` to refresh the Skill and fenced instructions. If you installed the Skill globally, update it once with `sitrepd install-skill` instead. Restart the host session and refresh the browser to load the new adapter and UI.
 
 - `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.
 - `GET /api/health/full` requires `read.token` or `admin.token` and adds `pid`, `port`, `data_dir`, `instance`, `started_at`, `privacy_policy` and privacy metadata.

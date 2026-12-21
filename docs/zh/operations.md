@@ -137,10 +137,9 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 ```sh
 sitrepd restart
 sitrepd status
-sitrepd install-skill --project .
 ```
 
-在每个已追踪仓库里运行 `sitrepd init` 更新围栏指令，重启宿主会话并刷新浏览器以加载新版适配器和界面。
+在每个已追踪仓库里运行 `sitrepd install-skill --project .` 和 `sitrepd init` 更新 Skill 与围栏指令。若原来全局安装了 Skill，只需执行一次 `sitrepd install-skill` 更新全局副本。重启宿主会话并刷新浏览器以加载新版适配器和界面。
 
 - `GET /api/health` 为公开接口，仅返回 `ok`、`version`、`build`、`demo`、`auth_v`（`2`）和 `read_auth`。
 - `GET /api/health/full` 需要 `read.token` 或 `admin.token`，额外返回 `pid`、`port`、`data_dir`、`instance`、`started_at`、`privacy_policy` 和隐私元数据。

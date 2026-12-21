@@ -356,7 +356,7 @@ When finished with the drill, run `down` in the original shell using the same `d
 sitrepd down --data-dir "$drill/data" --port 4318
 ```
 
-To pause automatic reporting in a tracked project, run `sitrepd disable` in that project. To remove the integration, run `sitrepd disable --remove-hooks`, then remove the added MCP entry, installed Skill file (global or project), fenced `<!-- sitrepd:begin -->` … `<!-- sitrepd:end -->` block and workspace pointer, then start a fresh session. Existing service data stays in its local directory.
+To pause automatic reporting, run `sitrepd disable` in the project. To remove the project integration, preview `sitrepd uninstall --dry-run`, then run `sitrepd uninstall`. Add `--global-skills` only to remove global Skills as well. Remove any MCP entry you added manually, then start a fresh session. The daemon and SQLite history are preserved.
 
 ## Development Verification Scope
 
