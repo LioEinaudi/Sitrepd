@@ -153,6 +153,45 @@ async fn serialized_byte_limit_refuses_a_new_entry_before_the_count_limit() -> R
 }
 
 #[tokio::test]
+async fn a_full_queue_can_persist_rebases_and_blockers_for_every_entry() -> Result<()> {
+    use crate::{outbox::Block, protocol::MAX_SAFE};
+    let (_home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    let target = MAX_BYTES / MAX_ENTRIES - REPLACEMENT_HEADROOM;
+    for id in 1..=MAX_ENTRIES {
+        let mut item = report(id);
+        item.order = id as u64;
+        item.event["text"] = "测".repeat(1000).into();
+        item.event["detail"] = "试".repeat(4000).into();
+        item.event["next"] = "".into();
+        let room = target - serde_json::to_vec(&item)?.len();
+        if id == MAX_ENTRIES {
+            item.event["next"] = "x".repeat(room + 1).into();
+            assert!(queue.insert(item.clone()).unwrap_err().is::<Full>());
+        }
+        item.event["next"] = "x".repeat(room).into();
+        queue.insert(item)?;
+    }
+    assert_eq!(queue.bytes, MAX_ENTRIES * target);
+    for i in 0..MAX_ENTRIES {
+        let mut entry = queue.records[i].entry.clone();
+        entry.event["base_version"] = MAX_SAFE.into();
+        queue.replace(i, entry.clone())?;
+        entry.blocked = Some(Block::DestinationChanged);
+        queue.replace(i, entry)?;
+    }
+    drop(queue);
+    let saved = Queue::inspect(&data)?.unwrap();
+    assert!(saved.bytes <= MAX_BYTES);
+    assert_eq!(saved.records.len(), MAX_ENTRIES);
+    for record in saved.records {
+        assert_eq!(record.entry.event["base_version"], MAX_SAFE);
+        assert_eq!(record.entry.blocked, Some(Block::DestinationChanged));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reject_hardlinked_entries_and_preserve_the_other_name() -> Result<()> {
     let (home, data) = fixture()?;
     let mut queue = Queue::lock(&data, true).await?.unwrap();

@@ -19,6 +19,10 @@ mod tests;
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RECORD: usize = 20 * 1024;
+// A later rebase can add 15 digits to base_version, and replacing null
+// with the longest quoted blocking reason adds 17 bytes. Reserve space
+// for every accepted entry, even if they all need both changes.
+const REPLACEMENT_HEADROOM: usize = 40;
 #[derive(Debug, thiserror::Error)]
 #[error("OUTBOX_FULL")]
 pub(super) struct Full;
@@ -191,8 +195,10 @@ impl Queue {
         entry.order = self.reserve()?;
         entry.validate()?;
         let raw = serde_json::to_vec(&entry)?;
+        let reserved = (self.records.len() + 1) * REPLACEMENT_HEADROOM;
         ensure!(
-            raw.len() <= MAX_RECORD && self.bytes + raw.len() <= MAX_BYTES,
+            raw.len() + REPLACEMENT_HEADROOM <= MAX_RECORD
+                && self.bytes + raw.len() + reserved <= MAX_BYTES,
             Full
         );
         let path = self

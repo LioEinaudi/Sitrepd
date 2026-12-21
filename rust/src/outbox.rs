@@ -249,7 +249,7 @@ pub(crate) fn inspect(root: &Path, ep: &Endpoint) -> Option<DeliveryCounts> {
     Some(counts)
 }
 
-pub(crate) async fn purge(data: &Path, dry: bool) -> Result<Option<storage::Queue>> {
+async fn clear_entries(data: &Path, dry: bool) -> Result<Option<Queue>> {
     let mut queue = if dry {
         Queue::inspect(data)?
     } else {
@@ -259,6 +259,24 @@ pub(crate) async fn purge(data: &Path, dry: bool) -> Result<Option<storage::Queu
         q.purge(dry)?;
     }
     Ok(queue)
+}
+
+pub(crate) async fn purge(
+    data: &Path,
+    dry: bool,
+    delete_history: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    const UNSAFE: &str = "Unsafe or busy outbox";
+    // Keep an existing guard through database deletion. In-flight writers
+    // must prove database identity again after taking the same guard.
+    let queue = clear_entries(data, dry).await.context(UNSAFE)?;
+    delete_history().await?;
+    // Without an initial guard a writer could have published its first
+    // report just before unlink. After unlink no new writer can pass screen.
+    if !dry && queue.is_none() {
+        clear_entries(data, false).await.context(UNSAFE)?;
+    }
+    Ok(())
 }
 
 // A branch can continue during a main wait. A main answer must also be
@@ -399,6 +417,41 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn purge_collects_first_publication_during_unlink() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let dir = root.join("data");
+        auth::prepare_dir(&dir)?;
+        let db = dir.join("sitrepd.sqlite");
+        std::fs::write(&db, [])?;
+        let health = json!({"database_id":&database_id(&dir)?[..32],"privacy":Registry::load(&dir,None)?.metadata()});
+        let ep = Endpoint {
+            data_dir: dir.clone(),
+            port: u16::MAX,
+        };
+        let state = json!({"task_id":"test","version":1,"started_at":"2026-01-01T00:00:00Z","goal":"Check"});
+        let delivery = Delivery {
+            root: &root,
+            health: &health,
+            state: &state,
+            automatic: true,
+        };
+        let event = parse_event(
+            &json!({"v":1,"type":"progress","task_id":"test","event_id":"sample","actor":"test","text":"Checked","next":"Confirm","base_version":1}),
+        )?;
+        purge(&dir, false, async || {
+            assert!(!dir.join("outbox").exists());
+            delivery.save(&ep, &event).await?;
+            assert_eq!(inspect(&root, &ep).unwrap().pending, 1);
+            std::fs::remove_file(&db)?;
+            Ok(())
+        })
+        .await?;
+        assert!(delivery.save(&ep, &event).await.is_err());
+        assert_eq!(inspect(&root, &ep).unwrap().pending, 0);
+        Ok(())
+    }
     #[test]
     fn semantic_facts_only() {
         for kind in ["method", "progress", "problem", "resolve", "decision"] {
