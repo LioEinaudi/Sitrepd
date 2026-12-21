@@ -233,7 +233,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | DISABLED、MISSING_BINDING、BINDING_CHANGED、ENDPOINT_MISMATCH | 核对追踪开关、预期任务 ID，以及项目、指针与适配器指定的端口和数据目录。不要猜测其他任务。 |
 | REQUIRES_TERMINAL | 只有绑定任务已结束时才可用 `follow-up`。 |
 | SERVICE_OFFLINE、SERVICE_UNAVAILABLE、INVALID_RESPONSE、READ_FAILED | 核实服务健康状态和端点配置。只读操作不会拉起服务。 |
-| OUTBOX_FULL | `error.queue_code` 表示队列已满，`queued=false`。未覆盖已有记录。使用 `sitrepd flush` 处理队列并核对任务历史。 |
+| OUTBOX_FULL | 队列已满时 `queued=false`，更新操作在 `error.queue_code`、`begin` 和 `begin_task` 在顶层 `queue_code` 返回此码。已有记录保留。使用 `sitrepd flush` 处理队列并核对任务历史。 |
 | DELIVERY_UNCONFIRMED | 向宿主说明送达尚未确认。`report_update` 在 `error` 内返回 `task_id`、`event_id`、`base_version`，`begin_task` 在顶层返回这些字段。先通过 `get_task` 核实，再按原身份和载荷重试。 |
 | UNKNOWN_TOOL | 对照 `tools/list` 的响应核对工具名。 |
 
@@ -252,6 +252,8 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 在线语义更新前最多尝试恢复一条相关的早期简报，不允许依赖项越序提交，`finish done` 必须完成核对。处于 `WAITING_FOR_ANSWER` 时，主线事实延后，独立分支事实仍可继续上报。
 
 恢复时先用原始载荷（包括 `base_version`）核对历史。若事件尚未提交，先按原版本尝试。仅当自动版本收到明确的 `409 VERSION_CONFLICT`，且新增事件全部来自独立分支，父节点、引用、目标、阶段和任务状态仍然有效时，才允许调整版本，最多重试两次。每次重试前保存新载荷。锁定版本发生冲突、标识不符、任务结束或策略与鉴权拒绝时，停止重放并核对完整历史。
+
+对已受阻的条目，显式执行 `sitrepd flush` 只核对已认证的历史。人工重试后，记录完全匹配即可清除条目，无需再次写入。载荷或版本不同的条目仍会受阻，直至过期。
 
 ## 本机 HTTP 接口
 

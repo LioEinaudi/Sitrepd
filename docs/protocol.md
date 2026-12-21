@@ -243,7 +243,7 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `DISABLED`, `MISSING_BINDING`, `BINDING_CHANGED`, `ENDPOINT_MISMATCH` | Check tracking, the expected task ID, and the port and data directory configured for the project, pointer and adapter. Never guess another task. |
 | `REQUIRES_TERMINAL` | The bound task must end before a `follow-up`. |
 | `SERVICE_OFFLINE`, `SERVICE_UNAVAILABLE`, `INVALID_RESPONSE`, `READ_FAILED` | Verify service health and the configured endpoint. Reads never start a daemon. |
-| `OUTBOX_FULL` | Returned in `error.queue_code` with `queued=false`. Existing entries are preserved. Run `sitrepd flush` and verify task history. |
+| `OUTBOX_FULL` | With `queued=false`, check `error.queue_code` for updates or the top-level `queue_code` for `begin` and `begin_task`. Existing entries are preserved. Run `sitrepd flush` and verify task history. |
 | `DELIVERY_UNCONFIRMED` | Tell the host that delivery is uncertain. `report_update` returns `task_id`, `event_id`, and `base_version` inside `error`. `begin_task` returns them at the top level. Check `get_task` before retrying with the same identity and payload. |
 | `UNKNOWN_TOOL` | Check the tool name against the `tools/list` response. |
 
@@ -262,6 +262,8 @@ Only unconfirmed semantic `progress`, `method`, `decision`, `problem`, and `reso
 Online semantic updates attempt at most one relevant predecessor with no dependent overtaking, and `finish done` requires full reconciliation. Under `WAITING_FOR_ANSWER`, main facts are deferred while independent branch facts may still proceed.
 
 Replay checks exact canonical history including `base_version` and retries the original payload first. Only an explicit `409 VERSION_CONFLICT` on an automatic version permits up to two guarded retries for independent branch drift when `parent_id`, `ref`, `goal`, `stage`, and `state` remain valid. The updated version is persisted before each retry. Conflicts on locked versions, mismatched identities, terminal tasks, and policy or auth rejections block replay. Inspect full history before any manual retry.
+
+For a blocked entry, explicit `sitrepd flush` only checks authenticated history. After a manual retry, an exact match clears the entry without another write. A different payload or version leaves it blocked until expiry.
 
 ## Local HTTP API
 

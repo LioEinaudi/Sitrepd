@@ -367,6 +367,27 @@ async function receipts(t: TestContext) {
   await history('parallel', ['create']);
   assert.equal(read(pointer), pin);
   assert.deepEqual(entries(), []);
+
+  // An absent creation stays blocked until an explicit, identical start.
+  // Neither flush may issue a POST, including after a manual retry.
+  const manual = ['start', 'Manual retry', '--task', 'manual', '--actor', 'lead', '--next', 'Inspect',
+    '--event-id', 'dispatch', '--no-open', '--no-bind'];
+  fault.mode = 'interrupt';
+  assert.equal((await run(...manual)).code, 1);
+  assert.equal((await doctor()).delivery.verification_count, 1);
+  fault.mode = 'none';
+  attempts.length = 0;
+  assert.deepEqual(JSON.parse(await flush()).reasons, ['TASK_NOT_FOUND']);
+  assert.equal((await doctor()).delivery.blocked_count, 1);
+  assert.deepEqual(attempts, []);
+  await cli(...manual);
+  attempts.length = 0;
+  assert.equal(JSON.parse(await flush()).confirmed, 1);
+  assert.deepEqual(attempts, []);
+  assert.deepEqual(entries(), []);
+  assert.equal(read(pointer), pin);
+  await cli(...progress('manual', 'resolved'));
+  await history('manual', ['dispatch', 'resolved']);
   fault.mode = 'interrupt';
   const ask = await rejected('ask', 'Proceed?', '--task', id, '--actor', 'lead', '--next', 'Wait');
   assert.partialDeepStrictEqual(ask, { delivery: 'unconfirmed', queued: false });
@@ -464,11 +485,29 @@ async function branches(t: TestContext) {
 }
 
 async function ordering(t: TestContext) {
-  const { start, queue, attempts, entries, rejected, cli, progress, fault, history, backend, doctor } = await fixture(t);
+  const { start, queue, attempts, entries, rejected, cli, progress, fault, history, backend, doctor,
+    workspace, outbox, run } = await fixture(t);
   const id = 'ordered';
   await start(id);
   const first = await queue(id, 'earlier');
   attempts.length = 0;
+  const config = join(workspace, '.sitrepd/config.json');
+  const original = read(config);
+  const selected = JSON.parse(original);
+  const path = join(outbox, entries()[0]);
+  const saved = read(path);
+  try {
+    for (const change of [{ enabled: false }, { port: backend.endpoint.port }]) {
+      writeFileSync(config, JSON.stringify({ ...selected, ...change }));
+      const refused = await run('flush', '--port', String(selected.port), '--json');
+      assert.equal(refused.code, 1);
+      assert.equal(read(path), saved);
+      assert.deepEqual(attempts, []);
+    }
+  } finally {
+    writeFileSync(config, original);
+  }
+  assert.partialDeepStrictEqual((await doctor()).delivery, { pending_count: 1, blocked_count: 0 });
   fault.mode = 'interrupt';
   const blocked = await rejected('finish', 'Complete', '--task', id, '--actor', 'lead', '--evidence', 'Checked');
   assert.equal(blocked.code, 'PENDING_DELIVERY');

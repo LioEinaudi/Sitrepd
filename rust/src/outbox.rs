@@ -174,6 +174,9 @@ pub(crate) struct Delivery<'a> {
 impl Delivery<'_> {
     async fn save(&self, ep: &Endpoint, event: &Value) -> Result<()> {
         let scope = workspace_id(self.root)?;
+        // Hash the same canonical field order used to compare committed history.
+        let canonical = parse_event(event)?;
+        let event = &canonical;
         let start = event["type"] == "start";
         let state = if start { event } else { self.state };
         ensure!(
@@ -325,7 +328,9 @@ async fn drain(
         }
         let outcome = if e.expired(now()) {
             Expired
-        } else if let Some(block) = e.blocked {
+        } else if let Some(block) = e.blocked
+            && next.is_some()
+        {
             Blocked(block)
         } else if (next.is_some() && attempted)
             || queue.records[..i]
@@ -392,6 +397,10 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
     let config = project::read(&root).context("Invalid workspace configuration")?;
     let pointer = workspace::pointer(&root).context("Invalid workspace binding")?;
     let ep = project::endpoint(&opts, config.as_ref(), pointer.as_ref())?;
+    if let Some(cfg) = config {
+        ensure!(cfg.enabled, "DISABLED");
+        ensure!(cfg.matches(&ep), "ENDPOINT_MISMATCH");
+    }
     let client = Client::new(ep, false);
     let health = client.require_online().await?;
     let result = drain(&client, &root, &health, None)
@@ -417,6 +426,39 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn creation_digest_uses_canonical_order_without_storing_the_body() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let dir = root.join("data");
+        auth::prepare_dir(&dir)?;
+        std::fs::write(dir.join("sitrepd.sqlite"), [])?;
+        let health = json!({"database_id":&database_id(&dir)?[..32],"privacy":Registry::load(&dir,None)?.metadata()});
+        let ep = Endpoint {
+            data_dir: dir,
+            port: u16::MAX,
+        };
+        let event = json!({"type":"start","text":"Check","next":"Compare","actor":"lead","v":1,"task_id":"order","event_id":"first","base_version":0});
+        let canonical = parse_event(&event)?.to_string();
+        assert_ne!(event.to_string(), canonical);
+        Delivery {
+            root: &root,
+            health: &health,
+            state: &Value::Null,
+            automatic: false,
+        }
+        .save(&ep, &event)
+        .await?;
+        let queue = Queue::inspect(&ep.data_dir)?.unwrap();
+        let entry = &queue.records[0].entry;
+        assert_eq!(entry.anchor, hash(canonical.as_bytes()));
+        assert_eq!(
+            entry.event,
+            json!({"type":"start","task_id":"order","event_id":"first"})
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn purge_collects_first_publication_during_unlink() -> Result<()> {
         let tmp = tempfile::tempdir()?;

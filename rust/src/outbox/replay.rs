@@ -117,8 +117,17 @@ pub(super) async fn recover(
         let e = &entry.event;
         let task = match client.get(e["task_id"].as_str().unwrap(), None).await {
             Ok(task) => task,
-            Err(err) => return Ok(failure(&err)),
+            Err(err) => return Ok(entry.blocked.map_or_else(|| failure(&err), Blocked)),
         };
+        // Explicit flush may confirm a manual retry, including a missing
+        // start. A blocked record can never reach a POST or a rebase.
+        if let Some(reason) = entry.blocked {
+            return Ok(if matches!(existing(&entry, &task), Some(Confirmed)) {
+                Confirmed
+            } else {
+                Blocked(reason)
+            });
+        }
         if let Some(done) = existing(&entry, &task) {
             return Ok(done);
         }
@@ -134,8 +143,16 @@ pub(super) async fn recover(
         if anchor(&task) != entry.anchor || task["version"].as_u64() < e["base_version"].as_u64() {
             return Ok(Blocked(Block::DestinationChanged));
         }
-        if screen(root, ep, health, e, task["project"].as_str()).is_err() {
-            return Ok(Blocked(Block::PrivacyBlocked));
+        if let Err(error) = screen(root, ep, health, e, task["project"].as_str()) {
+            // Configuration races, IO failures and missing proof are
+            // transient. Only a policy rejection may mark the entry.
+            if error
+                .downcast_ref::<AppError>()
+                .is_some_and(|e| matches!(e.code.as_str(), "PRIVACY_BLOCKED" | "SECRET_DETECTED"))
+            {
+                return Ok(Blocked(Block::PrivacyBlocked));
+            }
+            return Err(error);
         }
         if attempt > 0 {
             if !independent(&entry, &task) {
