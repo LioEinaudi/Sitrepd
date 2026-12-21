@@ -48,6 +48,8 @@ fn line(item: &Value) -> String {
                 field(target, "text")
             );
         } else {
+            // Preserve the legacy dropped-path order (context, ref, event).
+            // dead_end already excludes the referenced problem from context.
             out.push_str(&step(target));
         }
     }

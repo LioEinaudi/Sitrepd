@@ -160,7 +160,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 及未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。
 - **`--compact --json`** — 返回 `mode`（`"compact"`）、`active_subagents`、`full_command`、`follow_up_hint` 及下文的[精简交接字段](#精简交接字段)。
 - **`follow_up_hint`** — 结构为 `{ parent_task, project, command, untrack_command }`（独立任务时 `project` 为 `null`）。仅在任务已结束、未传位置 ID 且与同服务指针绑定的任务一致时返回对象，包括 `SITREPD_TASK` 命中该任务的情况。其余情况为 `null`。
-- **单一命令块** — 任务运行时，`--compact` 用 `progress --prompt` 示范阶段成果上报。决策、问题和修复的上报方式见 [CLI 参考](./cli.md)。待答时收到真实答复后再用 `answer --ref`。任务已结束且有 `follow_up_hint` 时给出 `start --parent-task`，否则给出只读的 `resume --full`。
+- **单一命令块** — 任务运行时，`--compact` 用 `progress --prompt` 示范阶段成果上报。决策、问题、方法和修复的上报方式见 [CLI 参考](./cli.md)。待答时收到真实答复后再用 `answer --ref`。任务已结束且有 `follow_up_hint` 时给出 `start --parent-task`，否则给出只读的 `resume --full`。
 - **上报身份** — `begin` 和 `resume --compact --actor NAME` 会在生成的上报命令中固定调用方身份。命令固定身份时，JSON 的 `prompt_actor` 标明调用方，`actor` 仍表示最近一次主干上报者。`resume --compact` 省略 `--actor` 时由调用方自行输入身份。
 - **`--prompt` 与脚本用法** — 生成的 `progress` 和 `answer` 命令固定 `--task`，`start` 固定 `--parent-task` 并创建新任务 ID。这三条命令使用 `--prompt` 时分三行输入执行者、正文和下一步，均不能为空。已传 `--actor` 时只需分两行输入正文和下一步。`begin --prompt` 始终分三行读取执行者、目标和下一步。脚本中请去掉 `--prompt`，显式传入 `--actor`、正文与 `--next`。
 - **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`。路径、项目名或执行者名称使用 `-b64` 编码参数时，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
