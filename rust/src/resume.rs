@@ -24,7 +24,7 @@ pub use markdown::markdown;
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
-pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
+pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，实际尝试的不同 `method` 用 `--parent` 指向同一 `problem` 或派发节点，实测结果用子节点 `progress` 标记 `adopted` 或 `dropped`。验证后将 `resolve` 挂到成功结果，用 `--ref` 指向原问题并附 `--evidence`。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -243,6 +243,12 @@ fn summary(event: &Value) -> Value {
     entry
 }
 
+fn compact_step(event: &Value) -> Value {
+    let mut item = summary(event);
+    item["text"] = shorten(string(event, "text"), 120).into();
+    item
+}
+
 // Require an explicit poll field or waiting state before treating numbers
 // in structured reports as counters. They may be independent measurements.
 fn json_poll(text: &str) -> bool {
@@ -349,16 +355,22 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
 
 // Build an index once. Keep only references while deciding what to include,
 // so compact mode does not clone detailed historical payloads.
+struct IndexedEvent<'a> {
+    event: &'a Value,
+    problem: Option<&'a Value>,
+    method: Option<&'a Value>,
+}
+
 struct History<'a> {
     events: &'a [Value],
-    index: HashMap<&'a str, &'a Value>,
+    index: HashMap<&'a str, IndexedEvent<'a>>,
     accepted: HashSet<&'a str>,
     dropped: Vec<&'a Value>,
 }
 
 impl<'a> History<'a> {
     fn new(events: &'a [Value]) -> Self {
-        let index = events.iter().map(|e| (string(e, "event_id"), e)).collect();
+        let mut index = HashMap::<&str, IndexedEvent>::with_capacity(events.len());
         let mut abandoned = HashSet::new();
         let mut continuing = HashSet::new();
         // An unmarked decision with only dropped descendants is context for
@@ -383,12 +395,34 @@ impl<'a> History<'a> {
         let mut dropped = Vec::new();
         for e in events {
             let id = string(e, "event_id");
+            // Carry the nearest technique along explicit edges in one pass.
+            // A nested problem starts its own investigation.
+            let parent = index
+                .get(string(e, "parent_id"))
+                .filter(|p| p.event["seq"].as_u64() < e["seq"].as_u64());
+            let (problem, method) = match string(e, "type") {
+                "problem" => (Some(e), None),
+                "method" => (parent.and_then(|p| p.problem), Some(e)),
+                _ => (
+                    parent.and_then(|p| p.problem),
+                    parent.and_then(|p| p.method),
+                ),
+            };
+            index.insert(
+                id,
+                IndexedEvent {
+                    event: e,
+                    problem,
+                    method,
+                },
+            );
             if e["outcome"] == "dropped" {
                 dropped.push(e);
                 continue;
             }
             match string(e, "type") {
                 "start" | "problem" | "ask" => continue,
+                "method" if e["outcome"] != "adopted" => continue,
                 "decision" | "progress"
                     if e["outcome"] != "adopted"
                         && (!e["parent_id"].is_null()
@@ -410,6 +444,31 @@ impl<'a> History<'a> {
         }
     }
 
+    fn lookup(&self, id: &str) -> Option<&'a Value> {
+        self.index.get(id).map(|p| p.event)
+    }
+
+    fn method_context(&self, event: &Value) -> Option<Value> {
+        let parent = self.index.get(string(event, "parent_id"))?;
+        if parent.event["seq"].as_u64() >= event["seq"].as_u64() {
+            return None;
+        }
+        let method = parent.method?;
+        // A resolution already identifies its ref. Use the free slot for
+        // the result, unless the method itself led directly to verification.
+        let problem = parent.problem.filter(|p| p["event_id"] != event["ref"]);
+        let result = (problem.is_none() && parent.event["event_id"] != method["event_id"])
+            .then_some(parent.event);
+        Some(
+            problem
+                .into_iter()
+                .chain([method])
+                .chain(result)
+                .map(compact_step)
+                .collect(),
+        )
+    }
+
     fn entry(&self, event: &Value, limit: Option<usize>) -> Value {
         let mut item = summary(event);
         if let Some(detail) = event["detail"].as_str() {
@@ -419,9 +478,15 @@ impl<'a> History<'a> {
             };
         }
         copy_fields(&mut item, event, &["files", "subagent", "evidence"]);
-        if let Some(target) = self.index.get(string(event, "ref")) {
+        if let Some(target) = self.lookup(string(event, "ref")) {
             item["ref"] = target["event_id"].clone();
             item["reference"] = summary(target);
+        }
+        if (matches!(string(event, "type"), "progress" | "resolve")
+            || event["outcome"] == "dropped")
+            && let Some(context) = self.method_context(event)
+        {
+            item["context"] = context;
         }
         item
     }
@@ -436,7 +501,7 @@ impl<'a> History<'a> {
     fn dead_end(&self, event: &Value, compact: bool) -> Value {
         let mut route = Vec::new();
         let mut node = event;
-        while let Some(&parent) = self.index.get(string(node, "parent_id")) {
+        while let Some(parent) = self.lookup(string(node, "parent_id")) {
             if parent["seq"].as_u64() >= node["seq"].as_u64() || parent["type"] == "start" {
                 break;
             }
@@ -451,9 +516,7 @@ impl<'a> History<'a> {
         let mut seen = HashSet::new();
         // ref (the problem closed) may differ from parent_id (placement).
         let mut files: Vec<_> = self
-            .index
-            .get(string(&item, "ref"))
-            .copied()
+            .lookup(string(&item, "ref"))
             .into_iter()
             .chain(route.iter().copied())
             .chain([event])
@@ -471,28 +534,25 @@ impl<'a> History<'a> {
                 .take(20)
                 .collect();
         }
-        let mut context: Vec<_> = route
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| {
-                e["event_id"] != item["ref"]
-                    && (i + 1 == route.len() || matches!(string(e, "type"), "decision" | "problem"))
-            })
-            .map(|(_, e)| *e)
-            .collect();
-        if compact {
-            context.drain(..context.len().saturating_sub(2));
+        if !compact || item["context"].is_null() {
+            let mut context: Vec<_> = route
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| {
+                    e["event_id"] != item["ref"]
+                        && (i + 1 == route.len()
+                            || matches!(string(e, "type"), "decision" | "problem" | "method"))
+                })
+                .map(|(_, e)| *e)
+                .collect();
+            if compact {
+                context.drain(..context.len().saturating_sub(2));
+            }
+            item["context"] = context
+                .into_iter()
+                .map(if compact { compact_step } else { summary })
+                .collect();
         }
-        item["context"] = context
-            .iter()
-            .map(|step| {
-                let mut result = summary(step);
-                if compact {
-                    result["text"] = shorten(string(step, "text"), 120).into();
-                }
-                result
-            })
-            .collect();
         item["subtopic"] = stage(event).into();
         item["files"] = json!(files);
         item
@@ -513,7 +573,7 @@ impl<'a> History<'a> {
         branches
             .into_iter()
             .filter_map(|(name, state)| {
-                let event = self.index.get(string(state, "event_id"));
+                let event = self.lookup(string(state, "event_id"));
                 if !state["outcome"].is_null() || event.is_some_and(|e| e["type"] == "resolve") {
                     return None;
                 }
@@ -957,6 +1017,131 @@ mod tests {
         let mut task = json!(state.unwrap());
         task["events"] = events.into();
         Ok(task)
+    }
+
+    fn ids(items: &Value) -> Vec<&str> {
+        array(items)
+            .iter()
+            .map(|item| string(item, "event_id"))
+            .collect()
+    }
+
+    #[test]
+    fn methods_explain_results_without_counting_as_achievements() -> Result<()> {
+        let task = snapshot(
+            r#"
+{"type":"start","event_id":"start","text":"Speed up search"}
+{"type":"problem","event_id":"p1","text":"High latency"}
+{"type":"method","event_id":"m1","parent_id":"p1","text":"Index"}
+{"type":"progress","event_id":"r1","parent_id":"m1","outcome":"dropped","text":"8%"}
+{"type":"method","event_id":"m2","parent_id":"p1","text":"Batch [x](url)\n```"}
+{"type":"progress","event_id":"r2","parent_id":"m2","outcome":"adopted","text":"65%"}
+{"type":"resolve","event_id":"fix","parent_id":"r2","ref":"p1","text":"Fixed","evidence":"Verified"}
+"#
+            .trim(),
+            7,
+            |e| {
+                e["task_id"] = "latency".into();
+                e["actor"] = "dev".into();
+            },
+        )?;
+        let brief = |mode| {
+            build(
+                &task,
+                "http://localhost",
+                false,
+                &Endpoint::defaults(),
+                None,
+                mode,
+                None,
+            )
+        };
+        let compact = brief(Mode::Compact(5))?;
+        assert_eq!(ids(&compact["recent"]), ["r2", "fix"]);
+        assert_eq!(compact["key_decisions"], json!([]));
+        assert_eq!(ids(&compact["resolved_problems"]), ["fix"]);
+        assert_eq!(ids(&compact["dropped"]), ["r1"]);
+        assert_eq!(ids(&compact["dropped"][0]["context"]), ["p1", "m1"]);
+        assert_eq!(ids(&compact["recent"][0]["context"]), ["p1", "m2"]);
+        let fix = &compact["resolved_problems"][0];
+        assert_eq!(fix["reference"]["event_id"], "p1");
+        assert_eq!(ids(&fix["context"]), ["m2", "r2"]);
+        assert_eq!(compact["recent"][1]["context"], fix["context"]);
+        assert_eq!(compact["stage_summary"][0]["progress_count"], 2);
+        assert_eq!(compact["stage_summary"][0]["resolved_count"], 1);
+        assert_eq!(compact["open_problems"], json!([]));
+        let text = markdown(&compact);
+        assert!(Regex::new("High latency.*Index.*8%")?.is_match(&text));
+        assert!(Regex::new("High latency.*Batch.*65%.*Fixed.*Verified")?.is_match(&text));
+        assert!(!text.contains("[x](url)"));
+        assert_eq!(text.matches("```").count(), 2);
+        for mode in [Mode::Default, Mode::Full] {
+            let detailed = brief(mode)?;
+            assert_eq!(ids(&detailed["recent"]), ["m1", "r1", "m2", "r2", "fix"]);
+            assert_eq!(ids(&detailed["adopted"][0]["events"]), ["r2", "fix"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_explicit_method_outcomes_end_active_branches() -> Result<()> {
+        let task = snapshot(
+            r#"
+{"type":"start","task_id":"test","event_id":"s"}
+{"type":"method","event_id":"unmarked"}
+{"type":"method","event_id":"active","subagent":"investigate"}
+{"type":"method","event_id":"used","subagent":"dev","outcome":"adopted"}
+{"type":"method","event_id":"discarded","subagent":"test","outcome":"dropped"}
+"#
+            .trim(),
+            5,
+            |_| {},
+        )?;
+        let brief = build(
+            &task,
+            "http://localhost",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Compact(5),
+            None,
+        )?;
+        assert_eq!(ids(&brief["active_subagents"]), ["active"]);
+        assert_eq!(ids(&brief["recent"]), ["used"]);
+        assert_eq!(ids(&brief["dropped"]), ["discarded"]);
+        assert_eq!(brief["stage_summary"][0]["progress_count"], 1);
+        assert_eq!(brief["key_decisions"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn deep_routes_prefer_the_nearest_method_and_its_enclosing_problem() {
+        let events = [
+            json!({"seq":1,"type":"method","event_id":"outer"}),
+            json!({"seq":2,"type":"problem","event_id":"p","parent_id":"outer","files":["a"]}),
+            json!({"seq":3,"type":"method","event_id":"a","parent_id":"p","files":["b"]}),
+            json!({"seq":4,"type":"method","event_id":"b","parent_id":"a","text":"🧭".repeat(130)}),
+            json!({"seq":5,"type":"decision","event_id":"d","parent_id":"b","files":["b","c"]}),
+            json!({"seq":6,"type":"progress","event_id":"r","parent_id":"d","outcome":"dropped"}),
+            json!({"seq":7,"type":"resolve","event_id":"fix","parent_id":"b","ref":"p"}),
+            json!({"seq":8,"type":"problem","event_id":"other"}),
+            json!({"seq":9,"type":"resolve","event_id":"second","parent_id":"b","ref":"other"}),
+        ];
+        let history = History::new(&events);
+        let dropped = history.dead_end(&events[5], true);
+        assert_eq!(ids(&dropped["context"]), ["p", "b"]);
+        assert_eq!(
+            dropped["context"][1]["text"],
+            format!("{}…", "🧭".repeat(119))
+        );
+        assert_eq!(dropped["files"], json!(["a", "b", "c"]));
+        let full = history.dead_end(&events[5], false);
+        assert_eq!(ids(&full["context"]), ["p", "a", "b", "d"]);
+        assert_eq!(full["context"][2]["text"], events[3]["text"]);
+        assert_eq!(ids(&history.entry(&events[6], None)["context"]), ["b"]);
+        let second = history.entry(&events[8], None);
+        assert_eq!(ids(&second["context"]), ["p", "b"]);
+        assert_eq!(second["reference"]["event_id"], "other");
     }
 
     #[test]

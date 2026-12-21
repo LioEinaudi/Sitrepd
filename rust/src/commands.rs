@@ -46,9 +46,8 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         "untrack" => tracking::untrack(&args),
         "install-skill" => skill::install(&args),
         "resume" | "brief" | "use" => handoff(command, &args).await,
-        "start" | "progress" | "decision" | "problem" | "resolve" | "ask" | "answer" | "finish" => {
-            report(command, &args).await
-        }
+        "start" | "progress" | "method" | "decision" | "problem" | "resolve" | "ask" | "answer"
+        | "finish" => report(command, &args).await,
         _ => bail!("未知命令。"),
     }
 }

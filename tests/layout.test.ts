@@ -3,12 +3,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReportEvent, StoredEvent } from '../web/types.js';
 import { curve, layoutTree, type Box, type Edge } from '../web/layout.js';
-import { buildTree } from '../web/tree.js';
+import { buildTree, parallel, progressClusters } from '../web/tree.js';
 import { interleaved } from './interleaved.js';
 
-const sample = readFileSync('demo/fusion.ndjson', 'utf8').trim().split(/\r?\n/).map((line, i) => ({
+const fixture = (file: string) => readFileSync(file, 'utf8').trim().split(/\r?\n/).map((line, i) => ({
   ...(JSON.parse(line) as ReportEvent), seq: i + 1, received_at: new Date(i).toISOString(),
 }));
+const sample = fixture('demo/fusion.ndjson');
 
 // Each array is a topic. Zero starts a spine node, other numbers identify
 // an earlier event by sequence, possibly in a different topic.
@@ -119,6 +120,23 @@ test('排障双方案和三路子任务对齐扇出，单条结果水平续接�
       }
     }
     assert.ok(bounds.width * (narrow ? .22 : .62) < (narrow ? 304 : 1352));
+  }
+});
+
+test('两种方法与各自结果在宽窄画布上水平续接，只有修复节点向下游合流', () => {
+  const reports = fixture('demo/method.ndjson');
+  const tree = buildTree([...reports, {
+    ...reports[0], type: 'progress', event_id: 'next', text: 'Monitoring', next: 'Verify', base_version: 7, seq: 8,
+  }]);
+  assert.equal(parallel(tree.nodes.get('m1')!, 1), tree.nodes.get('m2'));
+  assert.equal(parallel(tree.nodes.get('r2')!, -1), tree.nodes.get('r1'));
+  for (const narrow of [false, true]) {
+    const scene = layoutTree(tree, new Set(), narrow, undefined, progressClusters(tree));
+    checkLayout(scene);
+    assert.equal(scene.tiles.size, 8);
+    assert.deepEqual(links(scene, 'fork'), [[2, 3], [2, 5]]);
+    assert.deepEqual(links(scene, 'step'), [[3, 4], [5, 6], [6, 7]]);
+    assert.deepEqual(links(scene, 'merge'), [[7, 8]]);
   }
 });
 

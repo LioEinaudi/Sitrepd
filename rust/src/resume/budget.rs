@@ -199,6 +199,47 @@ mod tests {
     }
 
     #[test]
+    fn method_context_shares_the_json_and_markdown_budget() -> Result<()> {
+        let mut events = Vec::new();
+        let dense = "🧪[<>]`".repeat(125);
+        for i in 0..12 {
+            let problem = format!("p{i}");
+            let method = format!("m{i}");
+            let result = format!("r{i}");
+            events.extend([
+                json!({"type":"problem","event_id":problem,"text":dense}),
+                json!({"type":"method","event_id":method,"parent_id":problem,"text":dense}),
+                json!({"type":"progress","event_id":format!("d{i}"),"parent_id":method,
+                    "text":dense,"outcome":"dropped"}),
+                json!({"type":"progress","event_id":result,"parent_id":method,
+                    "text":dense,"outcome":"adopted"}),
+                json!({"type":"resolve","event_id":format!("fix{i}"),"parent_id":result,
+                    "text":dense,"ref":problem,"evidence":dense}),
+            ]);
+        }
+        for (i, event) in events.iter_mut().enumerate() {
+            event["seq"] = (i + 1).into();
+        }
+        let brief = compact(&json!({"task_id":"methods","status":"running","events":events}))?;
+        for output in [brief.to_string(), markdown(&brief)] {
+            assert!(format!("{output}\n").encode_utf16().count() <= 14_000);
+        }
+        assert!(brief["notice"].is_string());
+        assert!(brief["full_command"].as_str().unwrap().contains("--full"));
+        for (key, count, total) in [
+            ("recent", "omitted_adopted", 24),
+            ("resolved_problems", "omitted_resolved", 12),
+            ("dropped", "omitted_dropped", 12),
+        ] {
+            assert_eq!(
+                array(&brief[key]).len() as u64 + brief[count].as_u64().unwrap(),
+                total
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn oversized_open_lists_keep_refs_and_count_every_unshown_problem() -> Result<()> {
         let problems: Vec<_> = (1..=500)
             .map(|n| {

@@ -11,7 +11,7 @@ import { executable, freePort } from '../../dist/tests/backend.js';
 const archive = new URL('../../tests/fixtures/v0.2.0-tools.json', import.meta.url);
 const archivedTools = JSON.parse(await readFile(archive, 'utf8'));
 
-test('MCP keeps the v0.2.0 tool schemas and exact structured rejection contract', async t => {
+test('MCP adds only method support to the v0.2.0 schemas and preserves exact rejections', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sitrepd-schema-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const client = new Client({ name: 'schema-test', version: '1' });
@@ -25,9 +25,19 @@ test('MCP keeps the v0.2.0 tool schemas and exact structured rejection contract'
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(tool => tool.name).sort(), ['begin_task', 'get_handoff', 'get_task', 'report_event', 'report_update']);
     assert.deepEqual(archivedTools.map(tool => tool.name).sort(), ['get_task', 'report_event']);
-    for (const expected of archivedTools) {
-      assert.deepEqual(tools.find(tool => tool.name === expected.name), expected);
+    const tool = name => tools.find(tool => tool.name === name);
+    assert.deepEqual(tool('get_task'), archivedTools.find(tool => tool.name === 'get_task'));
+    const expected = structuredClone(archivedTools.find(tool => tool.name === 'report_event'));
+    const fields = expected.inputSchema.properties;
+    fields.type.enum.push('method');
+    for (const field of [fields.subagent, fields.outcome]) {
+      field.description = field.description.replace('resolve 可用', 'resolve、method 可用');
     }
+    assert.deepEqual(tool('report_event'), expected);
+    const update = tool('report_update').inputSchema.properties;
+    assert.deepEqual(update.type.enum, fields.type.enum.filter(type => type !== 'start'));
+    assert.equal(update.subagent.description, fields.subagent.description);
+    assert.equal(update.outcome.description, fields.outcome.description);
     const reject = async (name, args, error) => {
       const result = await client.callTool({ name, arguments: args });
       assert.equal(result.isError, true);

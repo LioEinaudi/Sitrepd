@@ -21,7 +21,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 
 ## 基本约束与安全边界
 
-主 Agent 和子 Agent 都可以直接通过 Sitrepd CLI（命令不在 `PATH` 时使用绝对路径 `/path/to/sitrepd`）或 MCP 汇报，两者统一经由本机 HTTP 接口与 `report.token` 写入。子 Agent 直接经 CLI 上报时必须显式指定 `--task` 或 `SITREPD_TASK`（禁止根据共享指针推断 ID），且 `subagent` 只允许用于 `progress`/`problem`/`decision`/`resolve`；`ask`/`answer`/`finish` 仅由主 Agent 提交（带 `subagent` 触发 `403 SUBAGENT_FORBIDDEN`，HTTP/CLI/MCP 一致，状态版本不变，这是按声明字段约束，不是身份认证）。子 Agent 若未直接上报，也可以由主 Agent 汇总后按对应 `subagent` 补录。不要为逐个文件读写或单次工具调用刷屏。
+主 Agent 和子 Agent 都可以直接通过 Sitrepd CLI（命令不在 `PATH` 时使用绝对路径 `/path/to/sitrepd`）或 MCP 汇报，两者统一经由本机 HTTP 接口与 `report.token` 写入。子 Agent 直接经 CLI 上报时必须显式指定 `--task` 或 `SITREPD_TASK`（禁止根据共享指针推断 ID），且 `subagent` 只允许用于 `progress`/`problem`/`method`/`decision`/`resolve`；`ask`/`answer`/`finish` 仅由主 Agent 提交（带 `subagent` 触发 `403 SUBAGENT_FORBIDDEN`，HTTP/CLI/MCP 一致，状态版本不变，这是按声明字段约束，不是身份认证）。子 Agent 若未直接上报，也可以由主 Agent 汇总后按对应 `subagent` 补录。不要为逐个文件读写或单次工具调用刷屏。
 
 汇报语言必须与用户当前对话保持一致。中文对话写简明中文，英文对话写简明英文。`text` 是画布上的一句话总结（建议中文 10–25 字，或英文一句简短结论）；关键里程碑、问题、方案决策、修复、阶段交付与结案强烈推荐使用 `--detail` 或 `detail` 填写 2–4 句详细描述，说明背景、具体改动、验证结果、观察到的失败或对比数据。
 
@@ -47,9 +47,10 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 | --- | --- |
 | 目标与验收 | 主 Agent 用 `begin` 或手动 `start` 写明目标、验收条件和第一步。 |
 | 阶段成果 | 用 `progress` 记录实质变化，切换阶段时设置 `--subtopic`。关键节点用 `--detail` 写 2–4 句背景、改动和实测数据。 |
-| 关键取舍 | 单独报 `decision`，在 `--detail` 说明选择和理由。 |
-| 问题与尝试 | 先报 `problem`，每种方案用 `--parent <problem_id>` 从同一问题分叉。写明放弃原因并标记 `--outcome dropped`。 |
-| 修复与风险 | 将 `resolve` 用 `--parent <attempt_id>` 挂到成功方案下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。未解风险保留为开放的 `problem`，交代 `--next`。 |
+| 关键取舍 | 有重要取舍时才报 `decision`，在 `--detail` 说明选择和可公开的理由。结果标记已说清取舍时可省略。 |
+| 问题与方法 | 用 `problem` 记录可观察的障碍。每种实际尝试且有实质差异的 `method` 都用 `--parent` 指向同一问题或派发节点。`text` 写明方法，`detail` 补充可共享的约束。跳过未尝试的设想、重复操作和内部推理。 |
+| 实测结果 | 用 `progress --parent <method_id>` 记录各自的实测结果。采纳时标 `--outcome adopted`，放弃时标 `--outcome dropped` 并说明原因。 |
+| 修复与风险 | 用 `--parent` 将 `resolve` 挂到成功结果下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。复测已涵盖完整结果时可直接挂到方法下。未解风险保留为开放的 `problem`，交代 `--next`。 |
 | 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
 | 验证与结案 | 重复测试和性能数据汇总一次。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
 | 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过审核开始、恢复会话、CI 轮询、原始 JSON、工具调用和读文件。 |
@@ -59,7 +60,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 ## 可选会话回溯规则
 
 - 默认关闭。仅在用户明确授权、服务端启用且工作区允许时传入会话关联参数。
-- 每次显式 CLI 上报独立关联当前会话（涵盖 `start`、创建事件时的 `begin`、`progress`、`decision`、`problem`、`resolve`、`ask`、`answer`、`finish`），包括主会话、子会话与后续会话。
+- 每次显式 CLI 上报独立关联当前会话（涵盖 `start`、创建事件时的 `begin`、`progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer`、`finish`），包括主会话、子会话与后续会话。
 - 关联时必须提供 `--session-host codex|claude|agy|generic`。`codex` 未显式传 `--native-session-id` 时仅读取 `CODEX_THREAD_ID`，`claude` 仅读取 `CLAUDE_CODE_SESSION_ID`，继承的环境变量可能过时。`agy` 与 `generic` 必须显式传入 `--native-session-id`。
 - 仅在明确启用 `mcp --enable-session-tools` 后使用会话工具。会话 ID 与 MCP `locate_session`、`query_session` 的输出均为私有数据，禁止粘贴到上报正文、进展或交接内容中，也禁止在事件中输出 `session.token`。
 - 若提交事件后 stderr 提示 `event committed, session unlinked`，禁止重发该事件来补建关联。
@@ -80,7 +81,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 - **只读同步（`resume` / `get_task`）** —
   - **入口与目标定位** — `sitrepd resume [task_id] [--compact | --full] [--recent <1-20>] [--json]`（别名 `sitrepd brief`）只读拉取历史，推荐入口为 `sitrepd resume --compact`。定位顺序依次为显式位置 `task_id`、进程 `SITREPD_TASK`、同服务指针和唯一活跃（`running`/`waiting`）任务，多个活跃任务时列出候选。传位置 ID 或设 `SITREPD_TASK` 固定目标时独立选择服务，端口与数据目录按 `--port`/`--data-dir` 优先于 `SITREPD_PORT`/`SITREPD_DATA_DIR` 再到系统默认解析。
   - **模式差异** — 普通 `sitrepd resume` 兼容原阶段简报，较早里程碑详情只展示前 240 字加省略号，超过 30 条事件有提示，JSON 使用 `notice` 字段。`sitrepd resume --full` 回看所有已采纳阶段明细和全部失败路径且不截短旧详情，并按序列出所有节点。核查原始事件可用 `resume --full --json` 的 `events` 或 MCP `get_task`。`--recent N` 取值 1–20（默认 5），单用隐含 `--compact`，两者均与 `--full` 互斥。
-  - **compact 唯一命令与参数** — compact 单任务只输出唯一命令块，运行中以 `progress --prompt` 为里程碑示例。报告取舍、问题与修复时可改用 `decision`、`problem`、`resolve`，保留任务与服务参数，去掉 `--prompt` 并显式填入正文、`--actor`、`--next` 与对应必填参数。待答时在收到真实答复后给 `answer --ref`，绑定终态且确认是关联工作时按 `follow_up_hint.command` 续单 `start --parent-task`，显式查询已结案只给只读 `sitrepd resume --full`。写命令固定服务端口和数据目录，续报固定 `--task`，有显式 `--workspace` 也保留。包含 shell 特殊字符的路径和项目名会生成 `-b64` 编码选项，原样保留。
+  - **compact 唯一命令与参数** — compact 单任务只输出唯一命令块，运行中以 `progress --prompt` 为里程碑示例。报告取舍、问题、方法与修复时可改用 `decision`、`problem`、`method`、`resolve`，保留任务与服务参数，去掉 `--prompt` 并显式填入正文、`--actor`、`--next` 与对应必填参数。待答时在收到真实答复后给 `answer --ref`，绑定终态且确认是关联工作时按 `follow_up_hint.command` 续单 `start --parent-task`，显式查询已结案只给只读 `sitrepd resume --full`。写命令固定服务端口和数据目录，续报固定 `--task`，有显式 `--workspace` 也保留。包含 shell 特殊字符的路径和项目名会生成 `-b64` 编码选项，原样保留。
   - **交互 `--prompt` 与脚本参数** — 非交互式上报请用显式正文、`--actor` 和 `--next` 替代 `--prompt`，其余参数原样保留。交互时分三行输入身份、正文和下一步。`start`、`progress`、`answer` 已带 `--actor` 或 `--actor-b64` 时只填正文和下一步。`begin` 和 `resume --compact --actor <名称>` 生成的续报命令会固定你的身份。
   - **JSON 结构与 `get_task`** — `--compact --json` 和 MCP `get_handoff` 的精简简报最多 14,000 个 UTF-16 码元。先看 `goal`、`status`、`pending_ask`、`open_problems`、主干 `next` 与 `handoff_command`。`key_decisions`、`resolved_problems`、`dropped` 各最多 8 条。`recent` 默认最多 5 条，同阶段连续重复轮询即使带详情也只保留最新一条。简报也含 `active_subagents`、`stage_summary`、`ended`、`follow_up_hint`。超出总预算时查看 `notice` 与各项 `omitted_*` 计数。需要完整记录时运行 `full_command`，或用 `get_handoff`（`mode="full"`，省略 `recent` 与 `actor`）或 `get_task` 读取全部原始事件。
 - **建单、续单与指针管理（`start` / `use` / `untrack` / `init`）** —
@@ -88,8 +89,8 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
   - **工作区指针与并行任务** — 未加 `--no-bind` 时在仓库根或 `--workspace` 下写入 `.sitrepd/current.json`（保存 `task_id`、`port`、`data_dir`、`actor`、`subtopic` 与 `project`），改绑另一 `running`/`waiting` 任务时会提示原 ID。取得工作区独占锁后，可回收持有者已退出或超过 15 秒的旧锁文件。启动并行任务建议 `start --no-bind` 配合新的 `--task` 保留主绑定。Git 仓库内绑定会向本地 `.git/info/exclude` 追加 `/.sitrepd/`，需 `git` 可用以验证已忽略。`up`、`restart` 与 `start` 默认不弹窗，加 `--open` 才尝试在桌面打开画布，SSH 或无桌面环境中始终不弹窗并打印 `ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host`。
   - **服务选择与项目沿用** — `up`、`restart`、`down`、`start`、MCP、`replay`、固定目标的后续上报和固定目标的 `resume`/`brief` 均不从 `.sitrepd/current.json` 选择服务。确定目标服务后，若同服务指针存在且未显式传 `--project`，`start` 会沿用指针中的 `project`，显式 `--project` 优先，但 `--parent-task` 绝不沿用，未指定项目归入**独立任务**。注意 `start --project <项目名>` 是逻辑项目名，不同于 `install-skill --project <目录>`。
   - **切换、停报与围栏** — 运行 `sitrepd use <task_id>` 可将当前工作区指针切到已有任务并记住其 `project`。运行 `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` 支持以端口和数据目录核对绑定，仍仅移除 `.sitrepd/current.json` （项目开关不变）并保留历史。运行 `sitrepd init [--dry-run]` 在 `AGENTS.md` 和 `CLAUDE.md` 写入或更新围栏指令，已有围栏须重新运行更新。
-  - **后续上报与阶段同步** — 后续上报命令（`progress`、`problem`、`decision`、`resolve`、`ask`、`answer`、`finish`）均支持 `--workspace`、`--data-dir`、`--port` 与 `--actor`，任务 ID 依次按显式 `--task`、进程 `SITREPD_TASK`（无效即报错）和同服务指针解析。显式 `--task` 或 `SITREPD_TASK` 固定任务时不从指针继承 `port`、`data_dir`、`actor` 或阶段，未固定续报保持原工作区绑定。并行上报可用 `--task=<id>` 或每会话 `SITREPD_TASK=<id>`（仅用于 CLI）。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`，禁止从共享指针推断 ID。主干显式切换 `--subtopic` 仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段。
-- **事件提交与示例** — `progress`、`problem`、`decision`、`resolve`（必填 `--ref <问题事件ID>` 和 `--evidence <复测依据>`）、`ask`、`answer`（必填 `--ref <提问事件ID>`）均提交文本与 `--next`，并显式传自身 `--actor`：
+  - **后续上报与阶段同步** — 后续上报命令（`progress`、`problem`、`method`、`decision`、`resolve`、`ask`、`answer`、`finish`）均支持 `--workspace`、`--data-dir`、`--port` 与 `--actor`，任务 ID 依次按显式 `--task`、进程 `SITREPD_TASK`（无效即报错）和同服务指针解析。显式 `--task` 或 `SITREPD_TASK` 固定任务时不从指针继承 `port`、`data_dir`、`actor` 或阶段，未固定续报保持原工作区绑定。并行上报可用 `--task=<id>` 或每会话 `SITREPD_TASK=<id>`（仅用于 CLI）。携带 `--subagent` 必须指定 `--task` 或 `SITREPD_TASK`，禁止从共享指针推断 ID。主干显式切换 `--subtopic` 仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段。
+- **事件提交与示例** — `progress`、`problem`、`method`、`decision`、`resolve`（必填 `--ref <问题事件ID>` 和 `--evidence <复测依据>`）、`ask`、`answer`（必填 `--ref <提问事件ID>`）均提交文本与 `--next`，并显式传自身 `--actor`：
   - 单轮或阶段性提交：`sitrepd progress "完成参数校验并跑通单测" --actor codex --detail "补齐白名单校验与 8 项边界用例，npm test 全部通过（42/42）。" --next "等待用户审阅或继续下一项改动"`
   - 子代理分支提交（每条 `--subagent` 示例必须显式传 `--task`）：`sitrepd progress "完成并发写压测" --task "<任务ID>" --parent "<派发事件ID>" --subagent "qa-concurrency" --actor codex --outcome adopted --detail "100 并发写入零冲突失败。" --next "交由主 Agent 汇总"`
   - 并行任务建单（保留主绑定）：`sitrepd start "核对导出脚本兼容性" --task "export-check" --no-bind --project "<原项目名>" --actor claude-code --next "运行兼容性用例"`
@@ -105,7 +106,8 @@ MCP 调用 `report_event` 时传扁平 JSON，每次包含 `v: 1`、`task_id`、
 |---|---|---|
 | `start` | 新建任务或终态后明确关联续单时写目标和验收条件，`next` 写第一步（`running` 任务勿重复提交） | 可选 `project`（项目名）、`parent_task`（前置任务 ID） |
 | `progress` | 阶段成果、汇总验证数据或分支尝试结果，附 `detail` 与 `next`，保持当前状态（`waiting` 时仅限子代理分支） | 无 |
-| `problem` | 关键尝试失败，写做法与现象。合并连续相同失败并写明次数，原因不明写“原因待确认” | 无 |
+| `problem` | 写明需要解决的障碍与现象。合并连续相同失败并写明次数，原因不明写“原因待确认” | 无 |
+| `method` | 写明实际尝试且有实质差异的方法。跳过日常操作、重复尝试和未验证的设想 | 无 |
 | `resolve` | 问题解决时写改动 | `ref` 指向未解决的 problem 事件 ID，`evidence` 写复测结论 |
 | `decision` | 改变方向或做出关键选择时写选择和理由 | 无 |
 | `ask` | 仅主 Agent 在确需人决定时写一个具体问题，并同步在原会话向用户提问（禁用 `subagent`） | 无 |
@@ -125,9 +127,9 @@ MCP 调用 `report_event` 时传扁平 JSON，每次包含 `v: 1`、`task_id`、
 遇到关键失败先报 `problem`，再在授权范围内自主排查和验证，每条路径分别记录方案与结果。
 
 - **跨任务依赖与任务内分叉的区别** — 跨任务用 `start --parent-task <task_id>`（协议字段 `parent_task`，仅 `start` 可用），指向同服务中已存在的前置任务，用于在 L1 项目任务树建立任务关系；双方都写 `project` 时须属于同一项目，否则返回 `409 INVALID_PARENT_TASK`。任务内分叉用 `--parent <event_id>`（协议字段 `parent_id`，`start` 禁用），指向本任务中已提交的事件节点，不存在时返回 `409 INVALID_PARENT_ID`。切勿混用。
-- **多方案排障** — 多个尝试从同一问题分叉，用 `parent_id`（CLI `--parent`）指向原 `problem` 事件，结果再指向各自方案。若某方案出错或被推翻，在结果节点标记 `outcome="dropped"`（CLI `--outcome dropped`），路径止于此处（后续 Agent 通过 `resume` 可避开这些死胡同）。改试其他方案时直接从原问题再分叉，复测成功后用 `resolve` 带 `parent_id` 连到成功方案，并用 `ref` 和复测 `evidence` 关闭原问题。
-- **并行子代理** — 派发多路子任务前先提交主干派发节点。各子代理起点用 `parent_id` 指向该节点，结果指向各自起点，两处填统一的 `subagent`（CLI `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。分支只允许提交 `progress`/`problem`/`decision`/`resolve`，采纳标 `outcome="adopted"`，舍弃标 `outcome="dropped"`，未决定时省略。子代理 `resolve` 没写 `outcome` 时默认已采纳，不在活跃分支重复出现。分支先上报进展，由主 Agent 管理待答、汇总与结案，主 Agent 下游汇总作为新主干节点省略 `parent_id`，让所有采纳路径汇入。子代理不会改动主干 `actor`/`next`/`subtopic`，但仍推进版本、`last_event`/`updated_at` 与问题状态（未解问题仍阻止 `done`）。快照可选 `subagent_states` 按分支名记录 `event_id`、`seq`、`actor`、`text`、`next`、可选 `outcome` 与 `updated_at`。
-- **字段限制** — `project` 和 `parent_task` 仅可用于 `start`，`parent_id` 不可用于 `start`，`subagent` 和 `outcome` 仅允许用于 `progress`、`decision`、`problem` 和 `resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会触发 `403 SUBAGENT_FORBIDDEN`（HTTP / CLI / MCP 一致，状态版本不变；这是按声明字段约束，不是身份认证）。`parent_id` 不能代替 `ref`，仅标 `outcome` 不会关闭问题，也不决定整项任务成败。遇 `INVALID_PARENT_ID` 时用 `resume --full --json` 或 MCP `get_task` 核查父节点归属与送达状态（`resume` 将活跃子代理单列，采纳区不包含未采纳的子代理进展）。遇 `INVALID_PARENT_TASK` 时核对前置任务是否已存在且双方项目一致。
+- **多方案排障** — 用 `sitrepd method "<方法>" --parent <problem_id> --actor <名> --next "<验证步骤>"` 从同一问题分叉，保留任务和服务参数。两个 MCP 上报工具也支持 `method`。用 `progress` 的 `parent_id` 指向各自方法，标明实测结果和取舍。复测成功后用 `resolve` 连接成功结果，并用 `ref` 和 `evidence` 关闭原问题。未标记的 `method` 不计入采纳成果。旧版校验器会拒绝 `method`，请先升级客户端和守护进程，不要改报其他类型。
+- **并行子代理** — 派发多路子任务前先提交主干派发节点。各子代理起点用 `parent_id` 指向该节点，结果指向各自起点，两处填统一的 `subagent`（CLI `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。分支只允许提交 `progress`/`problem`/`method`/`decision`/`resolve`，采纳标 `outcome="adopted"`，舍弃标 `outcome="dropped"`，未决定时省略。子代理 `resolve` 没写 `outcome` 时默认已采纳，不在活跃分支重复出现。分支先上报进展，由主 Agent 管理待答、汇总与结案，主 Agent 下游汇总作为新主干节点省略 `parent_id`，让所有采纳路径汇入。子代理不会改动主干 `actor`/`next`/`subtopic`，但仍推进版本、`last_event`/`updated_at` 与问题状态（未解问题仍阻止 `done`）。快照可选 `subagent_states` 按分支名记录 `event_id`、`seq`、`actor`、`text`、`next`、可选 `outcome` 与 `updated_at`。
+- **字段限制** — `project` 和 `parent_task` 仅可用于 `start`，`parent_id` 不可用于 `start`，`subagent` 和 `outcome` 仅允许用于 `progress`、`decision`、`method`、`problem` 和 `resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会触发 `403 SUBAGENT_FORBIDDEN`（HTTP / CLI / MCP 一致，状态版本不变；这是按声明字段约束，不是身份认证）。`parent_id` 不能代替 `ref`，仅标 `outcome` 不会关闭问题，也不决定整项任务成败。遇 `INVALID_PARENT_ID` 时用 `resume --full --json` 或 MCP `get_task` 核查父节点归属与送达状态（`resume` 将活跃子代理单列，采纳区不包含未采纳的子代理进展）。遇 `INVALID_PARENT_TASK` 时核对前置任务是否已存在且双方项目一致。
 
 ## 交互边界与送达核对
 

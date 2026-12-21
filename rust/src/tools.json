@@ -59,7 +59,7 @@
           "minLength": 1,
           "maxLength": 64,
           "pattern": "\\S",
-          "description": "仅 progress、decision、problem、resolve 可用。填写执行该分支的子智能体名称，其进度与下一步独立于主干"
+          "description": "仅 progress、decision、problem、resolve、method 可用。填写执行该分支的子智能体名称，其进度与下一步独立于主干"
         },
         "outcome": {
           "type": "string",
@@ -67,7 +67,7 @@
             "adopted",
             "dropped"
           ],
-          "description": "仅 progress、decision、problem、resolve 可用。adopted 代表采纳，dropped 代表舍弃单条路径。resolve 默认采纳"
+          "description": "仅 progress、decision、problem、resolve、method 可用。adopted 代表采纳，dropped 代表舍弃单条路径。resolve 默认采纳"
         },
         "base_version": {
           "type": "integer",
@@ -85,7 +85,8 @@
             "decision",
             "ask",
             "answer",
-            "finish"
+            "finish",
+            "method"
           ]
         },
         "text": {
@@ -275,7 +276,8 @@
             "decision",
             "ask",
             "answer",
-            "finish"
+            "finish",
+            "method"
           ]
         },
         "actor": {
@@ -344,7 +346,7 @@
           "minLength": 1,
           "maxLength": 64,
           "pattern": "\\S",
-          "description": "仅 progress、decision、problem、resolve 可用。填写执行该分支的子智能体名称，其进度与下一步独立于主干"
+          "description": "仅 progress、decision、problem、resolve、method 可用。填写执行该分支的子智能体名称，其进度与下一步独立于主干"
         },
         "outcome": {
           "type": "string",
@@ -352,7 +354,7 @@
             "adopted",
             "dropped"
           ],
-          "description": "仅 progress、decision、problem、resolve 可用。adopted 代表采纳，dropped 代表舍弃单条路径。resolve 默认采纳"
+          "description": "仅 progress、decision、problem、resolve、method 可用。adopted 代表采纳，dropped 代表舍弃单条路径。resolve 默认采纳"
         },
         "result": {
           "type": "string",

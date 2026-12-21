@@ -201,7 +201,7 @@ export function setupBoard(update: () => void, toProject: () => void) {
   const spot = byId('spotlight');
   spot.prepend(icon('spotlight'));
   function focusLabels() {
-    const label = t('聚焦排障与决策', 'Focus on issues and decisions');
+    const label = t('聚焦排障、方法与决策', 'Focus on issues, methods and decisions');
     spot.setAttribute('aria-label', label);
     spot.title = spot.getAttribute('aria-pressed') === 'true' ? t('取消聚焦', 'Turn off focus') : label;
   }

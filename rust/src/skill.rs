@@ -1,7 +1,7 @@
 use crate::{
     adapter::{AdapterRegistry, Selection},
     config::absolute,
-    security::config_guard::{Batch, State, hash},
+    security::config_guard::{Batch, SHIPPED_SKILLS, State, hash},
 };
 use anyhow::{Context, Result, ensure};
 #[cfg(test)]
@@ -12,11 +12,6 @@ use std::{
 };
 
 const BUNDLE: &[u8] = include_bytes!("../../skills/agent-report/SKILL.md");
-// Exact LF bytes in the v0.3.0/v0.3.1 and v0.4.0 tags.
-const SHIPPED: [&str; 2] = [
-    "68b9fe5d63174bb087c73d598a1d412539c32031d8f015707a7a104a2c2ffc3f",
-    "d0c9d9469bcbf652e431c0245a4ff92908411703ee95fb79266e1f7c3c057f1e",
-];
 
 pub fn file(host: &str) -> String {
     format!("{host}/skills/agent-report/SKILL.md")
@@ -46,7 +41,7 @@ pub fn conflict(batch: &Batch, state: &State) -> bool {
     };
     let normalized = text.replace("\r\n", "\n");
     normalized != std::str::from_utf8(BUNDLE).unwrap().replace("\r\n", "\n")
-        && !SHIPPED.contains(&hash(normalized.as_bytes()).as_str())
+        && !SHIPPED_SKILLS.contains(&hash(normalized.as_bytes()).as_str())
 }
 
 pub fn plan(batch: &mut Batch, hosts: &[&str], remove: bool) -> Result<Vec<PathBuf>> {

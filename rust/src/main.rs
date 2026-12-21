@@ -59,8 +59,8 @@ async fn run() -> anyhow::Result<()> {
         "up" | "down" | "restart" => daemon::run(command, args).await,
         "mcp" => mcp::run(args).await,
         "replay" => replay::run(args).await,
-        "start" | "progress" | "decision" | "problem" | "resolve" | "ask" | "answer" | "finish"
-        | "resume" | "brief" | "use" | "init" | "untrack" | "install-skill" => {
+        "start" | "progress" | "method" | "decision" | "problem" | "resolve" | "ask" | "answer"
+        | "finish" | "resume" | "brief" | "use" | "init" | "untrack" | "install-skill" => {
             commands::run(command, args).await
         }
         _ => anyhow::bail!("{USAGE}"),

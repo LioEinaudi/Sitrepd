@@ -104,6 +104,54 @@ test('begin_task serializes competing goals and honors explicit intent and opt-o
   assert.deepEqual((await http.list()).map(row => row.version), [1, 1]);
 });
 
+test('method retries agree across the CLI, HTTP and both MCP reporting tools', async t => {
+  const { cli, http, call } = await fixture(t);
+  const task_id = 'methods';
+  await http.report({ v: 1, task_id, event_id: 's', actor: 'lead', type: 'start', base_version: 0,
+    subtopic: 'Queries', text: 'Reduce latency', next: 'Measure' });
+  const method = { task_id, event_id: 'm', actor: 'db', type: 'method', text: 'Batch reads',
+    detail: 'One query per page', files: ['query.sql'], parent_id: 's', next: 'Benchmark' };
+  const receipt = JSON.parse(await cli('method', method.text, '--task', task_id, '--actor', method.actor,
+    '--event-id', 'm', '--parent', 's', '--next', method.next, '--detail', method.detail, '--files', 'query.sql', '--json'));
+  assert.deepEqual(receipt, { task_id, event_id: 'm', seq: 2, version: 2, duplicate: false });
+  const retry = { ...receipt, duplicate: true };
+  const wire = { v: 1, ...method, subtopic: 'Queries', base_version: 1 };
+  assert.deepEqual(await http.report(Object.fromEntries(Object.entries(wire).reverse())), retry);
+  assert.deepEqual(await call('report_event', wire), retry);
+  assert.deepEqual(await call('report_update', method), retry);
+  await call('report_update', { ...method, text: 'Different' }, 'EVENT_ID_CONFLICT');
+  await call('report_update', { ...method, event_id: 'bad', parent_id: 'missing' }, 'INVALID_PARENT_ID');
+  const state = await http.get(task_id);
+  assert.equal(state.events.length, 2);
+  assert.partialDeepStrictEqual(state.last_event, wire);
+  assert.ok(!('outcome' in state.last_event));
+  assert.equal(state.actor, 'db');
+  assert.equal(state.next, method.next);
+  assert.equal(state.stage_count, 1);
+});
+
+test('waiting permits method branches without changing main state or closing problems', async t => {
+  const { http, call } = await fixture(t);
+  const task_id = 'waiting-method';
+  const main = { task_id, actor: 'lead', subtopic: 'API', next: 'Check latency' };
+  await http.report({ ...main, v: 1, event_id: 's', type: 'start', base_version: 0, text: 'Improve API' });
+  await call('report_update', { ...main, type: 'problem', event_id: 'p', text: 'Slow reads' });
+  await call('report_update', { ...main, type: 'ask', event_id: 'q', text: 'Target?' });
+  const before = await http.get(task_id);
+  const method = { task_id, actor: 'db', subtopic: 'Storage', type: 'method', event_id: 'm',
+    parent_id: 'p', text: 'Batch reads', next: 'Measure' };
+  await call('report_update', method, 'WAITING_FOR_ANSWER');
+  await call('report_update', { ...method, subagent: 'data' });
+  const state = await http.get(task_id);
+  assert.partialDeepStrictEqual(state, { ...main, status: 'waiting', version: 4, pending_ask: before.pending_ask,
+    open_problems: before.open_problems, subagent_states: { data: { event_id: 'm', next: 'Measure' } } });
+  assert.equal(state.subagent_states!.data.outcome, undefined);
+  await call('report_update', { ...method, subagent: 'data', event_id: 'adopt', outcome: 'adopted' });
+  assert.deepEqual((await http.get(task_id)).open_problems, before.open_problems);
+  await call('report_update', { task_id, actor: 'lead', type: 'finish', result: 'cancelled', text: 'Stop' });
+  await call('report_update', { ...method, event_id: 'late', subagent: 'data' }, 'TASK_ENDED');
+});
+
 test('report_update shares v1 history and preserves retry identity across a phase change', async t => {
   const { clients: [client], start, workspace, call, cli } = await fixture(t);
   const { task_id } = await call('begin_task', start);

@@ -41,15 +41,20 @@ export function frame({ segment, ...box }: Frame, year: boolean) {
   return place(area, box);
 }
 
-export function tone({ event, closure, parent }: TreeNode) {
+export function isMethodResult({ event, parent }: TreeNode) {
+  return event.type === 'progress' && parent?.event.type === 'method';
+}
+
+export function tone(node: TreeNode) {
+  const { event, closure, parent } = node;
   if (event.type === 'problem' && closure) return 'closed';
-  if (event.type === 'progress' && parent) return 'attempt';
+  if (event.type === 'progress' && parent && !isMethodResult(node)) return 'attempt';
   if (event.type === 'finish') return event.result;
   return event.type;
 }
 
 const symbols = {
-  start: 'start', progress: 'pulse', attempt: 'attempt', decision: 'diamond',
+  start: 'start', progress: 'pulse', attempt: 'attempt', decision: 'diamond', method: 'wrench',
   closed: 'check', problem: 'issue', resolve: 'tick', done: 'tick', failed: 'close',
   ask: 'ask', answer: 'check', cancelled: 'minus',
 } as const;
@@ -61,12 +66,13 @@ export function edge(link: Edge) {
   path.dataset.to = to.node.event.event_id;
   path.classList.add(kind);
   if (from.node.segment !== to.node.segment) path.classList.add('cross');
-  if (kind === 'fork' || kind === 'step') {
-    if (from.node.event.type === 'problem' || from.node.event.type === 'decision' || to.node.outcome) {
-      path.classList.add('troubleshooting');
-    }
-    if (from.node.event.type === 'problem' && !from.node.closure) path.classList.add('fault');
+  const branch = kind === 'fork' || kind === 'step';
+  const source = from.node.event.type;
+  if (source === 'method' || to.node.event.type === 'method' ||
+      (branch && (source === 'problem' || source === 'decision' || to.node.outcome))) {
+    path.classList.add('troubleshooting');
   }
+  if (branch && source === 'problem' && !from.node.closure) path.classList.add('fault');
   path.setAttribute('marker-end', kind === 'merge' ? 'url(#return-arrow)' : 'url(#arrow)');
   path.setAttribute('d', curve(link));
   return path;
@@ -77,7 +83,7 @@ export function edge(link: Edge) {
 function caption(e: StoredEvent) {
   const text = e.text.trim().replace(/^尝试方案[一二三四五六七八九十\d]+[：:]\s*/, '');
   const [first] = text.split(/[，。；\n]/);
-  const title = first || text;
+  const title = e.type === 'method' ? e.text.trim() : first || text;
   const proof = (e.type === 'resolve' || e.type === 'finish' && e.result === 'done') && e.evidence;
   const metric = (source: string) => source.match(/(?:[+-]?\d+(?:\.\d+)?\s*(?:ms\b|%|秒)|\d+\/\d+)/g);
   let badge: string | undefined;
@@ -95,9 +101,12 @@ function caption(e: StoredEvent) {
   return { title, badge, proof, short: chars.slice(0, end).join('') };
 }
 
-export function kind({ event, parent, closure }: TreeNode) {
+export function kind(node: TreeNode) {
+  const { event, parent, closure } = node;
   switch (event.type) {
-    case 'progress': return parent ? ('outcome' in event ? t('结果', 'Result') : t('尝试', 'Attempt')) : t('成果', 'Progress');
+    case 'progress':
+      if (!parent) return types.progress;
+      return isMethodResult(node) || 'outcome' in event ? t('结果', 'Result') : t('尝试', 'Attempt');
     case 'problem': return closure ? t('已闭环', 'Resolved') : t('排障中', 'Issue');
     case 'finish': return event.result === 'done' ? t('完成', 'Done') : statuses[event.result];
     case 'ask': return closure ? t('已答复', 'Answered') : t('提问', 'Question');
@@ -157,8 +166,8 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   const outcome = outcomeTag(node);
   const head = el('span', 'line node-head', el('span', 'point', icon(symbols[color])),
     el('span', 'seq', '#' + e.seq), time(e.received_at, year), unread > 0 && el('i', 'unread-dot'));
-  // Let the two-line clamp use the available space for main-path results.
-  const preview = e.type === 'progress' && !node.parent && !e.subagent ? title : short;
+  // Preserve the distinguishing technique even at distant zoom.
+  const preview = e.type === 'method' || (e.type === 'progress' && !node.parent && !e.subagent) ? title : short;
   const body = el('span', 'node-body',
     (agent || duration) && el('span', 'line node-context', agent, duration && el('span', 'duration mono', '⏱ ' + duration)),
     el('span', 'node-title', title), el('span', 'node-short', preview));
@@ -170,6 +179,7 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   card.dataset.eventId = e.event_id;
   card.dataset.type = e.type;
   card.dataset.tone = color;
+  if (isMethodResult(node)) card.classList.add('method-result');
   if (year) card.classList.add('with-year');
   if (node.outcome) card.dataset.outcome = node.outcome;
   if ('subagent' in e && e.subagent) card.dataset.subagent = e.subagent;

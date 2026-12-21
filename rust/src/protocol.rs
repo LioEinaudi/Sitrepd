@@ -106,7 +106,7 @@ pub(crate) fn parse_payload(input: &Value) -> Result<(Value, String), AppError> 
     ];
     let fields: &[&str] = match input.get("type").and_then(Value::as_str) {
         Some("start") => &["next", "type", "project", "parent_task"],
-        Some("progress" | "problem" | "decision") => {
+        Some("progress" | "problem" | "decision" | "method") => {
             &["parent_id", "subagent", "next", "outcome", "type"]
         }
         Some("resolve") => &[
@@ -302,7 +302,7 @@ pub(crate) fn advance(previous: Option<Snapshot>, event: Value) -> Result<Snapsh
     assert_main_control(&event)?;
     let kind = event["type"].as_str().ok_or_else(|| invalid("type"))?;
     let field = |key: &str| event[key].as_str().map(str::to_owned);
-    // The v1 parser only permits subagent on progress, problem, decision and resolve.
+    // The v1 parser only permits subagent on branch events.
     let subagent = field("subagent");
     let mut state = match previous {
         None if kind == "start" => Snapshot {
@@ -429,6 +429,28 @@ mod tests {
             encoded,
             r#"{"v":1,"task_id":"t","event_id":"e","actor":"a","session":"s","subtopic":"A","base_version":9007199254740991,"text":"x","detail":" 😀 ","files":[],"parent_id":"-id","subagent":"__proto__","next":"n","outcome":"adopted","type":"resolve","ref":"problem","evidence":"\u0001\n"}"#
         );
+    }
+
+    #[test]
+    fn method_has_exact_branch_fields_and_wire_order() {
+        let event = json!({"type":"method","outcome":"adopted","next":"measure",
+            "subagent":"worker","parent_id":"p","files":["a.sql"],"detail":"🧭",
+            "text":"batch","base_version":2,"subtopic":"A","session":"s",
+            "actor":"a","event_id":"m","task_id":"t","v":1});
+        assert_eq!(
+            parse_payload(&event).unwrap().1,
+            r#"{"v":1,"task_id":"t","event_id":"m","actor":"a","session":"s","subtopic":"A","base_version":2,"text":"batch","detail":"🧭","files":["a.sql"],"parent_id":"p","subagent":"worker","next":"measure","outcome":"adopted","type":"method"}"#
+        );
+        for field in ["ref", "evidence", "result", "project", "parent_task"] {
+            let mut invalid = event.clone();
+            invalid[field] = "done".into();
+            assert_eq!(parse_event(&invalid).unwrap_err().code, "INVALID_EVENT");
+        }
+        for field in ["text", "next"] {
+            let mut missing = event.clone();
+            missing.as_object_mut().unwrap().shift_remove(field);
+            assert_eq!(parse_event(&missing).unwrap_err().code, "INVALID_EVENT");
+        }
     }
 
     #[test]

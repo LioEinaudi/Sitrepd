@@ -45,7 +45,8 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `sitrepd use <task_id> [--actor <名>] [--subtopic <阶段>]` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
 | `sitrepd resume [task_id] [--compact [--recent <1-20>] [--actor <name>]\|--full] [--json]`（别名 `brief`） | 只读输出阶段简报，不创建任务。用 `--compact` 获取按重要性筛选的交接摘要与唯一命令块，用 `--full` 按顺序查看全部事件 |
-| `sitrepd progress\|problem\|decision\|ask <文本> --next <步骤>` | 提交阶段成果、关键问题、关键决策或人工提问（`--subagent` 仅允许用于 `progress`/`problem`/`decision`/`resolve`） |
+| `sitrepd progress\|problem\|decision\|ask <文本> --next <步骤>` | 提交阶段成果、关键问题、关键决策或人工提问（`--subagent` 仅允许用于 `progress`/`problem`/`method`/`decision`/`resolve`） |
+| `sitrepd method <方法> --next <步骤>` | 记录实际尝试且有实质差异的方法。沿用 `progress` 的上报参数，不支持 `--prompt` |
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
 | `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在用户明确确认结案、验收收尾或开启下个独立大阶段时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
@@ -147,7 +148,7 @@ sitrepd session locate --task audit --event e1 --json
 
 ### 为事件关联会话
 
-为 `start`、创建事件的 `begin`、`progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 或 `finish` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
+为 `start`、创建事件的 `begin`、`progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer` 或 `finish` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
 
 合法 ID 需匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`，且敏感信息检测会拒绝可疑值。未显式传入 `--native-session-id` 时，`codex` 仅在可用时读取 `CODEX_THREAD_ID`，`claude` 仅在可用时读取 `CLAUDE_CODE_SESSION_ID`（继承的环境变量可能过时）。`agy` 与 `generic` 仅接受显式 `--native-session-id`。Sitrepd 不扫描私有文件，不存储会话逐字稿，也不执行宿主程序。
 
@@ -217,17 +218,29 @@ sitrepd session locate --task audit --event e1 --json
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 与未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。
 - **`--compact --json`** — `key_decisions` 与 `resolved_problems` 各保留最多 8 条，不受 `--recent` 影响。`recent` 优先选取决策、修复、结案和带有佐证的里程碑，再补入常规进展。待答期间，`recent` 也会优先保留当前 `ask` 之后收到的已采纳分支成果。各字段上限和省略计数见[精简交接字段](./protocol.md#精简交接字段)。
 - **`follow_up_hint` 字段结构** — 结构为 `{ parent_task, project, command, untrack_command }`（独立任务时 `project` 为 `null`），仅在任务已结束、未传位置 ID 且与同服务指针绑定的任务一致时返回，包括 `SITREPD_TASK` 命中该任务的情况。其余情况为 `null`。
-- **单一命令块** — 运行中的 `progress --prompt` 是上报阶段成果的示例。上报 `decision`、`problem` 或 `resolve` 时，保留任务和服务参数，去掉 `--prompt`，显式传入正文、`--actor`、`--next` 及该类型的必填选项。待答时收到真实答复后再用 `answer --ref`。已结案且有续单提示时，`follow_up_hint.command` 给出 `start --parent-task`，其他已结案任务只给出只读的 `sitrepd resume --full`。
+- **单一命令块** — 运行中的 `progress --prompt` 是上报阶段成果的示例。上报 `decision`、`problem`、`method` 或 `resolve` 时，保留任务和服务参数，去掉 `--prompt`，显式传入正文、`--actor`、`--next` 及该类型的必填选项。待答时收到真实答复后再用 `answer --ref`。已结案且有续单提示时，`follow_up_hint.command` 给出 `start --parent-task`，其他已结案任务只给出只读的 `sitrepd resume --full`。
 - **`--prompt` 与执行者** — `begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者身份。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文和下一步两行。否则先读执行者，共三行。每行都不能为空，CLI 仅在输入流开头去除 UTF-8 BOM。脚本中请去掉 `--prompt`，显式传入正文、自身身份与 `--next`。
 - **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`，路径、项目名和执行者名称含 shell 特殊字符时会使用 `-b64` 编码参数，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
+
+### 记录方法和实测结果
+
+假设任务 `latency` 中有未解决的问题 `p1`。从该问题分出方法 `m2`，将实测结果 `r2` 挂到方法下，再用复测依据关闭 `p1`。
+
+```sh
+sitrepd method "批量读取订单明细" --task latency --actor codex --event-id m2 --parent p1 --next "测量 p95"
+sitrepd progress "p95 降至 280 ms" --task latency --actor codex --event-id r2 --parent m2 --outcome adopted --next "运行分页测试"
+sitrepd resolve "批量读取达到延迟目标" --task latency --actor codex --event-id fix --parent r2 --ref p1 --evidence "12 项分页测试通过，多次复测 p95 均低于 300 ms" --next "监控上线后的延迟"
+```
+
+可从仓库根目录运行 `sitrepd replay demo/method.ndjson`，将完整的七条示例事件写入已启动的兼容服务。请先升级客户端与守护进程，隔离回放步骤见[演示指南](demo.md)。
 
 ### 事件参数、子代理规则与自动版本管理
 
 - **支持的参数** — 上报命令按 v1 事件类型规则支持 `--parent`、`--subagent`、`--outcome adopted|dropped`、`--detail`、`--files a,b`、`--event-id`、`--base-version`、`--task`、`--actor` 与 `--subtopic`。`start` 之后的上报命令也接受 `--json`，在标准输出中返回原有 JSON 回执。
-- **阶段与方案** — 用 `--subtopic` 划分阶段，用 `--detail` 写 2–4 句背景和实测结果。不同方案从同一 `--parent <problem_id>` 分叉，标记 `--outcome dropped` 时写明放弃原因。用 `resolve --parent <attempt_id> --ref <problem_id> --evidence <retest>` 把修复挂到成功方案下并关闭原问题。
+- **阶段与方案** — 用 `--subtopic` 划分阶段，用 `--detail` 写 2–4 句背景和实测结果。不同 `method` 从同一 `--parent <problem_id>` 分叉，标记 `--outcome dropped` 时写明放弃原因。用 `resolve --parent <result_id> --ref <problem_id> --evidence <retest>` 把修复挂到成功结果下并关闭原问题。
 - **并行工作** — 先在主干记录派发，保留 `--task`、服务参数和自己的 `--actor`。子代理同时传 `--subagent <name>` 与 `--parent <dispatch_event_id>`，将后续结果挂到该分支并标记 `--outcome adopted` 或 `--outcome dropped`，最后由主 Agent 在主干汇总。带 `--subagent` 的上报若省略 `--parent`，CLI 在写入成功后向 stderr 输出提示。
-- **子代理权限边界** — `subagent` 仅允许用于 `progress`、`problem`、`decision` 和 `resolve`。CLI 在本地校验。HTTP 对带该字段的 `ask`、`answer` 和 `finish` 返回 `403 SUBAGENT_FORBIDDEN`，MCP 通过工具结果报告错误。这项检查只校验声明的字段，无法认证身份。
-- **等待答复** — 确需用户决策时，主 Agent 先提交 `ask` 再等待。只在原会话收到真实答复后才提交 `answer --ref <ask_id>`。`waiting` 期间，上述四类事件仍可带 `--subagent` 写入分支，不带该参数则返回 `409 WAITING_FOR_ANSWER`。分支上报保持 `waiting` 与 `pending_ask` 不变。
+- **子代理权限边界** — `subagent` 仅允许用于 `progress`、`problem`、`method`、`decision` 和 `resolve`。CLI 在本地校验。HTTP 对带该字段的 `ask`、`answer` 和 `finish` 返回 `403 SUBAGENT_FORBIDDEN`，MCP 通过工具结果报告错误。这项检查只校验声明的字段，无法认证身份。
+- **等待答复** — 确需用户决策时，主 Agent 先提交 `ask` 再等待。只在原会话收到真实答复后才提交 `answer --ref <ask_id>`。`waiting` 期间，上述五类事件仍可带 `--subagent` 写入分支，不带该参数则返回 `409 WAITING_FOR_ANSWER`。分支上报保持 `waiting` 与 `pending_ask` 不变。
 - **主干隔离与快照** — 待答与结案只由主 Agent 负责，子代理分支先上报进展再由主 Agent 汇总。子代理事件不改变主干 `actor`、`next` 与 `subtopic`，但照常推进 `version`、`last_event`/`updated_at` 与问题状态（分支留下的未解问题同样阻止 `done`），并按分支名更新快照可选字段 `subagent_states`（含 `event_id`、`seq`、`actor`、`text`、`next`、可选 `outcome` 与 `updated_at`）。子代理 `resolve` 没写 `outcome` 时默认已采纳，不会在活跃分支中重复出现。
 - **自动版本管理与显式 `--event-id` 重试** — CLI 默认生成唯一事件 ID、跟踪当前版本并在 `VERSION_CONFLICT` 时最多重试两次，显式传入 `--base-version` 则固定非负安全整数版本（`start` 只能用 `0`）且不自动换版本。显式传 `--event-id` 重试非 `start` 事件时，未提供 `actor`、阶段或基准版本会沿用原事件值，换成不同的合法载荷会报 `409 EVENT_ID_CONFLICT`。
 

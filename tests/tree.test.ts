@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReportEvent, StoredEvent } from '../web/types.js';
-import { buildTree, parallel, progressClusters } from '../web/tree.js';
+import { buildTree, isBranch, parallel, progressClusters } from '../web/tree.js';
 import { interleaved } from './interleaved.js';
 
 function fixture(path: string) {
@@ -177,4 +177,53 @@ test('问题解决后只有未走通的旧方案隐式舍弃，resolve 默认采
   assert.equal(nodes.get('e14')!.outcome, undefined);
   assert.equal(buildTree(reports.slice(0, 7).map((e, i) => i === 6 ? { ...e, parent_id: 'e04' } : e))
     .nodes.get('e03')!.closure?.seq, 7);
+});
+
+test('方法只按显式父节点分叉，闭环时仅推断同一问题下未标记的早期叶节点', () => {
+  const [start, update, problem, , fix] = legacy;
+  assert.ok(update.type === 'progress' && problem.type === 'problem' && fix.type === 'resolve');
+  const method = { ...update, type: 'method' as const, parent_id: problem.event_id };
+  const events = [
+    start, problem,
+    { ...update, type: 'method' as const, event_id: 'adjacent' },
+    { ...method, event_id: 'leaf' },
+    { ...method, event_id: 'chosen', outcome: 'adopted' as const },
+    { ...method, event_id: 'discarded', outcome: 'dropped' as const },
+    { ...method, event_id: 'measured' },
+    { ...update, parent_id: 'measured', outcome: 'dropped' as const },
+    { ...problem, event_id: 'nested', parent_id: problem.event_id },
+    { ...method, event_id: 'nested-leaf', parent_id: 'nested' },
+    { ...method, event_id: 'verified' },
+    { ...fix, parent_id: 'verified' },
+    { ...method, event_id: 'late' },
+  ].map((e, i) => ({ ...e, seq: i + 1, base_version: i }));
+  const before = buildTree(events.slice(0, -2));
+  assert.equal(before.nodes.get('leaf')!.outcome, undefined);
+  assert.equal(before.nodes.get('discarded')!.outcome, 'dropped');
+  const { nodes } = buildTree(events);
+  assert.equal(nodes.get('adjacent')!.parent, undefined);
+  assert.equal(nodes.get('leaf')!.outcome, 'dropped');
+  assert.equal('outcome' in nodes.get('leaf')!.event, false);
+  assert.equal(nodes.get('chosen')!.outcome, 'adopted');
+  assert.equal(nodes.get('discarded')!.outcome, 'dropped');
+  for (const id of ['adjacent', 'measured', 'nested-leaf', 'verified', 'late']) {
+    assert.equal(nodes.get(id)!.outcome, undefined, id);
+  }
+  assert.equal(nodes.get(fix.event_id)!.parent, nodes.get('verified'));
+  assert.equal(nodes.get(problem.event_id)!.closure, nodes.get(fix.event_id)!.event);
+  assert.equal(isBranch(nodes.get('measured')!), false);
+});
+
+test('精简模式保留方法及其未标记结果，前后相同的轮询分别成组', () => {
+  const update = legacy[1];
+  assert.ok(update.type === 'progress');
+  const events = [
+    legacy[0], update, update, update,
+    { ...update, type: 'method' as const },
+    { ...update, parent_id: 'p5' },
+    update, update, update,
+  ].map((e, i) => ({ ...e, event_id: 'p' + (i + 1), seq: i + 1, base_version: i }));
+  const clusters = progressClusters(buildTree(events));
+  assert.deepEqual([...clusters.keys()], ['p2', 'p3', 'p4', 'p7', 'p8', 'p9']);
+  assert.notEqual(clusters.get('p2'), clusters.get('p7'));
 });

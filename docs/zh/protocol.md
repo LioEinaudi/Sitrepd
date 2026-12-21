@@ -45,8 +45,8 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。关键里程碑、问题、方案决策、修复与结案强烈推荐写 2–4 句，在 L3 节点详情中以纯文本展示 |
 | `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
 | `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案。区别于跨任务 `parent_task` |
-| `subagent` | 仅 `progress`、`decision`、`problem`、`resolve` | 执行这一分支的子智能体名称（CLI 用 `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。在子任务和对应的结果上沿用同一名称。给 `ask`、`answer`、`finish` 携带 `subagent` 会触发 HTTP `403` `SUBAGENT_FORBIDDEN`，给 `start` 携带仍返回 HTTP `400` `INVALID_EVENT` |
-| `outcome` | 仅 `progress`、`decision`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径（CLI 用 `--outcome`）。`resolve` 缺省视为已采纳，因此子代理 `resolve` 没写 `outcome` 时默认已采纳且不在活跃分支重复出现。显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
+| `subagent` | 仅 `progress`、`decision`、`method`、`problem`、`resolve` | 执行这一分支的子智能体名称（CLI 用 `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。在子任务和对应的结果上沿用同一名称。给 `ask`、`answer`、`finish` 携带 `subagent` 会触发 HTTP `403` `SUBAGENT_FORBIDDEN`，给 `start` 携带仍返回 HTTP `400` `INVALID_EVENT` |
+| `outcome` | 仅 `progress`、`decision`、`method`、`problem`、`resolve` | `adopted` 表示采纳，`dropped` 表示舍弃该路径（CLI 用 `--outcome`）。`resolve` 缺省视为已采纳，因此子代理 `resolve` 没写 `outcome` 时默认已采纳且不在活跃分支重复出现。显式舍弃会阻止画布合流，仍关闭 `ref` 所指的问题 |
 
 `actor` 和 `subagent` 都是自声明标签，不能用于身份认证。使用 CLI 上报分支时，填写自己的 `--actor` 并沿用同一 `--subagent NAME`，用 `--task` 或 `SITREPD_TASK` 固定任务。建议用 `--parent DISPATCH_EVENT_ID` 将分支挂到画布上的派发节点。协议允许省略 `parent_id`，分支上报缺少 `--parent` 时，CLI 会在送达后向 stderr 输出提示。
 
@@ -67,12 +67,17 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 |---|---|---|---|
 | start | 目标和验收条件 | next、可选 project、可选 parent_task | 新建，running |
 | progress | 阶段成果或分支结果 | next | 状态不变 |
-| problem | 失败的尝试和现象 | next | 状态不变，加入未解决问题 |
-| resolve | 修复方法 | next、ref、evidence | 状态不变，关闭 ref 对应的问题 |
+| problem | 需要解决的具体障碍 | next | 状态不变，加入未解决问题 |
+| method | 实际尝试过且有实质差异的方法 | next | 状态不变 |
+| resolve | 已验证的修复 | next、ref、evidence | 状态不变，关闭 ref 对应的问题 |
 | decision | 选择和可公开的理由 | next | 状态不变 |
 | ask | 需要用户决定的具体问题 | next | waiting |
 | answer | 在原会话实际收到的答复 | next、ref | running |
 | finish | 结论 | result 必填。done 还需 evidence，其他结果可选 evidence | done、failed 或 cancelled，next 清空 |
+
+用 `text` 写明方法，`detail` 补充可共享的约束。不同方法从同一问题或派发节点分叉，实测结果用 `progress` 的 `parent_id` 指向各自方法。把 `resolve` 挂到成功结果下，用 `ref` 指向原问题。如果复测已经说明完整结果，也可以把 `resolve` 直接挂到方法下。
+
+两个 MCP 上报工具都支持 `method`。字段规则与 `progress` 相同，必填 `text` 和 `next`，可选 `parent_id`、`subagent` 和 `outcome`，禁用 `ref`、`evidence`、`result`、`project` 和 `parent_task`。这个 v1 的第九种事件无需迁移 SQLite 或回填历史。旧版校验器会拒绝写入和回放 `method`，请先升级客户端和守护进程。Sitrepd 不会自动转换事件类型。
 
 - 只有 `start` 能创建任务。进行中不能再次 `start` 或直接 `answer`。
 - `start.parent_task` 必须指向同服务已存在的任务，双方都写 `project` 时必须属于同一项目。
@@ -84,9 +89,9 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 主 Agent 提交 `ask` 后，应等原会话收到真实答复再提交 `answer`。答复时使用最新的 `version`，即使分支已更新 `last_event`，`ref` 仍取 `pending_ask.event_id`。主 Agent 也可以用 `failed` 或 `cancelled` 结束任务。
 
-等待期间，服务会拒绝主干提交的 `progress`、`problem`、`decision` 和 `resolve`，也会拒绝再次提交 `ask` 或以 `done` 结案。这些写入在通过版本及父节点检查后会收到 `409 WAITING_FOR_ANSWER`。
+等待期间，服务会拒绝主干提交的 `progress`、`problem`、`method`、`decision` 和 `resolve`，也会拒绝再次提交 `ask` 或以 `done` 结案。这些写入在通过版本及父节点检查后会收到 `409 WAITING_FOR_ANSWER`。
 
-任务处于 `waiting` 时，仍可提交带有效 `subagent` 的 `progress`、`problem`、`decision` 和 `resolve`。这些事件推进 `version`，更新 `last_event`、`updated_at` 和 `subagent_states`，并按需更新共享的 `open_problems` 与 `problem_counts`。任务的 `status`、`pending_ask` 及主干的 `actor`、`next`、`subtopic` 保持不变。
+任务处于 `waiting` 时，仍可提交带有效 `subagent` 的 `progress`、`problem`、`method`、`decision` 和 `resolve`。这些事件推进 `version`，更新 `last_event`、`updated_at` 和 `subagent_states`，并按需更新共享的 `open_problems` 与 `problem_counts`。任务的 `status`、`pending_ask` 及主干的 `actor`、`next`、`subtopic` 保持不变。
 
 `ask`、`answer` 或 `finish` 携带 `subagent` 时返回 `403 SUBAGENT_FORBIDDEN`，任务状态与版本不变。SQLite v1 表结构以及 `report_event`、`get_task` 的参数结构保持不变。
 
@@ -155,7 +160,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 及未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。
 - **`--compact --json`** — 返回 `mode`（`"compact"`）、`active_subagents`、`full_command`、`follow_up_hint` 及下文的[精简交接字段](#精简交接字段)。
 - **`follow_up_hint`** — 结构为 `{ parent_task, project, command, untrack_command }`（独立任务时 `project` 为 `null`）。仅在任务已结束、未传位置 ID 且与同服务指针绑定的任务一致时返回对象，包括 `SITREPD_TASK` 命中该任务的情况。其余情况为 `null`。
-- **单一命令块** — 任务运行时，`--compact` 用 `progress --prompt` 示范阶段成果上报。决策、问题和修复的上报方式见 [CLI 参考](./cli.md)。待答时收到真实答复后再用 `answer --ref`。任务已结束且有 `follow_up_hint` 时给出 `start --parent-task`，否则给出只读的 `resume --full`。
+- **单一命令块** — 任务运行时，`--compact` 用 `progress --prompt` 示范阶段成果上报。决策、问题、方法和修复的上报方式见 [CLI 参考](./cli.md)。待答时收到真实答复后再用 `answer --ref`。任务已结束且有 `follow_up_hint` 时给出 `start --parent-task`，否则给出只读的 `resume --full`。
 - **上报身份** — `begin` 和 `resume --compact --actor NAME` 会在生成的上报命令中固定调用方身份。命令固定身份时，JSON 的 `prompt_actor` 标明调用方，`actor` 仍表示最近一次主干上报者。`resume --compact` 省略 `--actor` 时由调用方自行输入身份。
 - **`--prompt` 与脚本用法** — 生成的 `progress` 和 `answer` 命令固定 `--task`，`start` 固定 `--parent-task` 并创建新任务 ID。这三条命令使用 `--prompt` 时分三行输入执行者、正文和下一步，均不能为空。已传 `--actor` 时只需分两行输入正文和下一步。`begin --prompt` 始终分三行读取执行者、目标和下一步。脚本中请去掉 `--prompt`，显式传入 `--actor`、正文与 `--next`。
 - **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`。路径、项目名或执行者名称使用 `-b64` 编码参数时，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
@@ -172,11 +177,13 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - `key_decisions` 与 `resolved_problems` 分别选取最近的已采纳决策与闭环记录，各最多 8 条。闭环记录包括已关闭问题但路线被舍弃的 `resolve`，保留 `ref`、原问题摘要 `reference`、`evidence` 和显式指定的 `outcome`（如有）。
 - 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计省略的条数。
 - `dropped` 保留最近的放弃路线，最多 8 条，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
+- 只有显式标记 `adopted` 的方法才计入已采纳里程碑。标记 `dropped` 的方法进入 `dropped`。子代理分支最新一条汇报若为未标记的 `method`，该分支仍在 `active_subagents` 中。`key_decisions` 只收录决策。
+- 采纳或舍弃的结果及闭环记录可通过 `context` 保留最多两个祖先节点，每条正文最多 120 个字符，优先保留最近的方法及所属问题。若 `ref` 关闭的正是该问题，`reference` 已包含问题摘要，`context` 可保留方法和结果。预算不足时可省略 `context`，完整 JSON 保留全部原始事件。
 - `stage_summary` 按阶段名分组。`progress_count` 统计已采纳里程碑数（不含答复），`resolved_count` 统计所有闭环记录，`latest` 概括最近的采纳结论。
 
 `recent` 按优先级选取最多 `N` 条已采纳里程碑，每层从新到旧选取，最终按 `seq` 升序展示。预算允许时保留原有 `detail`、`evidence` 和 `files`。`omitted_adopted` 统计全部未入选 `recent` 的已采纳里程碑，包括在其他部分出现的条目。
 
-1. 优先选取 `decision`、`resolve`、`finish`，以及带有实质详情或非空 `files` 的进展。待答时，当前 `ask` 之后收到的已采纳分支成果也进入这一层。
+1. 优先选取显式采纳的 `method`、`decision`、`resolve`、`finish`，以及带有实质详情或非空 `files` 的进展。待答时，当前 `ask` 之后收到的已采纳分支成果也进入这一层。
 2. 其次选取普通进展。同阶段、同分支连续出现的相同汇报只取最新一条。常见中英文轮询标题若仅计数、大小写或标点变化，即使 `detail` 不同也只取最新一条。非轮询标题下的不同数值成果或不同详情仍分别保留。
 3. 原始 JSON 轮询和非轮询普通文本的较早副本可补足空位。更早的轮询副本和重复的带详情记录不会补位。
 
