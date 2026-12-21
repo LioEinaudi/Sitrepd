@@ -49,7 +49,7 @@ When a new agent takes over, the history should answer five questions.
 
 Simple tasks may need only 2–4 nodes. A missing report does not imply failure.
 
-Sitrepd ships as a single Rust executable with an embedded web UI that turns explicit agent reports into a local execution graph. Agents report milestones, problems, decisions, and outcomes through the CLI or MCP stdio. Sitrepd never scrapes conversations, watches shell or Git activity for progress, calls an LLM, or sends telemetry.
+Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and developers report progress explicitly through the CLI or MCP stdio. Sitrepd never scrapes conversations, monitors shell or Git activity for progress, or sends telemetry. It bundles no model and manages no provider keys. You can use [`sitrepd export`](docs/cli.md#exporting-and-visualizing-nodes) to save selected nodes locally to JSON or Markdown, or run `sitrepd visualize` to opt in to an external layout planner for static HTML and Markdown views.
 
 ## Key Features
 

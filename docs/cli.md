@@ -106,6 +106,48 @@ sitrepd privacy apply --workspace .
 
 These examples use the default endpoint. For a custom service, pass the same `--port` and `--data-dir` on each command. Use the actual code within 120 seconds. If the project has no name, enabling privacy assigns a `workspace-` identifier.
 
+## Exporting and Visualizing Nodes
+
+`sitrepd export` and `sitrepd visualize` require explicit selectors and an online authenticated local daemon. Neither command auto-starts the daemon or guesses a target task.
+
+### Task and Connection Resolution
+
+`--task` overrides `SITREPD_TASK`, which overrides a matching workspace pointer. `--workspace` selects the workspace to match. `--port` and `--data-dir` override environment variables and defaults. Workspace pointer fallback runs before defaults only for unpinned tasks.
+
+### Selectors and Context
+
+Selectors are repeatable and merged as a deduplicated union in `seq` order.
+
+- `--nodes '3-8,12,15'` or `--nodes '@e07,@42'` selects explicit node ranges or IDs.
+- `--subtree '@e11'` or a numeric sequence follows parent links only.
+- `--stage <name>` or `--subtopic <name>` selects one case-sensitive consecutive stage. For `A → B → A`, `--stage A` fails with `AMBIGUOUS_STAGE` listing `1` and `3`.
+- `--segment 1` selects a stage segment. Late descendants stay on their original segment.
+
+Context defaults to `--no-context`. Passing `--with-context` adds closures of selected problems and asks, direct progress and resolutions of selected methods and decisions, then recursively follows parents and references and includes the start goal. Output labels selected and context nodes with reasons. Implicit full-task export is refused.
+
+### Formats, Preview, and Prompt
+
+`sitrepd export` supports `--format json|md` (default `json`) and always runs locally with no agent or LLM. JSON output uses `sitrepd.export.v1`, marks untrusted history and self-declared actors, and keeps only links between included nodes.
+
+`sitrepd visualize` requires `--agent` and `--format html|md`. Both commands require `--out` with a matching extension unless `--preview` (alias `--dry-run`) is set.
+
+JSON preview reports version, selections, byte and UTF-16 estimates, approximate token count `ceil(bytes/4)`, privacy status, and output status. Visualization previews also include readiness, argv, instruction, and exact stdin without launching a host or writing files.
+
+Optional `--prompt` sets a layout preference up to 500 characters for `visualize`. Control and bidi characters are stripped. Never put secrets in `--prompt`.
+
+### Limits and Privacy
+
+Selections are capped at 256 total nodes, 32 extra context nodes, 256 KiB local export, 64 KiB framed planner input, and 1 MiB visualization output. `EXPORT_TOO_LARGE` fails without truncation.
+
+Sitrepd enforces a strict privacy floor combining daemon policy, original project policy, and local restrictions. `EXPORT_PRIVACY_BLOCKED` refuses unsafe content. There is no silent redaction and no `--redact` option.
+
+Before a live run, check the [host isolation and approval requirements](./hosts.md#external-layout-planners). The host may send graph structure and the preference to its provider. `codex` and `agy` support preview only. `claude` and `generic` need approval, and `generic` also requires `--command <absolute-native-path>`. Set `--timeout` to 1–600 seconds (default 180). Use `--force` only to replace an existing file intentionally.
+
+```sh
+sitrepd export --task my-task --nodes '3-8,12,15' --with-context --format md --out report.md
+sitrepd visualize --task my-task --subtree '@e11' --agent codex --format html --preview
+```
+
 ## Project Tracking
 
 Project tracking stores opt-in settings in `.sitrepd/config.json` (version 1 with `enabled`, optional `project`, `port`, and absolute `data_dir`) at the nearest Git root, or in the selected directory outside Git. Each worktree maintains its own config and `.sitrepd/current.json` binding, and `/.sitrepd/` is added to the Git common directory `info/exclude`.

@@ -56,6 +56,38 @@ sitrepd doctor --json
 
 `sitrepd enable --generic --hooks` 会给出提示并成功退出，保留现有 Hook 设置。Agent 按项目指令通过 CLI 或 MCP 主动上报。如需 MCP，请在宿主中手动配置，通过 stdio 启动 `sitrepd mcp`。
 
+## 外部布局规划器
+
+只有显式运行非预览模式的 `sitrepd visualize` 才会调用外部宿主。`sitrepd export` 始终在本地完成。
+
+### 规划器就绪状态与宿主配置
+
+`--agent codex` 与 `--agent agy` 仅支持 `--preview`。`--agent claude` 调用原生 `claude`，禁用全部工具，启用受限安全模式并附带固定系统提示词。`--agent generic` 要求 `--command` 指向绝对路径的原生可执行文件，不允许附带参数、Shell 或脚本。
+
+### 摘要锁定与隔离要求
+
+请先独立核实隔离措施，再将已批准的原生程序的十六进制 SHA-256 摘要写入对应环境变量。Claude 使用 `SITREPD_CLAUDE_VISUALIZER_SHA256`，通用宿主使用 `SITREPD_VISUALIZER_SHA256`。摘要仅校验程序身份。宿主可能将图结构和可选的 `--prompt` 偏好发往提供商，历史正文留在本地。
+
+运维人员必须确认宿主无法访问项目文件、凭据或会话历史，也没有环境 Hook、MCP、工具或命令执行能力。私有空工作目录与清空后的环境变量不构成操作系统沙箱。提供商鉴权由宿主自行负责。缺少可执行文件或隔离未获批准时，系统会以 `AGENT_UNAVAILABLE` 或 `AGENT_ISOLATION_UNSUPPORTED` 拒绝运行。
+
+### 输入与响应协议
+
+通用宿主通过 stdin 接收固定指令，随后读取下列格式的数据。
+
+```text
+BEGIN_SITREPD_UNTRUSTED_DATA_V1 <UTF8_BYTE_LENGTH>
+<单行 JSON sitrepd.visualization-input.v1>
+END_SITREPD_UNTRUSTED_DATA_V1
+```
+
+stdout 必须且仅能输出一个 JSON 对象，声明 schema `sitrepd.view.v1`，`layout` 取 `timeline`、`tree` 或 `comparison`，`sections` 包含 1 到 32 项。每项含 `title`（最多 120 个纯文本字符）、`summary`（最多 500 个纯文本字符）和 `nodes`（序号数组）。每个输入序号必须且仅能覆盖一次。存在未知字段或覆盖不合法会返回 `AGENT_INVALID_RESPONSE`。
+
+```json
+{"schema":"sitrepd.view.v1","layout":"timeline","sections":[{"title":"Overview","summary":"Single step summary.","nodes":[7]}]}
+```
+
+本地渲染器负责回填已批准正文并转义全部输出。HTML 采用静态 CSP，不含脚本与远程资源。Markdown 同样全量转义。Sitrepd 绝不自动打开产物。
+
 ## 准备 MCP 适配器
 
 在**需要汇报的项目**中合并 [Claude Code 示例](../../examples/claude/.mcp.json)或 [Codex 示例](../../examples/codex/.codex/config.toml)，保留原有配置项。**Antigravity（`agy`）** 使用全局配置，请把 [stdio 示例](../../examples/agy/mcp_config.json) 中的 `sitrepd` 条目合并到 `~/.gemini/config/mcp_config.json` 的 `mcpServers` 中。服务键名为 `sitrepd`，将 `command` 设为 `sitrepd`，将 `args` 设为 `["mcp"]`。如果宿主的 `PATH` 和终端不同，`command` 可直接填写可执行文件的绝对路径，例如 `/opt/bin/sitrepd` 或 `C:/Tools/sitrepd.exe`。每个参数都应独立填写。

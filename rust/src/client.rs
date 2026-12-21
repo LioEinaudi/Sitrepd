@@ -47,6 +47,7 @@ impl DeliveryOutcome {
 pub struct Client {
     pub endpoint: Endpoint,
     auto_start: bool,
+    response_limit: usize,
 }
 
 /// An authenticated snapshot. Older services may omit the freshness clock.
@@ -62,7 +63,12 @@ impl Client {
         Self {
             endpoint,
             auto_start,
+            response_limit: usize::MAX,
         }
+    }
+    pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
+        self.response_limit = bytes;
+        self
     }
     fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}/{path}", self.endpoint.port)
@@ -83,7 +89,7 @@ impl Client {
     }
 
     pub(crate) async fn require_online(&self) -> Result<Value, AppError> {
-        match daemon::get_health(&self.endpoint).await {
+        match daemon::bounded_health(&self.endpoint, self.response_limit).await {
             Ok(Some(health)) => Ok(health),
             Ok(None) => Err(AppError::new(
                 503,
@@ -199,6 +205,7 @@ impl Client {
             let Some(mut connection) = Connection::connect(self.endpoint.port).await? else {
                 return Ok::<_, anyhow::Error>(None);
             };
+            connection.response_limit = self.response_limit;
             connection
                 .exchange(&self.endpoint, scope, path, body, dispatched)
                 .await

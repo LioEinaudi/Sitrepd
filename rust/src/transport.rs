@@ -45,6 +45,7 @@ fn fast_loopback(socket: &tokio::net::TcpSocket) {
 }
 
 pub struct Connection {
+    pub response_limit: usize,
     port: u16,
     host: String,
     sender: SendRequest<Body>,
@@ -70,7 +71,12 @@ impl Connection {
         } else {
             format!("127.0.0.1:{port}")
         };
-        Ok(Some(Self { port, host, sender }))
+        Ok(Some(Self {
+            port,
+            host,
+            sender,
+            response_limit: usize::MAX,
+        }))
     }
     async fn send(&mut self, request: Request<Body>, limit: usize) -> Result<(StatusCode, Value)> {
         // Reading a response can finish before Hyper's dispatcher grants
@@ -165,7 +171,7 @@ impl Connection {
         };
         self.sender.ready().await?;
         *dispatched = true;
-        self.send(request, usize::MAX).await
+        self.send(request, self.response_limit).await
     }
     // Only called by explicit down/restart after checking the private
     // registration against health on this very connection.
@@ -203,6 +209,7 @@ async fn next_request_waits_for_the_same_http1_dispatcher() -> Result<()> {
     // the next request polls, making the readiness race deterministic.
     let first = sender.send_request(Request::get("/first").body(Body::empty())?);
     let mut connection = Connection {
+        response_limit: usize::MAX,
         sender,
         host: "localhost".into(),
         port: 80,

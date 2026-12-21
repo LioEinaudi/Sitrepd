@@ -169,6 +169,28 @@ To report a security vulnerability privately, see [SECURITY.md](../SECURITY.md).
 
 The `privacy` object in `.sitrepd/config.json` takes `policy` and optional `allow_files`, `allow_detail`, `detail_max`, `evidence_max` and `retention_days`. Run `sitrepd privacy apply` after editing. A task keeps its original `start` project. The strictest of the server floor, registered project and optional `X-Sitrepd-Privacy` header applies. Any denial wins and the smallest length cap applies in UTF-16 code units. `doctor` shows `retention_days` as metadata only. No history is deleted. Rejected events never change stored payloads. Exact retries of accepted events still return `duplicate: true` after policy tightening.
 
+## Export and Visualization Operations
+
+### Output Protection and Safe Publication
+
+`--out` requires an existing ordinary parent directory and an extension matching `--format`. Sitrepd rejects symlinks, junctions, hardlinks, devices, path traversal, and protected data, Git, or managed config paths.
+
+Output is written to a private staging file, checked again for target identity, and published atomically. Existing targets fail with `EXPORT_OUTPUT_CONFLICT`. Choose a new path or pass `--force` to replace an ordinary single-link file.
+
+### Timeouts and Cancellation
+
+`sitrepd visualize` accepts `--timeout` from 1 to 600 seconds (default 180). Pressing `Ctrl+C` cancels the run. Exceeding `--timeout` or the output cap (1 MiB stdout or 64 KiB stderr) terminates the supervised process tree, leaves any existing destination unchanged, and hides stderr.
+
+### Error Codes and Recovery
+
+- `AMBIGUOUS_STAGE` indicates repeated exact stage names. Narrow the target with `--segment` or `--nodes`.
+- `EXPORT_TOO_LARGE` means the selection exceeded node or byte limits without truncation. Reduce the selection or use `--no-context`.
+- `EXPORT_PRIVACY_BLOCKED` means selected content violated daemon, original project, or local privacy rules. Exclude blocked nodes or verify the applicable policy.
+- `EXPORT_OUTPUT_CONFLICT` means the destination already exists. Pick a new file or add `--force` for an ordinary single-link file.
+- `AGENT_UNAVAILABLE` and `AGENT_ISOLATION_UNSUPPORTED` mean the host is missing, preview-only, or lacks a valid [profile pin](./hosts.md#external-layout-planners). Run `--preview`, or verify isolation before pinning an approved executable.
+- `AGENT_INVALID_RESPONSE` means stdout was not one valid `sitrepd.view.v1` object covering every sequence once. Inspect preview stdin and verify the native host protocol.
+- `AGENT_TIMEOUT` and `AGENT_OUTPUT_LIMIT` mean the host exceeded `--timeout` or the stdout/stderr limit. Narrow the graph or increase `--timeout` up to 600 seconds.
+
 ## Session Traceability
 
 Session tracing is off by default. The optional workspace setting in `.sitrepd/config.json` is `"session_trace": {"enabled": false, "allow_read_query": false}`. Run `sitrepd enable --session-trace` to allow location. Add `--allow-session-query` to grant read-only queries. Preview changes with `--dry-run`. Use `--no-allow-session-query` to revoke queries only or `--no-session-trace` to revoke both. `sitrepd disable` stops tracking and preserves history.

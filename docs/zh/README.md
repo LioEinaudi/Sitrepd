@@ -49,7 +49,7 @@
 
 简单任务可能只需 2–4 个节点。漏报不代表任务失败。
 
-Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 主动上报的内容整理为本地执行图。Agent 通过 CLI 或 MCP stdio 汇报里程碑、问题、决策与结果。Sitrepd 不会抓取对话记录或监控终端和 Git 活动来推断进度，也不会调用大语言模型或发送遥测数据。
+Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面。开发者与 Agent 通过 CLI 或 MCP stdio 显式上报任务进展，不抓取对话，不收集遥测，也不内置模型或管理提供商密钥。你可以用 [`sitrepd export`](./cli.md#导出与可视化节点) 将指定节点在本地导出为 JSON 或 Markdown，也可以显式运行 `sitrepd visualize`，让外部 Agent 规划布局，生成静态 HTML 或 Markdown 视图。
 
 ## 核心特性
 

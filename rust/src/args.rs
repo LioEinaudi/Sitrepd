@@ -6,11 +6,31 @@ use std::collections::HashMap;
 #[derive(Debug, Default)]
 pub struct Args {
     pub pos: Vec<String>,
-    options: HashMap<String, String>,
+    options: HashMap<String, Vec<String>>,
 }
 
 impl Args {
     pub fn parse(args: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
+        Self::parse_options(args, strings, flags, None)
+    }
+
+    /// Additional repeatable value options opt the command into rejecting
+    /// duplicate singletons. Older commands retain last-value-wins parsing.
+    pub fn parse_repeatable(
+        args: &[String],
+        strings: &[&str],
+        flags: &[&str],
+        repeated: &[&str],
+    ) -> Result<Self> {
+        Self::parse_options(args, strings, flags, Some(repeated))
+    }
+
+    fn parse_options(
+        args: &[String],
+        strings: &[&str],
+        flags: &[&str],
+        repeated: Option<&[&str]>,
+    ) -> Result<Self> {
         let mut parsed = Self::default();
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
@@ -28,7 +48,8 @@ impl Args {
             let (name, inline) = key
                 .split_once('=')
                 .map_or((key, None), |(k, v)| (k, Some(v)));
-            let value = if strings.contains(&name) {
+            let multiple = repeated.is_some_and(|keys| keys.contains(&name));
+            let value = if strings.contains(&name) || multiple {
                 match inline {
                     Some(v) => v,
                     None => match iter.next() {
@@ -43,7 +64,14 @@ impl Args {
             } else {
                 bail!("Unknown option '{arg}'")
             };
-            parsed.options.insert(name.to_owned(), value.to_owned());
+            let values = parsed.options.entry(name.to_owned()).or_default();
+            if !multiple && !values.is_empty() {
+                if repeated.is_some() {
+                    bail!("Duplicate option '--{name}'")
+                }
+                values.clear();
+            }
+            values.push(value.to_owned());
         }
         Ok(parsed)
     }
@@ -51,7 +79,14 @@ impl Args {
         self.options.contains_key(key)
     }
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.options.get(key).map(String::as_str)
+        self.options.get(key)?.last().map(String::as_str)
+    }
+    pub fn all(&self, key: &str) -> impl Iterator<Item = &str> {
+        self.options
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
     }
 }
 
@@ -65,5 +100,17 @@ mod tests {
         assert_eq!(a.get("task"), Some("-t"));
         assert_eq!(a.pos, ["--foo"]);
         assert!(Args::parse(&args, &["task"], &[]).is_err());
+    }
+
+    #[test]
+    fn repetition_is_opt_in() {
+        let args = ["--nodes=7", "--nodes", "9"].map(String::from);
+        let legacy = Args::parse(&args, &["nodes"], &[]).unwrap();
+        assert_eq!(legacy.get("nodes"), Some("9"));
+        let new = Args::parse_repeatable(&args, &[], &[], &["nodes"]).unwrap();
+        assert_eq!(new.all("nodes").collect::<Vec<_>>(), ["7", "9"]);
+        assert!(Args::parse_repeatable(&args, &["nodes"], &[], &[]).is_err());
+        let flags = ["--force", "--force"].map(String::from);
+        assert!(Args::parse_repeatable(&flags, &[], &["force"], &["nodes"]).is_err());
     }
 }

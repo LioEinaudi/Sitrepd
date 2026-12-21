@@ -114,11 +114,24 @@ fn valid_health(info: &Value, target: &Endpoint) -> bool {
 // A timeout or malformed response is never a reason to bootstrap another
 // daemon or to send credentials to whatever happens to own the port.
 async fn probe(endpoint: &Endpoint, timeout: Duration) -> Result<Option<Value>> {
+    probe_limited(endpoint, timeout, usize::MAX).await
+}
+
+pub(crate) async fn bounded_health(endpoint: &Endpoint, limit: usize) -> Result<Option<Value>> {
+    probe_limited(endpoint, HEALTH_TIMEOUT, limit).await
+}
+
+async fn probe_limited(
+    endpoint: &Endpoint,
+    timeout: Duration,
+    limit: usize,
+) -> Result<Option<Value>> {
     let port = endpoint.port;
     let probe = async {
         let Some(mut conn) = Connection::connect(port).await? else {
             return Ok::<_, anyhow::Error>(None);
         };
+        conn.response_limit = limit;
         let info = conn.health(endpoint, Scope::Read).await?;
         Ok(Some(info))
     };
@@ -134,7 +147,7 @@ pub async fn get_health(endpoint: &Endpoint) -> Result<Option<Value>> {
 }
 
 #[cfg(windows)]
-fn detach_pipes() {
+pub(crate) fn detach_pipes() {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 

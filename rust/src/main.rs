@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod daemon;
 mod doctor;
+mod export;
 mod hooks;
 mod lifecycle;
 mod mcp;
@@ -49,6 +50,7 @@ async fn run() -> anyhow::Result<()> {
         }
         "enable" | "disable" => project::configure(command == "enable", args).await,
         "flush" => outbox::run(args).await,
+        "export" | "visualize" => export::run(command, args).await.map_err(Into::into),
         "purge-history" => purge::run(args).await,
         "uninstall" => lifecycle::uninstall(args).await,
         "rollback" => lifecycle::rollback(args),

@@ -1,5 +1,5 @@
-//! Policies are enforced on new events only. Existing v1 payloads remain
-//! byte-for-byte replayable regardless of later changes to a project's rules.
+//! Policy checks for admission and explicit disclosure. Historical payloads
+//! remain byte-for-byte replayable regardless of later changes to rules.
 use super::auth::{read_private, write_private};
 use crate::protocol::{AppError, valid_text};
 use anyhow::{Context, Result, ensure};
@@ -196,6 +196,64 @@ pub fn valid_project(project: &str) -> bool {
     valid_text(project, 64) && !super::unsafe_diagnostic(project)
 }
 
+static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:cookie|token|secret|password|authorization|tab_proof|sitrepd_(?:ro|pair)_\d+)\s*[:=]|\bbearer\s+\S+"
+    ).unwrap()
+});
+
+/// Text-only checks, including for paths supplied as data. Never probe a
+/// referenced resource, even if it appears to be a local credential.
+pub(crate) fn restricted_resource(text: &str) -> bool {
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:read|report|admin|session|write)\.token|session-links\.sqlite|(?:api[_-]?key|token|password|secret|authorization)["']?\s*[:=]"#).unwrap()
+    });
+    PRIVATE.is_match(text) || CREDENTIAL.is_match(text) || super::unsafe_diagnostic(text)
+}
+
+pub(crate) fn restricted_text(text: &str) -> bool {
+    restricted_resource(text) || PROSE_PATH.is_match(text)
+}
+
+pub(crate) struct HistoricalPolicy {
+    registry: Registry,
+    project: Option<String>,
+    local: Option<String>,
+}
+
+impl HistoricalPolicy {
+    pub fn new(health: &Value, project: Option<&str>, local: Option<&Privacy>) -> Result<Self> {
+        let mut registry: Registry = serde_json::from_value(health["privacy"].clone())?;
+        ensure!(
+            registry.metadata() == health["privacy"]
+                && health["privacy_policy"] == registry.floor()
+                && registry.projects.keys().all(|p| valid_project(p))
+                && project.is_none_or(valid_project)
+        );
+        registry.floor = Level::Strict;
+        Ok(Self {
+            registry,
+            project: project.map(str::to_owned),
+            local: local.map(serde_json::to_string).transpose()?,
+        })
+    }
+
+    pub fn permits(&self, event: &Value) -> bool {
+        self.registry
+            .check(event, self.project.as_deref(), self.local.as_deref())
+            .is_ok()
+            && event.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| {
+                    // The server-generated task binding never appears in any projection.
+                    if key == "task_id" && value.as_str().is_some_and(super::request_task_id) {
+                        return true;
+                    }
+                    !super::auth::any_string(value, &restricted_text)
+                })
+            })
+    }
+}
+
 impl Registry {
     // Use only the registry returned by authenticated full health. An
     // out-of-date or unparseable local copy cannot authorize persistence.
@@ -206,11 +264,6 @@ impl Registry {
         project: Option<&str>,
         local: Option<&Privacy>,
     ) -> Result<()> {
-        static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-            r"(?i)(?:cookie|token|secret|password|authorization|tab_proof|sitrepd_(?:ro|pair)_\d+)\s*[:=]|\bbearer\s+\S+"
-        ).unwrap()
-        });
         let sensitive = || AppError::new(400, "SECRET_DETECTED", "Unsafe outbox content");
         ensure!(
             !super::auth::any_string(event, &|s| CREDENTIAL.is_match(s)),
@@ -371,6 +424,37 @@ mod tests {
                 registry.check(&event, None, None).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn export_conjoins_strict_floor_original_project_and_workspace() {
+        let mut health = json!({"privacy_policy":"minimal","privacy":{
+            "floor":"minimal", "projects":{"original":{"policy":"minimal","allow_files":false}}
+        }});
+        let local = Privacy {
+            detail_max: Some(2),
+            ..Privacy::default()
+        };
+        let policy = HistoricalPolicy::new(&health, Some("original"), Some(&local)).unwrap();
+        assert!(policy.permits(&json!({"detail":"🙂"})));
+        assert!(!policy.permits(&json!({"detail":"🙂!"})));
+        assert!(!policy.permits(&json!({"files":["lib.rs"]})));
+        for text in [
+            "private /home/name",
+            "read.token",
+            "ADMIN.TOKEN",
+            "session.token",
+            "write.token",
+            "report.token",
+            "session-links.sqlite-shm",
+            "password=x",
+            &"F".repeat(64),
+        ] {
+            assert!(!policy.permits(&json!({"actor":text})));
+        }
+        health["privacy"]["projects"]["original"]["allow_files"] = Value::Null;
+        assert!(HistoricalPolicy::new(&health, None, None).is_err());
+        assert!(HistoricalPolicy::new(&Value::Null, None, None).is_err());
     }
 
     #[test]
