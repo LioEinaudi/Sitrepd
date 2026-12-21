@@ -2118,6 +2118,12 @@ test('replay stays within the inclusive prefix across controls, inspection, shor
   await page.locator('#lang-toggle').click();
   await inspector(page, 'e05');
   assert.deepEqual(await camera(page), selected);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.locator('#canvas-stage[data-layout=compact]').waitFor();
+  await inspector(page, 'e05');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#canvas-stage[data-layout=desktop]').waitFor();
+  await inspector(page, 'e05');
   await checkReplay(page, 6, 15);
   await range.fill('4');
   assert.ok(await page.locator('#node-inspector').isHidden());
@@ -2288,6 +2294,22 @@ test('identity changes, rollback and disappearance invalidate a captured timelin
   const page = await newPage();
   await unread(page, 8);
   let history = after;
+  // The list advertises a new receipt, but a restore before the detail
+  // read leaves a different event at the same sequence.
+  await page.route('**/api/tasks/' + taskId + '?after_seq=8', route => route.fulfill({ json: {
+    ...after, last_event: { ...after.last_event, event_id: 'replacement' }, events: [],
+  } }), { times: 1 });
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.tasks[0].version++;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await page.locator('#replay').click();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.locator('#transport').waitFor({ state: 'hidden' });
+  await checkDisposed(page);
+  await unread(page, 8);
   let missing = false;
   await page.route('**/api/tasks', async route => {
     const response = await route.fetch();

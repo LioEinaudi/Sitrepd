@@ -80,7 +80,11 @@ export class TreeCanvas {
       if (next) this.inspect(next.event_id);
     });
     const redraw = () => {
-      if (this.replay) return this.showReplayCursor(this.replay.cursor);
+      if (this.replay) {
+        this.showReplayCursor(this.replay.cursor);
+        if (!this.inspector.hidden) this.center(false);
+        return;
+      }
       this.draw();
       this.center(false);
     };

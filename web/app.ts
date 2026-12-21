@@ -382,7 +382,11 @@ async function poll() {
       const cursor = previous?.version ?? 0;
       const data = await read<Omit<Detail, 'instance'>>(`/api/tasks/${encodeURIComponent(selected)}?after_seq=${cursor}`);
       if (id !== requestId) return;
-      if (previous && (data.started_at !== previous.started_at || data.version < cursor)) {
+      // A restore can race the index read. An empty delta is safe to append
+      // only if the server still identifies the same last receipt.
+      if (previous && (data.started_at !== previous.started_at || data.version < cursor ||
+          data.version === cursor && (data.updated_at !== previous.updated_at ||
+            data.last_event.event_id !== previous.last_event.event_id))) {
         disposeReplay();
         current = undefined;
         showEmpty(true);
