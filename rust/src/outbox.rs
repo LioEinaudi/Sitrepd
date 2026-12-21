@@ -326,6 +326,52 @@ fn pending_delivery() -> AppError {
     )
 }
 
+// Only an explicit start/begin invocation can submit a creation. Never
+// reconstruct it from a verification record or from a task binding.
+pub(crate) async fn report_start(
+    client: &Client,
+    root: &Path,
+    health: &Value,
+    event: &Value,
+) -> Result<Value, AppError> {
+    let ep = &client.endpoint;
+    let Some(mut queue) = Queue::lock(&ep.data_dir, false)
+        .await
+        .map_err(|_| pending_delivery())?
+    else {
+        return client.report(event).await;
+    };
+    let scope = workspace_id(root).map_err(|_| pending_delivery())?;
+    let matching = queue.records.iter().position(|r| {
+        r.entry.verification()
+            && r.entry.scoped(&scope, ep)
+            && r.entry.event["task_id"] == event["task_id"]
+    });
+    if let Some(index) = matching {
+        let entry = &queue.records[index].entry;
+        let time = now();
+        if entry.expired(time) {
+            queue.remove(index).map_err(|_| pending_delivery())?;
+        } else {
+            if time < entry.created_ms
+                || entry.event["event_id"] != event["event_id"]
+                || entry.anchor != hash(parse_event(event)?.to_string().as_bytes())
+                || database_id(&ep.data_dir).ok().as_ref() != Some(&entry.database)
+                || screen(root, ep, health, event, event["project"].as_str()).is_err()
+            {
+                return Err(pending_delivery());
+            }
+            let receipt = client.report(event).await?;
+            // A cleanup failure must not turn a validated receipt into a
+            // failed creation. A later flush can verify the same digest.
+            let _ = queue.remove(index);
+            return Ok(receipt);
+        }
+    }
+    drop(queue);
+    client.report(event).await
+}
+
 impl ManualRetry {
     pub(crate) async fn send(
         mut self,

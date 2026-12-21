@@ -379,15 +379,42 @@ async function receipts(t: TestContext) {
   attempts.length = 0;
   assert.deepEqual(JSON.parse(await flush()).reasons, ['TASK_NOT_FOUND']);
   assert.equal((await doctor()).delivery.blocked_count, 1);
+  for (const changed of [manual.filter(arg => !['--event-id', 'dispatch'].includes(arg)),
+    manual.with(1, 'Different goal')]) {
+    const denied = await run(...changed);
+    assert.equal(denied.code, 1);
+    assert.match(denied.stderr, /PENDING_DELIVERY/);
+  }
   assert.deepEqual(attempts, []);
-  await cli(...manual);
+  await cli(...manual, '--base-version', '0');
+  assert.equal((await doctor()).delivery.state, 'clear');
   attempts.length = 0;
-  assert.equal(JSON.parse(await flush()).confirmed, 1);
+  assert.equal(JSON.parse(await flush()).confirmed, 0);
   assert.deepEqual(attempts, []);
   assert.deepEqual(entries(), []);
   assert.equal(read(pointer), pin);
   await cli(...progress('manual', 'resolved'));
   await history('manual', ['dispatch', 'resolved']);
+
+  const duplicate = manual.with(3, 'duplicate-start');
+  fault.mode = 'all-receipts';
+  assert.match((await run(...duplicate)).stderr, /queued=true/);
+  fault.mode = 'none';
+  assert.equal(JSON.parse((await cli(...duplicate)).split('\n')[0]).duplicate, true);
+  assert.equal((await doctor()).delivery.state, 'clear');
+  await history('duplicate-start', ['dispatch']);
+
+  const begin = { goal: 'Independent audit', actor: 'lead', next: 'Inspect', intent: 'parallel',
+    request_id: 'manual-repeat', expect_task: id };
+  fault.mode = 'all-receipts';
+  const lostBegin = await mcp('begin_task', begin, true);
+  assert.equal(lostBegin.payload.queued, true);
+  fault.mode = 'none';
+  const retried = await mcp('begin_task', begin);
+  assert.equal(retried.payload.task_id, lostBegin.payload.task_id);
+  assert.equal((await doctor()).delivery.state, 'clear');
+  await history(String(retried.payload.task_id), ['begin']);
+  assert.equal(read(pointer), pin);
   fault.mode = 'interrupt';
   const ask = await rejected('ask', 'Proceed?', '--task', id, '--actor', 'lead', '--next', 'Wait');
   assert.partialDeepStrictEqual(ask, { delivery: 'unconfirmed', queued: false });

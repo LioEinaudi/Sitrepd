@@ -226,7 +226,12 @@ async fn submit(
     // The HTTP client handles ambiguous delivery without changing the body.
     // Only a definitive VERSION_CONFLICT permits recomputing the payload.
     for attempt in 0..=2 {
-        match client.report(&event).await {
+        let response = if event["type"] == "start" {
+            crate::outbox::report_start(client, root, health, &event).await
+        } else {
+            client.report(&event).await
+        };
+        match response {
             Ok(ack) => return Ok(ack),
             Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
                 // An explicit manual start has no authenticated task read

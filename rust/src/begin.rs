@@ -427,7 +427,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         Some((opts, trace)) => crate::session::capture(opts, trace, &health)?,
         None => None,
     };
-    let receipt = match client.report(&event).await {
+    let receipt = match crate::outbox::report_start(client, root, &health, &event).await {
         Ok(receipt) => receipt,
         Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
             // The write may have committed. Keep the original identity even
