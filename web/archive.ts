@@ -1,3 +1,4 @@
+import type { StoredEvent } from './types.js';
 import { elapsedLabel, preciseStamp } from './timing.js';
 import { agentTag, isMethodResult, kind as typeName, outcomeTag, tone, topicLabel } from './tiles.js';
 import { t } from './i18n.js';
@@ -116,19 +117,19 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
   return links.hasChildNodes() ? links : undefined;
 }
 
-export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () => void) {
+export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () => void,
+    events: StoredEvent[], replay?: (cursor: number) => void) {
   const { event, closure } = node;
-  const ordered = Array.from(tree.nodes.values());
-  const index = ordered.indexOf(node);
-  const previous = ordered[index - 1];
-  const next = ordered[index + 1];
+  const at = (index: number) => tree.nodes.get(events[index]?.event_id);
+  const previous = at(event.seq - 2);
+  const next = at(event.seq);
   const elapsed = elapsedLabel(node, previous);
   const fix = closure?.type === 'resolve' ? closure : undefined;
   const evidence = 'evidence' in event ? event.evidence : fix?.evidence;
   const prevLabel = t('上一节点', 'Previous node');
   const nextLabel = t('下一节点', 'Next node');
-  const back = button('', prevLabel, () => jump(previous.event.event_id), icon('back'), prevLabel);
-  const forward = button('', nextLabel, () => jump(next.event.event_id), nextLabel, icon('next'));
+  const back = button('', prevLabel, () => jump(previous!.event.event_id), icon('back'), prevLabel);
+  const forward = button('', nextLabel, () => jump(next!.event.event_id), nextLabel, icon('next'));
   back.disabled = !previous;
   forward.disabled = !next;
   const received = el('time', '', preciseStamp(event.received_at));
@@ -138,6 +139,9 @@ export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () =
     'subagent' in event && event.subagent && ' · ' + event.subagent, t(' · Agent 自报', ' · Agent report'));
   signature.title = signature.textContent!;
 
+  const label = t('从此节点回放', 'Replay from here');
+  const start = replay && button('', label, () => replay(event.seq), icon('start'), label);
+  if (start) start.id = 'replay-node';
   return el('article', 'archive',
     el('div', 'line archive-head', el('span', 'tag', typeName(node)), el('strong', 'mono', '#' + event.seq),
       elapsed && el('span', 'elapsed', elapsed), button('dismiss', t('关闭详情', 'Close details'), close, icon('close'))),
@@ -150,7 +154,7 @@ export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () =
     evidence && proof(evidence),
     'next' in event && el('p', 'next-step', el('b', '', closure ? t('当时的下一步', 'Next at the time') : t('下一步', 'Next')), event.next),
     lineage(node, tree, jump), evolution(node, jump),
-    el('div', 'line roam', back, forward), signature,
+    el('div', 'line roam', back, forward), start, signature,
     el('p', 'muted', t('actor 和 subagent 均为自报标签。report.token 授予写入权限，无法验证作者身份。',
       'Agents declare actor and subagent labels. report.token authorizes writes without verifying author identity.')));
 }

@@ -1,6 +1,6 @@
 import { archive } from './archive.js';
 import { Camera } from './camera.js';
-import { layoutTree, type Box } from './layout.js';
+import { createReplayPlan, curve, layoutTree, type Box } from './layout.js';
 import { Minimap } from './minimap.js';
 import { seen } from './preferences.js';
 import { layoutProject, projectEdge, projectTile } from './project.js';
@@ -38,16 +38,21 @@ export class TreeCanvas {
       this.camera.centerAt(x, y, animate);
     });
     this.camera = new Camera(() => {
+      if (this.replay) this.replay.follow = false;
       this.escapeArmed = false;
       if (this.target !== 'manual') {
         this.target = 'manual';
         byId('subtopics').querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
       }
     },
-      () => { dismiss(); this.closeInspector(); }, () => this.fitTree(), view => this.minimap.update(view));
+      () => { dismiss(); this.closeInspector(); }, () => this.fitTree(), view => {
+        this.minimap.update(view);
+        if (this.replay && !this.presenting) this.patchReplay();
+      });
     byId('fit').onclick = () => this.fitTree();
     for (const option of byId('view-mode').querySelectorAll('button')) {
       option.onclick = () => {
+        if (this.replay) return;
         const condensed = option.dataset.mode === 'condensed';
         if (this.condensed === condensed) return;
         this.dismiss();
@@ -75,11 +80,214 @@ export class TreeCanvas {
       if (next) this.inspect(next.event_id);
     });
     const redraw = () => {
+      if (this.replay) return this.showReplayCursor(this.replay.cursor);
       this.draw();
       this.center(false);
     };
     window.addEventListener('resize', redraw);
     narrow.addEventListener('change', redraw);
+  }
+
+  private replay?: {
+    cursor: number;
+    follow: boolean;
+    compact: boolean;
+    plan: ReturnType<typeof createReplayPlan>;
+    yearChange: number;
+    pause: () => void;
+    liveClusters: ReturnType<typeof progressClusters>;
+    cards: Map<string, string>;
+    links: Map<string, { element: SVGPathElement; stamp: string }>;
+    frames: Map<number, { element: HTMLElement; stamp: string }>;
+  };
+  private presenting = false;
+  get selectedStage() {
+    if (typeof this.target === 'number' && !this.replay && !this.project)
+      return this.tree.segments[this.target]?.roots[0].event.seq;
+  }
+
+  startReplay?: (cursor: number) => void;
+
+  beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void) {
+    this.closeInspector();
+    this.camera.stop();
+    this.events = events;
+    this.read = read;
+    const firstYear = new Date(events[0].received_at).getFullYear();
+    this.replay = {
+      cursor, follow: true, compact: narrow.matches, pause,
+      yearChange: events.find(e => new Date(e.received_at).getFullYear() !== firstYear)?.seq ?? Infinity,
+      plan: createReplayPlan(events, read, narrow.matches), liveClusters: this.clusters,
+      cards: new Map(), links: new Map(), frames: new Map(),
+    };
+    this.target = 'manual';
+    this.escapeArmed = false;
+    this.clusters = new Map();
+    this.elements.clear();
+    for (const id of ['tiles', 'links', 'frames', 'subtopics', 'map-scene']) byId(id).replaceChildren();
+    byId('view-mode').hidden = true;
+    this.showReplayCursor(cursor, true);
+  }
+
+  showReplayCursor(cursor: number, entering = false) {
+    const replay = this.replay!;
+    const inspected = this.inspector.dataset.eventId;
+    if (inspected && this.tree.nodes.get(inspected)!.event.seq > cursor) this.closeInspector();
+    if (replay.compact !== narrow.matches) {
+      replay.compact = narrow.matches;
+      replay.plan = createReplayPlan(this.events, this.read, replay.compact);
+    }
+    byId('canvas-stage').dataset.layout = replay.compact ? 'compact' : 'desktop';
+    replay.cursor = cursor;
+    this.year = cursor >= replay.yearChange;
+    const { tree, scene } = replay.plan.at(cursor);
+    this.tree = tree;
+    this.scene = scene;
+    this.bounds = scene.bounds;
+    const svg = byId('canvas-edges');
+    svg.setAttribute('width', String(this.bounds.width));
+    svg.setAttribute('height', String(this.bounds.height));
+    this.updateTopics();
+    this.minimap.replay(scene);
+    if (this.inspector.dataset.eventId) this.renderInspector(this.inspector.dataset.eventId, this.inspector.scrollTop);
+    const head = scene.tiles.get(this.events[cursor - 1].event_id)!;
+    this.presenting = true;
+    if (entering) this.camera.fit(head, this.viewport(), 1.1, false);
+    else if (replay.follow) this.camera.ensureVisible(head, this.viewport());
+    this.presenting = false;
+    this.patchReplay();
+  }
+
+  followReplay(center = false) {
+    if (!this.replay) return;
+    this.replay.follow = true;
+    this.target = 'manual';
+    this.closeInspector();
+    const head = this.events[this.replay.cursor - 1];
+    this.camera.ensureVisible(this.scene.tiles.get(head.event_id)!, this.viewport(), center);
+  }
+
+  endReplay() {
+    if (!this.replay) return;
+    this.camera.stop();
+    this.clusters = this.replay.liveClusters;
+    this.replay = undefined;
+    this.closeInspector();
+    this.elements.clear();
+    this.events = [];
+    this.target = 'all';
+    this.tree = buildTree([]);
+    this.scene = layoutTree(this.tree);
+    this.bounds = this.scene.bounds;
+    this.minimap.draw(this.scene);
+    for (const id of ['tiles', 'links', 'frames', 'subtopics']) byId(id).replaceChildren();
+  }
+
+  private patchReplay() {
+    const replay = this.replay!;
+    const { tiles, frames, edges } = this.scene;
+    const head = this.events[replay.cursor - 1].event_id;
+    const selected = this.inspector.dataset.eventId;
+    const focus = document.activeElement?.closest<HTMLElement>('.node')?.dataset.eventId;
+    const view = this.camera.visibleArea(240);
+    const cull = this.events.length > 200;
+    const outside = (x: number, y: number, right: number, bottom: number) => cull &&
+      (right < view.x || x > view.x + view.width || bottom < view.y || y > view.y + view.height);
+    const visible = (box: Box) => !outside(box.x, box.y, box.x + box.width, box.y + box.height);
+    const keep = new Set<string>();
+    const language = document.documentElement.lang;
+    for (const [id, box] of tiles) {
+      if (id !== head && id !== selected && id !== focus && !visible(box)) continue;
+      keep.add(id);
+      const { node } = box;
+      const stamp = [language, this.year, box.x, box.y, box.width, node.parent?.event.seq, node.closure?.seq,
+        node.latest.seq, node.children.length, node.outcome].join('/');
+      let card = this.elements.get(id);
+      if (!card || replay.cards.get(id) !== stamp) {
+        const next = tile(box, this.read, false, this.year, this.inspect);
+        if (card) card.replaceWith(next);
+        else byId('tiles').append(next);
+        if (id === focus) next.querySelector('button')!.focus({ preventScroll: true });
+        this.elements.set(id, card = next);
+        replay.cards.set(id, stamp);
+      }
+      card.classList.toggle('selected', id === selected);
+      card.classList.toggle('playhead', id === head);
+    }
+    for (const [id, card] of this.elements) {
+      if (keep.has(id)) continue;
+      card.remove();
+      this.elements.delete(id);
+      replay.cards.delete(id);
+    }
+    const links = new Set<string>();
+    for (const link of edges) {
+      const { from, to, kind, via } = link;
+      if (outside(from.x, Math.min(from.y, to.y, via ?? Infinity), to.x + to.width,
+          Math.max(from.y + from.height, to.y + to.height, via ?? -Infinity))) continue;
+      const key = kind + '/' + from.node.event.event_id + '/' + to.node.event.event_id;
+      links.add(key);
+      const stamp = curve(link) + '/' + from.node.closure?.seq + '/' + to.node.outcome;
+      const prev = replay.links.get(key);
+      if (prev?.stamp === stamp) continue;
+      const element = edge(link);
+      if (prev) prev.element.replaceWith(element);
+      else byId('links').append(element);
+      replay.links.set(key, { element, stamp });
+    }
+    for (const [key, { element }] of replay.links) {
+      if (links.has(key)) continue;
+      element.remove();
+      replay.links.delete(key);
+    }
+    for (const box of frames) {
+      if (!visible(box)) continue;
+      const key = box.segment.index;
+      const stamp = [language, this.year, box.x, box.y, box.width, box.height, box.segment.end].join('/');
+      const prev = replay.frames.get(key);
+      if (prev?.stamp === stamp) continue;
+      const element = frame(box, this.year);
+      if (prev) prev.element.replaceWith(element);
+      else byId('frames').append(element);
+      replay.frames.set(key, { element, stamp });
+    }
+    for (const [key, { element }] of replay.frames) {
+      if (frames[key] && visible(frames[key])) continue;
+      element.remove();
+      replay.frames.delete(key);
+    }
+  }
+
+  private updateTopics() {
+    const strip = byId('subtopics');
+    const frames = this.scene.frames;
+    strip.hidden = !frames.length;
+    // Bound the rail during long scrubs, keeping the newest stages reachable.
+    const first = this.replay ? Math.max(0, frames.length - 64) : 0;
+    if (this.replay) {
+      while (strip.firstElementChild && Number((strip.firstElementChild as HTMLElement).dataset.index) < first)
+        strip.firstElementChild.remove();
+      if (strip.firstElementChild && Number((strip.firstElementChild as HTMLElement).dataset.index) !== first)
+        strip.replaceChildren();
+      while (strip.childElementCount > frames.length - first) strip.lastElementChild!.remove();
+    } else strip.replaceChildren();
+    for (let i = first + strip.childElementCount; i < frames.length; i++) {
+      const label = topicLabel(frames[i].segment);
+      const control = button('subtopic-go', label, () => {
+        this.escapeArmed = false;
+        this.dismiss();
+        this.closeInspector();
+        if (this.replay) this.replay.follow = false;
+        this.target = i;
+        this.center(true);
+      }, label);
+      control.title = label;
+      control.dataset.subtopic = label;
+      control.dataset.index = String(i);
+      control.setAttribute('aria-pressed', String(this.target === i));
+      strip.append(control);
+    }
+    this.refreshRail();
   }
 
   showProject(tasks: Summary[], open: (id: string) => void, preview: (id: string) => void) {
@@ -123,6 +331,14 @@ export class TreeCanvas {
   }
 
   relocalize() {
+    if (this.replay) {
+      byId('subtopics').replaceChildren();
+      this.updateTopics();
+      this.patchReplay();
+      const id = this.inspector.dataset.eventId;
+      if (id) this.renderInspector(id, this.inspector.scrollTop);
+      return;
+    }
     const id = this.inspector.dataset.eventId;
     this.draw();
     if (id) this.renderInspector(id, this.inspector.scrollTop);
@@ -169,23 +385,7 @@ export class TreeCanvas {
       nodes.append(card);
     }
     byId('tiles').replaceChildren(nodes);
-    const subtopics = byId('subtopics');
-    subtopics.hidden = !frames.length;
-    subtopics.replaceChildren(...frames.map(({ segment }) => {
-      const label = topicLabel(segment);
-      const control = button('subtopic-go', label, () => {
-        this.escapeArmed = false;
-        this.dismiss();
-        this.closeInspector();
-        this.target = segment.index;
-        this.center(true);
-      }, label);
-      control.title = label;
-      control.dataset.subtopic = label;
-      control.setAttribute('aria-pressed', String(this.target === segment.index));
-      return control;
-    }));
-    this.refreshRail();
+    this.updateTopics();
   }
 
   private drawEdges(bounds: Box, edges: SVGPathElement[]) {
@@ -211,17 +411,22 @@ export class TreeCanvas {
     this.elements.get(id)?.querySelector<HTMLButtonElement>('.cluster-toggle, .branch-toggle')?.focus({ preventScroll: true });
   };
 
-  private center(animate: boolean, entryScale?: number) {
-    const { frames, tiles } = this.scene;
-    if (!this.bounds.width) return;
-    const selected = tiles.get(this.inspector.dataset.eventId ?? '');
+  private viewport() {
     const viewport: Box = {
       x: innerWidth < 640 ? 8 : 44, y: innerWidth < 760 ? 110 : 82, width: 0, height: 0,
     };
     viewport.width = innerWidth - 2 * viewport.x;
-    viewport.height = Math.max(70, innerHeight - viewport.y - 82);
-    for (const [i, control] of Array.from(byId('subtopics').children).entries()) {
-      control.setAttribute('aria-pressed', String(frames[i].segment.index === this.target));
+    viewport.height = Math.max(70, innerHeight - viewport.y - 82 - (this.replay ? byId('transport').offsetHeight + 14 : 0));
+    return viewport;
+  }
+
+  private center(animate: boolean, entryScale?: number) {
+    const { frames, tiles } = this.scene;
+    if (!this.bounds.width) return;
+    const selected = tiles.get(this.inspector.dataset.eventId ?? '');
+    const viewport = this.viewport();
+    for (const control of byId('subtopics').querySelectorAll('button')) {
+      control.setAttribute('aria-pressed', String(Number(control.dataset.index) === this.target));
     }
     if (selected) {
       const rect = this.inspector.getBoundingClientRect();
@@ -242,6 +447,7 @@ export class TreeCanvas {
   }
 
   fitTree() {
+    if (this.replay) this.replay.follow = false;
     this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
@@ -265,6 +471,14 @@ export class TreeCanvas {
     this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
+    if (this.replay) {
+      this.replay.pause();
+      this.replay.follow = false;
+      this.renderInspector(id, 0);
+      this.patchReplay();
+      this.target = 'manual';
+      return this.center(true);
+    }
     const cluster = this.clusters.get(id);
     if (cluster && !cluster.expanded) {
       cluster.expanded = true;
@@ -281,7 +495,8 @@ export class TreeCanvas {
 
   private renderInspector(id: string, scroll: number) {
     const node = this.tree.nodes.get(id)!;
-    this.inspector.replaceChildren(archive(node, this.tree, this.inspect, () => this.closeInspector()));
+    this.inspector.replaceChildren(archive(node, this.tree, this.inspect, () => this.closeInspector(),
+      this.events, this.replay ? undefined : this.startReplay));
     this.inspector.dataset.eventId = id;
     this.inspector.dataset.tone = tone(node);
     this.inspector.hidden = false;

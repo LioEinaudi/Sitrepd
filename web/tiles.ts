@@ -152,10 +152,10 @@ function clusterButton({ first, latestTitle, count, unread, expanded }: Progress
 }
 
 export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
-    inspect: (id: string) => void, toggle: (id: string) => void, cluster?: ProgressCluster) {
+    inspect: (id: string) => void, toggle?: (id: string) => void, cluster?: ProgressCluster) {
   const { node } = box;
   const { event: e } = node;
-  if (cluster && !cluster.expanded) return place(el('article', 'cluster', clusterButton(cluster, e.seq, toggle)), box);
+  if (toggle && cluster && !cluster.expanded) return place(el('article', 'cluster', clusterButton(cluster, e.seq, toggle)), box);
   const unread = folded ? node.unread : Number(e.seq > seen);
   const { title, short, badge, proof } = caption(e);
   const type = kind(node);
@@ -184,8 +184,8 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   if (node.outcome) card.dataset.outcome = node.outcome;
   if ('subagent' in e && e.subagent) card.dataset.subagent = e.subagent;
   card.title = accessible;
-  if (cluster?.first === e.event_id) card.append(clusterButton(cluster, e.seq, toggle));
-  if (isBranch(node)) {
+  if (toggle && cluster?.first === e.event_id) card.append(clusterButton(cluster, e.seq, toggle));
+  if (toggle && isBranch(node)) {
     const action = (folded ? t('展开分支', 'Expand branch') : t('收起分支', 'Collapse branch')) + ' #' + e.seq;
     const n = node.children.length;
     const count = n + (e.type === 'problem' ? t(' 个方案', n === 1 ? ' option' : ' options') : t(' 条路径', n === 1 ? ' lane' : ' lanes'));

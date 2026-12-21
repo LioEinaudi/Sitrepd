@@ -24,10 +24,11 @@ export interface TreeNode {
   size: number;
 }
 
-export function buildTree(events: StoredEvent[], seen = 0) {
+function mapEvents(events: StoredEvent[], seen: number, legacyThrough: number) {
   const segments: Segment[] = [];
   const nodes = new Map<string, TreeNode>();
-  const closed = new Set(events.filter(e => e.type === 'resolve').map(e => e.ref));
+  const closed = new Set<string>();
+  for (const e of events) if (e.type === 'resolve' && e.seq <= legacyThrough) closed.add(e.ref);
   const open = new Set<string>();
   let previous: StoredEvent | undefined;
   for (const event of events) {
@@ -74,32 +75,89 @@ export function buildTree(events: StoredEvent[], seen = 0) {
     nodes.set(event.event_id, node);
     previous = event;
   }
+  return { segments, nodes };
+}
 
+function aggregate(ordered: TreeNode[], length: number) {
   // A parent always precedes its descendants. Fold once in reverse sequence
   // order, including deep branches, without recursion or timestamp sorting.
-  for (let i = events.length - 1; i >= 0; i--) {
-    const node = nodes.get(events[i].event_id)!;
+  for (let i = length - 1; i >= 0; i--) {
+    const node = ordered[i];
     const parent = node.parent;
     if (!parent) continue;
     parent.unread += node.unread;
     parent.size += node.size;
     if (node.latest.seq > parent.latest.seq) parent.latest = node.latest;
   }
+}
 
+function dropCandidates(ordered: TreeNode[], mark: (node: TreeNode, resolution: number) => void) {
   // An unmarked alternative ends when the same problem is resolved. Never
   // infer an outcome for an open problem, an unrelated task or a later report.
   const resolvedBy = new Map<TreeNode, number>();
-  for (const node of nodes.values()) {
+  for (const node of ordered) {
     const end = node.event.type === 'problem' ? node.closure?.seq : node.parent && resolvedBy.get(node.parent);
     if (!end) continue;
     resolvedBy.set(node, end);
-    if (!node.outcome && !node.related && !node.children.length && node.event.seq < end &&
-        (node.event.type === 'progress' || node.event.type === 'decision' || node.event.type === 'method')) node.outcome = 'dropped';
+    if (!node.outcome && !node.related && node.event.seq < end &&
+        (node.event.type === 'progress' || node.event.type === 'decision' || node.event.type === 'method')) mark(node, end);
   }
-  return { segments, nodes };
+}
+
+export function buildTree(events: StoredEvent[], seen = 0) {
+  const tree = mapEvents(events, seen, Infinity);
+  const ordered = Array.from(tree.nodes.values());
+  aggregate(ordered, ordered.length);
+  dropCandidates(ordered, node => { if (!node.children.length) node.outcome = 'dropped'; });
+  return tree;
 }
 
 export type EventTree = ReturnType<typeof buildTree>;
+
+// Keep the horizon's placement parents, but expose only prefix references.
+// A legacy decision changes parent when its problem closes, so layout owns
+// the lifetime of this workspace and replaces it across those boundaries.
+export function replayTree(events: StoredEvent[], seen: number, legacyThrough: number) {
+  const tree = mapEvents(events, seen, legacyThrough);
+  const ordered = Array.from(tree.nodes.values());
+  const closures = ordered.map(node => node.closure);
+  const dropAt = new Uint32Array(ordered.length);
+  dropCandidates(ordered, (node, resolution) => { dropAt[node.event.seq - 1] = resolution; });
+  let count = ordered.length;
+
+  function reveal(cursor: number) {
+    // Events, segment members, roots and sibling lists are all in receipt
+    // order. Shrinking a prefix always removes the last item of each list.
+    while (count > cursor) {
+      const { event, segment, parent } = ordered[--count];
+      tree.nodes.delete(event.event_id);
+      (parent?.children ?? segment.roots).pop();
+      segment.nodes.pop();
+      const last = segment.nodes.at(-1);
+      if (last) segment.end = last.event.received_at;
+      else tree.segments.pop();
+    }
+    while (count < cursor) {
+      const node = ordered[count++];
+      const { event, segment, parent } = node;
+      tree.nodes.set(event.event_id, node);
+      (parent?.children ?? segment.roots).push(node);
+      if (!segment.nodes.length) tree.segments.push(segment);
+      segment.nodes.push(node);
+      segment.end = event.received_at;
+    }
+    for (let i = 0; i < cursor; i++) {
+      const node = ordered[i], closure = closures[i];
+      node.closure = closure && closure.seq <= cursor ? closure : undefined;
+      if (dropAt[i]) node.outcome = dropAt[i] <= cursor && !node.children.length ? 'dropped' : undefined;
+      node.latest = node.event;
+      node.size = 1;
+      node.unread = Number(node.event.seq > seen);
+    }
+    aggregate(ordered, cursor);
+  }
+  return { tree, reveal };
+}
 
 export type ProgressCluster = { first: string; latestTitle: string; count: number; unread: number; expanded: boolean };
 
