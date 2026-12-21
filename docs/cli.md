@@ -34,6 +34,26 @@ Project mutations create snapshots under Git-excluded `.sitrepd/backups/<id>/` w
 
 In `sitrepd doctor --json`, `security` includes `tokens` (presence only), `permissions`, `git_excluded`, `managed_conflicts` relative paths, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`. Output never includes token values or backup contents.
 
+## Explicit Reconciliation and Reporting Health
+
+Run this command on the original service to reconcile queued reports in order. It verifies the database and task before replay.
+
+```sh
+sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+```
+
+`sitrepd flush` does not run a background worker, change task bindings, or auto-start the service.
+
+`sitrepd doctor --json` and `sitrepd status --json` add a read-only `reporting` object without exposing queue payloads or paths.
+
+- `reporting.state` reports `disabled`, `invalid_binding`, `untracked`, `service_unavailable`, `not_reported_yet`, `task_not_found`, `ended`, `freshness_unknown`, `silent`, or `healthy`. `silent` applies only to `running` or `waiting` tasks when the time since the last report, measured on the authenticated server clock, strictly exceeds `stale_seconds` (default `1800`). Branch reports advance freshness, and silence does not mutate state or exit with failure.
+- `reporting.hooks` reports `configured`, `start_only`, or `degraded_hooks` per `codex`, `claude`, `agy`, and `generic`.
+- `reporting.delivery.state` reports `unknown`, `blocked`, `pending_delivery`, or `clear` alongside `pending_count`, `blocked_count`, `expired_count`, and `verification_count` scoped to the workspace and endpoint.
+
+For compact handoffs (`sitrepd resume --compact <task_id>`), JSON and Markdown outputs are each limited to 14,000 UTF-16 units and include `methods_without_outcome` (at most four latest methods with no explicit outcome or linked result or resolution) plus `omitted_methods_without_outcome`.
+
+When a write returns `DELIVERY_UNCONFIRMED`, treat the call as unsuccessful even if queued. Inspect `delivery`, `queued`, `retryable`, `task_id`, `event_id`, and `base_version`, then run `sitrepd flush` and inspect task history before retrying. Once the server confirms receipt, do not resend the event even if local synchronization fails.
+
 ## Commands
 
 | Command | Purpose |

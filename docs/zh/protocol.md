@@ -236,6 +236,22 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | DELIVERY_UNCONFIRMED | 向宿主说明送达尚未确认。`report_update` 在 `error` 内返回 `task_id`、`event_id`、`base_version`，`begin_task` 在顶层返回这些字段。先通过 `get_task` 核实，再按原身份和载荷重试。 |
 | UNKNOWN_TOOL | 对照 `tools/list` 的响应核对工具名。 |
 
+## 投递阶段与重放条件
+
+事件写入最多执行三次完全相同的请求，单次超时 3 秒，退避间隔依次为 150 ms 与 450 ms。
+
+- 查询前即失败的 `not_sent` 不会入队。
+- `confirmed` 返回原样回执，不得重发。
+- `confirmed_with_warning` 表示服务端已确认但本地同步或会话关联失败，同样不得重发。
+- `rejected` 不会入队。
+- `unconfirmed`（`DELIVERY_UNCONFIRMED`）即使已入队也视为未成功。调用方需检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，先执行 `sitrepd flush` 并核对历史记录后再决定是否重试。
+
+只有已核实目标、已生成完整载荷但未确认送达的语义事件（`progress`、`method`、`decision`、`problem`、`resolve`）允许入队。恢复 `begin` 与 `start` 时仅核验原始事件，不自动创建或重绑任务。`ask`、`answer` 与 `finish` 需要主 Agent 核实后处理。指定固定版本的原始 `report_event` 以及会话关联写入不进入队列。
+
+在线语义更新前最多尝试恢复一条相关的早期简报，不允许依赖项越序提交，`finish done` 必须完成核对。处于 `WAITING_FOR_ANSWER` 时，主线事实延后，独立分支事实仍可继续上报。
+
+恢复时先用原始载荷（包括 `base_version`）核对历史。若事件尚未提交，先按原版本尝试。仅当自动版本收到明确的 `409 VERSION_CONFLICT`，且新增事件全部来自独立分支，父节点、引用、目标、阶段和任务状态仍然有效时，才允许调整版本，最多重试两次。每次重试前保存新载荷。锁定版本发生冲突、标识不符、任务结束或策略与鉴权拒绝时，停止重放并核对完整历史。
+
 ## 本机 HTTP 接口
 
 - `GET /api/health` 为公开接口，仅返回 `ok`、`version`、`build`、`demo`、`auth_v`（`2`）和 `read_auth`。

@@ -34,6 +34,26 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 
 `sitrepd doctor --json` 在 `security` 下列出 `tokens`（仅表示是否存在）、`permissions`、`git_excluded`、`managed_conflicts` 相对路径、`backups_count`、`read_auth`、`legacy_write_token` 与 `privacy` 字段。输出不包含令牌值或备份内容。
 
+## 恢复待送达的简报并检查汇报状态
+
+在原工作区连接原服务。以下命令会核对数据库和任务，再按顺序处理待送达的简报。
+
+```sh
+sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+```
+
+`sitrepd flush` 不启动后台进程，不修改绑定关系，也不自动拉起服务。
+
+`sitrepd doctor --json` 与 `sitrepd status --json` 新增只读的 `reporting` 字段，且不暴露队列内容或路径。
+
+- `reporting.state` 取值为 `disabled`、`invalid_binding`、`untracked`、`service_unavailable`、`not_reported_yet`、`task_not_found`、`ended`、`freshness_unknown`、`silent` 或 `healthy`。仅当任务处于 `running` 或 `waiting` 且根据服务端时钟计算的距上次汇报时间严格超过 `stale_seconds`（默认 `1800`）时才标记为 `silent`。分支上报会刷新活跃时间，静默状态不会修改数据，也不会导致命令失败退出。
+- `reporting.hooks` 按 `codex`、`claude`、`agy` 与 `generic` 分别报告 `configured`、`start_only` 或 `degraded_hooks`。
+- `reporting.delivery.state` 取值为 `unknown`、`blocked`、`pending_delivery` 或 `clear`，并附带限定于当前工作区与端点的 `pending_count`、`blocked_count`、`expired_count` 与 `verification_count`。
+
+精简交接输出（`sitrepd resume --compact <task_id>`）的 JSON 与 Markdown 各自不超过 14,000 个 UTF-16 码元，包含 `methods_without_outcome`（最多四条最近无显式结果或关联结论的方法）及 `omitted_methods_without_outcome`。
+
+若写入返回 `DELIVERY_UNCONFIRMED`，即使已入队也视为未成功。应先检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，再执行 `sitrepd flush` 并核对历史记录后再重试。服务端已确认接收时，即使本地同步失败也不要重发。
+
 ## 命令一览
 
 | 命令 | 用途 |

@@ -246,6 +246,22 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `DELIVERY_UNCONFIRMED` | Tell the host that delivery is uncertain. `report_update` returns `task_id`, `event_id`, and `base_version` inside `error`. `begin_task` returns them at the top level. Check `get_task` before retrying with the same identity and payload. |
 | `UNKNOWN_TOOL` | Check the tool name against the `tools/list` response. |
 
+## Delivery Phases and Guarded Replay
+
+Event submissions use up to three identical attempts with a 3-second timeout and 150 ms then 450 ms backoff.
+
+- `not_sent` before lookup fails without queuing.
+- `confirmed` returns the unchanged receipt and must not be resent.
+- `confirmed_with_warning` indicates server acceptance with a local sync or session link failure and must not be resent.
+- `rejected` is never queued.
+- `unconfirmed` (`DELIVERY_UNCONFIRMED`) is unsuccessful even when queued. Callers inspect `delivery`, `queued`, `retryable`, `task_id`, `event_id`, and `base_version`, then reconcile with `sitrepd flush` and inspect task history before retrying.
+
+Only unconfirmed semantic `progress`, `method`, `decision`, `problem`, and `resolve` events with complete verified canonical identity may enter the outbox. Recovery for `begin` and `start` is verification only with no automatic create or rebind. `ask`, `answer`, and `finish` require explicit reconciliation by the main agent. Raw `report_event` with a fixed version and session links are excluded from the queue.
+
+Online semantic updates attempt at most one relevant predecessor with no dependent overtaking, and `finish done` requires full reconciliation. Under `WAITING_FOR_ANSWER`, main facts are deferred while independent branch facts may still proceed.
+
+Replay checks exact canonical history including `base_version` and retries the original payload first. Only an explicit `409 VERSION_CONFLICT` on an automatic version permits up to two guarded retries for independent branch drift when `parent_id`, `ref`, `goal`, `stage`, and `state` remain valid. The updated version is persisted before each retry. Conflicts on locked versions, mismatched identities, terminal tasks, and policy or auth rejections block replay. Inspect full history before any manual retry.
+
 ## Local HTTP API
 
 - `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.

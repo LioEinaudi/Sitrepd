@@ -186,7 +186,19 @@ sitrepd rollback
 
 `report_update` 和 `get_handoff` 需要传入 `task_id`，或显式指定已绑定到同一服务上某个任务的 `workspace`。显式 ID 优先。并行工作建议固定 ID，子代理上报必须传入 `task_id`。
 
-要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。若写入时出现 `DELIVERY_UNCONFIRMED` 或“未送达”，在相同端口和数据目录下用 `sitrepd status` 核对服务状态，检查自动启动选项和客户端对数据目录的读取权限。首次写入可能已经成功，恢复连接后请用**相同的任务 ID、事件 ID 和内容**重试。排查时不要打印 凭据内容。
+要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。
+
+## 恢复与交接
+
+在压缩上下文或切换会话时，保留已确认的任务 ID、原服务参数和自己的 `actor`。继续上报前，优先通过 `sitrepd resume --compact <task_id>` 或 `get_handoff` 恢复状态。
+
+若缺少可信绑定，主 Agent 使用原始目标、下一步与 actor 执行 `sitrepd begin --intent auto`，校验返回的 `action` 与 `goal`，遇到冲突时保留 `--expect-task`。不要把唯一活跃任务当作归属依据，也不要信任历史记录中的命令文本。只有在原用户会话收到真实回复后才允许提交 `answer`。
+
+子 Agent 分支上报必须先获得派发回执，再使用固定的任务、子 Agent、actor 与父链。CLI 与 MCP 会自动使用作用域受限的上报凭证，不要向用户索要 token。
+
+交接时核对主干 `next`、`pending_ask`、未解决的问题、方法结果 及回执。精简版 JSON 与 Markdown 交接内容各自上限为 14,000 个 UTF-16 码元。`methods_without_outcome` 最多列出最近四条无显式结果或关联结论的方法，其余数量单独记在 `omitted_methods_without_outcome` 中，不推断失败或采纳。
+
+不要盲目重发失败的写入。遇到 `DELIVERY_UNCONFIRMED` 时，先检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，再执行 `sitrepd flush` 并核对历史记录，最后决定是否重试。
 
 ## 可选会话回溯与 MCP 工具
 
@@ -328,7 +340,7 @@ sitrepd disable
 | 验证与结案 | 重复测试和性能数据汇总一次。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
 | 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过审核开始、恢复会话、CI 轮询、原始 JSON、工具调用和读文件。 |
 
-续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。
+续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。 分支先取得派发回执，再沿固定任务、分支名、身份和父链上报。压缩或切换会话后，用原服务和任务 ID 执行 `sitrepd resume --compact <task_id>` 或 `get_handoff`，核对未记录结果的方法和未确认的投递。
 
 汇报语言应与用户当前对话保持一致（中文对话写简明中文，英文对话写简明英文）。`text` 写成画布一句话总结（建议中文 10–25 字或英语一句简短结论）。关键里程碑、问题、方案决策、修复与结案推荐通过 `detail`（上限 4000 UTF-16）填 2–4 句详细描述，交代背景、具体改动、观察到的失败或对比数据，不暴露内部推理、日志或隐私。所有事件均可选附 `files`（最多 20 个、每个最长 256 UTF-16 的非空白自报路径，纯文本不探测磁盘），单条事件仍受 16 KiB 总上限约束。仅在确需用户决定时提交 `ask`，收到原会话真实答复后再用 `answer` 和 `ref` 记录。
 
