@@ -40,6 +40,8 @@ Open [the local canvas](http://127.0.0.1:4317/) while the tunnel is active. If y
 
 ## Other hosts (`--generic`)
 
+See the [host capability matrix](host-matrix.md) for OpenCode and DeepSeek Harness (`dsh`) stdio examples, test coverage and limitations.
+
 Sitrepd has four built-in host adapters. Each declares its instruction file, Skill paths, MCP setup and optional hook driver. Codex CLI, Claude Code and Antigravity are selected by default. Use `--generic` alone for another host that reads `AGENTS.md`.
 
 Run `sitrepd init --generic` to refresh only the managed instructions. To preview and enable project tracking, run these commands from the project root.
