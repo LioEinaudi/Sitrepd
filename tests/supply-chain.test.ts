@@ -88,7 +88,8 @@ test('pinned installers fail closed when gh is missing or rejects a checksum-ver
 
   const expectFailure = async (path: string, message: RegExp) => {
     const env = {
-      ...process.env, PATH: path, SITREPD_INSTALL_DIR: dest, SITREPD_VERSION: 'v9.9.9',
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')),
+      PATH: path, SITREPD_INSTALL_DIR: dest, SITREPD_VERSION: 'v9.9.9',
       SITREPD_BASE_URL: 'http://127.0.0.1:' + address.port, GH_TEST_LOG: log,
     };
     await assert.rejects(promisify(execFile)(shell, args, { env, timeout: 30_000, windowsHide: true }), message);
