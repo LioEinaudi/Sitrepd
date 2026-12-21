@@ -1,0 +1,433 @@
+//! Bounded recovery of explicitly submitted semantic reports. There is no
+//! worker. Only a writer or explicit flush can reconcile a pending delivery.
+mod replay;
+mod storage;
+use crate::{
+    args::Args,
+    client::Client,
+    commands,
+    config::Endpoint,
+    doctor::DeliveryCounts,
+    project,
+    protocol::{AppError, parse_event, valid_id},
+    security::{
+        auth,
+        config_guard::{directories, hash},
+        privacy::Registry,
+    },
+    workspace,
+};
+use anyhow::{Context, Result, ensure};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+use storage::{Full, Queue};
+
+const TTL: i64 = 24 * 60 * 60 * 1000;
+fn now() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Block {
+    DestinationChanged,
+    TaskNotFound,
+    TaskEnded,
+    EventIdConflict,
+    VersionConflict,
+    InvalidParentId,
+    InvalidRef,
+    PrivacyBlocked,
+    Unauthorized,
+    Rejected,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    v: u8,
+    created_ms: i64,
+    order: u64,
+    port: u16,
+    workspace: String,
+    database: String,
+    // For creation we keep just task_id, event_id and a canonical digest.
+    // No start body is available for automatic replay.
+    event: Value,
+    anchor: String,
+    automatic: bool,
+    blocked: Option<Block>,
+}
+
+fn eligible(e: &Value) -> bool {
+    matches!(
+        e["type"].as_str(),
+        Some("progress" | "method" | "decision" | "problem" | "resolve")
+    ) && e.get("session").is_none()
+}
+fn anchor(state: &Value) -> String {
+    hash(
+        json!([
+            state["started_at"],
+            state["goal"],
+            state["project"],
+            state["subtopic"]
+        ])
+        .to_string()
+        .as_bytes(),
+    )
+}
+fn workspace_id(root: &Path) -> Result<String> {
+    directories(root)?;
+    ensure!(root.is_dir());
+    let path = root.to_str().context("invalid root")?;
+    Ok(if cfg!(windows) {
+        hash(path.to_lowercase().as_bytes())
+    } else {
+        hash(path.as_bytes())
+    })
+}
+
+impl Entry {
+    fn verification(&self) -> bool {
+        self.event["type"] == "start"
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(self.v == 1 && self.port > 0 && self.created_ms > 0 && self.order > 0);
+        ensure!(
+            [&self.workspace, &self.database, &self.anchor]
+                .iter()
+                .all(|s| auth::hex(s, 64))
+        );
+        if self.verification() {
+            ensure!(
+                !self.automatic
+                    && self.event.as_object().is_some_and(|m| m.len() == 3)
+                    && ["task_id", "event_id"]
+                        .iter()
+                        .all(|k| self.event[*k].as_str().is_some_and(valid_id))
+            );
+        } else {
+            ensure!(eligible(&self.event) && parse_event(&self.event)? == self.event);
+        }
+        Ok(())
+    }
+    fn expired(&self, time: i64) -> bool {
+        time.checked_sub(self.created_ms)
+            .is_none_or(|age| !(0..TTL).contains(&age))
+    }
+    fn same_id(&self, other: &Self) -> bool {
+        self.workspace == other.workspace
+            && self.port == other.port
+            && self.event["task_id"] == other.event["task_id"]
+            && self.event["event_id"] == other.event["event_id"]
+    }
+    fn scoped(&self, scope: &str, ep: &Endpoint) -> bool {
+        self.port == ep.port && self.workspace == scope
+    }
+}
+
+// This identity survives a restart, but not replacement by a copied database.
+// Use metadata only. Never open SQLite or release any SQLite byte-range lock.
+pub(crate) fn database_id(dir: &Path) -> Result<String> {
+    let file = dir.join("sitrepd.sqlite");
+    let meta = workspace::entry(&file)?.context("missing database")?;
+    ensure!(meta.is_file());
+    let (volume, id, links) = workspace::file_identity(&file, &meta)?;
+    ensure!(links == 1);
+    Ok(hash(
+        format!("{volume}:{id}:{:?}", meta.created().ok()).as_bytes(),
+    ))
+}
+
+fn screen(
+    root: &Path,
+    ep: &Endpoint,
+    health: &Value,
+    event: &Value,
+    project: Option<&str>,
+) -> Result<()> {
+    directories(&ep.data_dir)?;
+    ensure!(&database_id(&ep.data_dir)?[..32] == health["database_id"]);
+    let config = project::read(root)?;
+    if let Some(cfg) = &config {
+        ensure!(cfg.enabled && cfg.matches(ep));
+    }
+    Registry::evaluate(
+        &ep.data_dir,
+        health,
+        event,
+        project,
+        config.as_ref().and_then(|c| c.privacy.as_ref()),
+    )
+}
+
+pub(crate) struct Delivery<'a> {
+    pub root: &'a Path,
+    pub health: &'a Value,
+    pub state: &'a Value,
+    pub automatic: bool,
+}
+
+impl Delivery<'_> {
+    async fn save(&self, ep: &Endpoint, event: &Value) -> Result<()> {
+        let scope = workspace_id(self.root)?;
+        let start = event["type"] == "start";
+        let state = if start { event } else { self.state };
+        ensure!(
+            start
+                || (eligible(event)
+                    && state["task_id"] == event["task_id"]
+                    && state["started_at"].is_string()
+                    && event["base_version"]
+                        .as_u64()
+                        .is_some_and(|n| n <= state["version"].as_u64().unwrap_or_default()))
+        );
+        screen(self.root, ep, self.health, event, state["project"].as_str())?;
+        let entry = Entry {
+            v: 1,
+            created_ms: now(),
+            order: 0,
+            port: ep.port,
+            workspace: scope,
+            database: database_id(&ep.data_dir)?,
+            event: if start {
+                json!({"type":"start","task_id":event["task_id"],"event_id":event["event_id"]})
+            } else {
+                event.clone()
+            },
+            anchor: if start {
+                hash(event.to_string().as_bytes())
+            } else {
+                anchor(state)
+            },
+            automatic: self.automatic,
+            blocked: None,
+        };
+        let mut queue = Queue::lock(&ep.data_dir, true)
+            .await?
+            .context("missing outbox")?;
+        screen(self.root, ep, self.health, event, state["project"].as_str())?;
+        queue.insert(entry)
+    }
+
+    pub async fn enqueue(&self, ep: &Endpoint, event: &Value) -> (bool, &'static str) {
+        if !eligible(event) && event["type"] != "start" {
+            return (false, "MANUAL_RECONCILIATION");
+        }
+        match self.save(ep, event).await {
+            Ok(()) => (true, ""),
+            Err(e) if e.is::<Full>() => (false, "OUTBOX_FULL"),
+            Err(_) => (false, "OUTBOX_UNAVAILABLE"),
+        }
+    }
+}
+
+pub(crate) fn inspect(root: &Path, ep: &Endpoint) -> Option<DeliveryCounts> {
+    let scope = workspace_id(root).ok()?;
+    let mut counts = DeliveryCounts::default();
+    let time = now();
+    if let Some(queue) = Queue::inspect(&ep.data_dir).ok()? {
+        for record in queue.records {
+            let e = record.entry;
+            if !e.scoped(&scope, ep) {
+                continue;
+            }
+            if e.expired(time) {
+                counts.expired += 1
+            } else if e.blocked.is_some() {
+                counts.blocked += 1
+            } else if e.verification() {
+                counts.verification += 1
+            } else {
+                counts.pending += 1
+            }
+        }
+    }
+    Some(counts)
+}
+
+pub(crate) async fn purge(data: &Path, dry: bool) -> Result<Option<storage::Queue>> {
+    let mut queue = if dry {
+        Queue::inspect(data)?
+    } else {
+        Queue::lock(data, false).await?
+    };
+    if let Some(q) = &mut queue {
+        q.purge(dry)?;
+    }
+    Ok(queue)
+}
+
+// A branch can continue during a main wait. A main answer must also be
+// able to resolve that wait. Neither exemption bypasses an explicit edge.
+fn depends(next: &Value, previous: &Value) -> bool {
+    if next["task_id"] != previous["task_id"] {
+        return false;
+    }
+    ["parent_id", "ref", "event_id"]
+        .iter()
+        .any(|k| next[*k] == previous["event_id"])
+        || previous["type"] == "start"
+        || (next["type"] == "finish" && next["result"] == "done")
+        || (next["type"] != "answer" && next["subagent"] == previous["subagent"])
+}
+
+#[derive(Default, Serialize)]
+struct Summary {
+    confirmed: usize,
+    expired: usize,
+    blocked: usize,
+    pending: usize,
+    reasons: Vec<Value>,
+}
+
+async fn drain(
+    client: &Client,
+    root: &Path,
+    health: &Value,
+    next: Option<&Value>,
+) -> Result<Summary> {
+    use replay::ResultState::*;
+    let ep = &client.endpoint;
+    let mut result = Summary::default();
+    let Some(mut queue) = Queue::lock(&ep.data_dir, false).await? else {
+        return Ok(result);
+    };
+    let scope = workspace_id(root)?;
+    let mut i = 0;
+    let mut attempted = false;
+    while i < queue.records.len() {
+        let e = &queue.records[i].entry;
+        if !e.scoped(&scope, ep) || next.is_some_and(|n| !depends(n, &e.event)) {
+            i += 1;
+            continue;
+        }
+        let outcome = if e.expired(now()) {
+            Expired
+        } else if let Some(block) = e.blocked {
+            Blocked(block)
+        } else if (next.is_some() && attempted)
+            || queue.records[..i]
+                .iter()
+                .any(|p| p.entry.scoped(&scope, ep) && depends(&e.event, &p.entry.event))
+        {
+            Pending("PREDECESSOR")
+        } else {
+            attempted = true;
+            replay::recover(&mut queue, i, client, root, health).await?
+        };
+        match outcome {
+            Confirmed => {
+                result.confirmed += 1;
+                queue.remove(i)?;
+                continue;
+            }
+            Expired => {
+                result.expired += 1;
+                queue.remove(i)?;
+                continue;
+            }
+            Pending(reason) => {
+                result.pending += 1;
+                result.reasons.push(json!(reason));
+            }
+            Blocked(reason) => {
+                result.blocked += 1;
+                result.reasons.push(json!(reason));
+                if queue.records[i].entry.blocked.is_none() {
+                    let mut changed = queue.records[i].entry.clone();
+                    changed.blocked = Some(reason);
+                    queue.replace(i, changed)?;
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(result)
+}
+
+pub(crate) async fn before_write(
+    client: &Client,
+    root: &Path,
+    health: &Value,
+    next: &Value,
+) -> Result<(), AppError> {
+    match drain(client, root, health, Some(next)).await {
+        Ok(s) if s.blocked + s.pending == 0 => Ok(()),
+        _ => Err(AppError::new(
+            409,
+            "PENDING_DELIVERY",
+            "请先用 sitrepd flush 和任务历史核对未确认的简报。",
+        )),
+    }
+}
+
+pub(crate) async fn run(args: &[String]) -> Result<()> {
+    let mut args = args.to_owned();
+    commands::decode_options(&mut args)?;
+    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &["json"])?;
+    ensure!(opts.pos.is_empty(), "Unexpected positional argument");
+    let root = workspace::tracking_root(opts.get("workspace")).context("Invalid workspace")?;
+    let config = project::read(&root).context("Invalid workspace configuration")?;
+    let pointer = workspace::pointer(&root).context("Invalid workspace binding")?;
+    let ep = project::endpoint(&opts, config.as_ref(), pointer.as_ref())?;
+    let client = Client::new(ep, false);
+    let health = client.require_online().await?;
+    let result = drain(&client, &root, &health, None)
+        .await
+        .context("OUTBOX_UNAVAILABLE")?;
+    if opts.has("json") {
+        println!("{}", json!(result));
+    } else {
+        println!(
+            "Confirmed {} · expired {} · blocked {} · pending {}",
+            result.confirmed, result.expired, result.blocked, result.pending
+        );
+        if !result.reasons.is_empty() {
+            println!(
+                "Check task history before retrying. {}",
+                json!(result.reasons)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn semantic_facts_only() {
+        for kind in ["method", "progress", "problem", "resolve", "decision"] {
+            assert!(eligible(&json!({"type":kind})));
+            assert!(!eligible(&json!({"type":kind,"session":"native"})));
+        }
+        for kind in ["ask", "answer", "finish", "start", "unknown"] {
+            assert!(!eligible(&json!({"type":kind})));
+        }
+    }
+    #[test]
+    fn predecessors_respect_explicit_edges_and_main_control() {
+        let p = json!({"task_id":"t","event_id":"p","type":"progress"});
+        for n in [
+            json!({"type":"method"}),
+            json!({"type":"finish","result":"done"}),
+            json!({"subagent":"other","parent_id":"p"}),
+        ] {
+            let mut n = n;
+            n["task_id"] = "t".into();
+            assert!(depends(&n, &p));
+        }
+        assert!(!depends(
+            &json!({"task_id":"t","type":"answer","ref":"q"}),
+            &p
+        ));
+        assert!(!depends(
+            &json!({"task_id":"t","type":"progress","subagent":"qa"}),
+            &p
+        ));
+    }
+}

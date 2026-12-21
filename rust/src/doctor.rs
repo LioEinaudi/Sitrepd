@@ -5,7 +5,7 @@ use crate::{
     args::Args,
     client::{Client, TaskIndex},
     commands,
-    config::{BUILD, Endpoint},
+    config::BUILD,
     daemon, hooks, lifecycle, project, resume,
     security::{self, auth},
     session::Trace,
@@ -158,10 +158,6 @@ pub(crate) struct DeliveryCounts {
     pub blocked: usize,
     pub expired: usize,
     pub verification: usize,
-}
-
-fn delivery_counts(_root: &Path, _ep: &Endpoint) -> Option<DeliveryCounts> {
-    None
 }
 
 fn delivery(counts: Option<DeliveryCounts>) -> Value {
@@ -405,7 +401,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         index.as_ref(),
         bound,
         &hooks,
-        delivery_counts(&root, &ep),
+        crate::outbox::inspect(&root, &ep),
     );
     if opts.has("json") {
         let report = json!({"v":1,"workspace":root,

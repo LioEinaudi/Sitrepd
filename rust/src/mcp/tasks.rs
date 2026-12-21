@@ -169,13 +169,14 @@ async fn report(client: &Client, mut args: Value) -> Result<Value> {
     args["v"] = 1.into();
     commands::update_defaults(&mut args);
     validate_update(&args)?;
-    client.prepare_write().await?;
+    let health = client.prepare_write().await?;
     let missing_parent = args.get("subagent").is_some() && args.get("parent_id").is_none();
     let mut result = commands::update(
         client,
         args,
         target.binding.as_ref(),
         target.root.as_deref(),
+        &health,
     )
     .await?;
     if missing_parent {

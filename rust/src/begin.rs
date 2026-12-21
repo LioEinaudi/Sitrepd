@@ -334,16 +334,13 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         ));
     }
 
-    let reporting = match service {
+    let (reporting, health) = match service {
         Service::Cli(opts) => {
             let trace = crate::session::Trace::workspace(config.as_ref(), &client.endpoint);
             let health = daemon::ensure_tracing(&client.endpoint, trace).await?;
-            Some((opts, trace, health))
+            (Some((opts, trace)), health)
         }
-        Service::Mcp(_) => {
-            client.prepare_write().await?;
-            None
-        }
+        Service::Mcp(_) => (None, client.prepare_write().await?),
     };
     let mut event = req.event;
     if let Some(p) = &pointer {
@@ -427,7 +424,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
     };
     // A read-only handoff from begin creates no event and needs no native context.
     let native = match reporting {
-        Some((opts, trace, health)) => crate::session::capture(opts, trace, &health)?,
+        Some((opts, trace)) => crate::session::capture(opts, trace, &health)?,
         None => None,
     };
     let receipt = match client.report(&event).await {
@@ -441,7 +438,18 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 "resume --compact",
             );
             out["delivery"] = json!(crate::client::DeliveryOutcome::Unconfirmed);
-            out["queued"] = false.into();
+            let (queued, reason) = crate::outbox::Delivery {
+                root,
+                health: &health,
+                state: &Value::Null,
+                automatic: false,
+            }
+            .enqueue(&client.endpoint, &event)
+            .await;
+            out["queued"] = queued.into();
+            if !reason.is_empty() {
+                out["queue_code"] = reason.into();
+            }
             out["retryable"] = true.into();
             out["code"] = err.code.into();
             out["event_id"] = event["event_id"].clone();

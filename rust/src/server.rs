@@ -606,6 +606,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let public = json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"build":config::BUILD,"demo":demo,"auth_v":2,"read_auth":!seed});
     let mut health = json!({
         "privacy_policy":store.privacy.floor(),
+        "database_id":crate::outbox::database_id(&endpoint.data_dir).ok().map(|id|id[..32].to_owned()),
         "pid": std::process::id(), "port": port, "data_dir": endpoint.data_dir,
         "instance": Uuid::new_v4().to_string(), "started_at": started_at,
     });

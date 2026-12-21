@@ -1,17 +1,25 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import type { Receipt, StoredEvent, TaskState, TaskSummary } from '../web/types.js';
+
+// Workspace discovery walks up to the Git root. A fixture nested inside
+// this checkout could otherwise resolve to a developer's real binding.
+const checkout = realpathSync(resolve(import.meta.dirname, import.meta.filename.endsWith('.ts') ? '..' : '../..'));
+const temp = relative(checkout, realpathSync(tmpdir()));
+if (!isAbsolute(temp) && temp !== '..' && !temp.startsWith('..' + sep)) {
+  throw new Error('Set TMPDIR, TMP and TEMP outside the Sitrepd checkout before running the tests.');
+}
 
 export const cliName = 'sitrepd';
 export const executable = resolve(process.env.SITREPD_BIN ||

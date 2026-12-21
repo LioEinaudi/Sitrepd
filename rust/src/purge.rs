@@ -137,6 +137,11 @@ pub async fn run(args: &[String]) -> Result<()> {
     for target in &targets {
         target.check()?;
     }
+    // Keep the outbox guard through database deletion. An in-flight writer
+    // must prove the same database again after acquiring this guard.
+    let _queue = crate::outbox::purge(dir, opts.has("dry-run"))
+        .await
+        .context("Unsafe or busy outbox")?;
     for target in targets.iter().rev().filter(|t| t.handle.is_some()) {
         if opts.has("dry-run") {
             println!("[dry-run] delete {}", target.path.display());

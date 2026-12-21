@@ -37,7 +37,7 @@ function percentiles(samples: number[]) {
   return { n: samples.length, p50: p(.50), p95: p(.95), p99: p(.99) };
 }
 
-type Fault = 'none' | 'lookup' | 'first-receipt' | 'all-receipts' | 'interrupt';
+type Fault = 'none' | 'lookup' | 'first-receipt' | 'all-receipts' | 'interrupt' | 'interrupt-rebase';
 async function fixture(t: TestContext) {
   const service = await mcpFixture(t, 0);
   const backend = new TestClient(service);
@@ -49,6 +49,7 @@ async function fixture(t: TestContext) {
   const pointer = join(workspace, '.sitrepd/current.json');
   const port = await freePort();
   const attempts: string[] = [];
+  const revisions: { created_ms: number; event: ReportEvent }[] = [];
   const fault = { mode: 'none' as Fault, clock: undefined as number | undefined, conflicts: 0 };
   let barrier: (() => Promise<void>) | undefined;
   function holdSnapshots(count: number) {
@@ -74,6 +75,14 @@ async function fixture(t: TestContext) {
     if (body) {
       attempts.push(body);
       if (fault.mode === 'interrupt') return res.destroy(); // read POST, lose it before commit
+      if (fault.mode === 'interrupt-rebase' && JSON.parse(body).base_version === 2) {
+        // Inspect at POST time, before the sender can see any transport failure.
+        for (const path of entries()) {
+          const { created_ms, event } = JSON.parse(read(join(outbox, path)));
+          revisions.push({ created_ms, event });
+        }
+        return res.destroy();
+      }
     }
     const response = await forward(req, backend, body);
     const data = await response.json();
@@ -133,7 +142,7 @@ async function fixture(t: TestContext) {
         receive(message);
       };
       const start = performance.now();
-      const result = await client.callTool({ name, arguments: { workspace, ...args } });
+      const result = await client.callTool({ name, arguments: name === 'report_event' ? args : { workspace, ...args } });
       latency.mcp.push(performance.now() - start);
       screen(JSON.stringify(result));
       assert.equal(result.isError, fail, name);
@@ -174,7 +183,7 @@ async function fixture(t: TestContext) {
   }
   await cli('enable', '--generic', '--hooks', '--port', String(port), '--data-dir', dataDir);
   return { backend, restart: service.restart, workspace, outbox, pointer, entries, fault, holdSnapshots,
-    attempts, screen, cli, run, rejected, mcp, doctor, flush, start, progress, queue, history };
+    attempts, revisions, screen, cli, run, rejected, mcp, doctor, flush, start, progress, queue, history };
 }
 
 function investigation(task_id: string): ReportEvent[] {
@@ -236,7 +245,7 @@ async function checkpoints(t: TestContext) {
       const hint = md.split('\n').find(line => line.includes('`progress`') && line.includes('`method`'));
       assert.ok(hint);
       overhead.reporting_hint = measure(hint);
-      overhead.compact = { cli_json: measure(json), cli_markdown: measure(md),
+      overhead.handoff = { cli_json: measure(json), cli_markdown: measure(md),
         mcp_payload: measure(JSON.stringify(payload)), mcp_envelope_bytes: envelopeBytes };
       recovery.compaction = Math.max(json.length, md.length, JSON.stringify(payload).length) <= 14_000;
     }
@@ -361,11 +370,26 @@ async function receipts(t: TestContext) {
   fault.mode = 'interrupt';
   const ask = await rejected('ask', 'Proceed?', '--task', id, '--actor', 'lead', '--next', 'Wait');
   assert.partialDeepStrictEqual(ask, { delivery: 'unconfirmed', queued: false });
+  const raw = { v: 1, type: 'progress', task_id: id, event_id: 'raw', actor: 'lead', base_version: 3,
+    text: 'Raw update', next: 'Check receipt' };
+  const { payload } = await mcp('report_event', raw, true);
+  assert.partialDeepStrictEqual(payload.error, { delivery: 'unconfirmed', queued: false, retryable: true,
+    task_id: id, event_id: raw.event_id, base_version: 3 });
+  const finish = await rejected('finish', 'Complete', '--task', id, '--actor', 'lead', '--evidence', 'Verified');
+  assert.partialDeepStrictEqual(finish, { delivery: 'unconfirmed', queued: false });
+  fault.mode = 'none';
+  const question = JSON.parse(await cli('ask', 'Proceed?', '--task', id, '--actor', 'lead', '--next', 'Wait'));
+  fault.mode = 'interrupt';
+  const answer = await rejected('answer', 'Confirmed', '--task', id, '--actor', 'lead', '--ref', question.event_id,
+    '--next', 'Proceed');
+  assert.partialDeepStrictEqual(answer, { delivery: 'unconfirmed', queued: false });
   assert.deepEqual(entries(), []);
+  await history(id, ['dispatch', 'first', 'lost', question.event_id]);
 }
 
 async function restartAndDrift(t: TestContext) {
-  const { mcp, start, fault, entries, restart, backend, history, doctor, flush, queue, attempts, run } = await fixture(t);
+  const { mcp, start, fault, entries, restart, backend, history, doctor, flush, queue, attempts, revisions, outbox, run } =
+    await fixture(t);
   const task_id = 'restart';
   await start(task_id);
   fault.mode = 'interrupt';
@@ -388,15 +412,22 @@ async function restartAndDrift(t: TestContext) {
     await backend.report(id === 'terminal' ? { ...peer, type: 'finish', result: 'cancelled' }
       : { ...peer, type: 'progress', next: 'Review', ...(['auto', 'locked'].includes(id) && { subagent: 'peer' }) });
     const before = attempts.length;
-    const result = await run('flush', '--json');
-    const replay = attempts.slice(before).map(body => JSON.parse(body)).filter(e => e.task_id === id);
+    const replay = () => attempts.slice(before).map(body => JSON.parse(body)).filter(e => e.task_id === id);
     if (id === 'auto') {
-      assert.equal(result.code, 0, result.stderr);
-      assert.deepEqual(replay, [original, { ...original, base_version: 2 }]);
+      const { created_ms } = JSON.parse(read(join(outbox, entries()[0])));
+      const updated = { ...original, base_version: 2 };
+      fault.mode = 'interrupt-rebase';
+      await run('flush', '--json');
+      assert.deepEqual(revisions, Array(3).fill({ created_ms, event: updated }));
+      assert.deepEqual(replay(), [original, updated, updated, updated]);
+      fault.mode = 'none';
+      await flush();
+      assert.deepEqual(replay(), [original, updated, updated, updated, updated]);
       await history(id, ['dispatch', 'other', 'pending']);
       recovery.guarded_rebase = entries().length === 0;
     } else {
-      defects.bad_replays += replay.filter(event => !isDeepStrictEqual(event, original)).length;
+      await run('flush', '--json');
+      defects.bad_replays += replay().filter(event => !isDeepStrictEqual(event, original)).length;
       const task = await history(id, ['dispatch', peer.event_id]);
       assert.equal(task.last_event.text, peer.text);
       assert.equal(task.status, id === 'terminal' ? 'cancelled' : 'running');
@@ -432,8 +463,80 @@ async function branches(t: TestContext) {
   recovery.parallel = state.status === 'waiting' && isDeepStrictEqual(ids.sort(), branches.toSorted());
 }
 
+async function ordering(t: TestContext) {
+  const { start, queue, attempts, entries, rejected, cli, progress, fault, history, backend, doctor } = await fixture(t);
+  const id = 'ordered';
+  await start(id);
+  const first = await queue(id, 'earlier');
+  attempts.length = 0;
+  fault.mode = 'interrupt';
+  const blocked = await rejected('finish', 'Complete', '--task', id, '--actor', 'lead', '--evidence', 'Checked');
+  assert.equal(blocked.code, 'PENDING_DELIVERY');
+  assert.deepEqual(attempts.map(body => JSON.parse(body)), [first, first, first]);
+  fault.mode = 'none';
+  attempts.length = 0;
+  await cli(...progress(id, 'later'));
+  assert.deepEqual(attempts.map(body => JSON.parse(body).event_id), ['earlier', 'later']);
+  assert.deepEqual(entries(), []);
+  await history(id, ['dispatch', 'earlier', 'later']);
+
+  // Simulate a peer submitting a real question before recovery. The main
+  // predecessor must stay pending, without monopolizing independent branches.
+  await queue(id, 'deferred');
+  await backend.report({ v: 1, type: 'ask', task_id: id, event_id: 'question', actor: 'lead',
+    base_version: 3, text: 'Proceed?', next: 'Wait' });
+  await cli(...progress(id, 'parallel', '--subagent', 'search'));
+  const state = await history(id, ['dispatch', 'earlier', 'later', 'question', 'parallel']);
+  assert.equal(state.status, 'waiting');
+  assert.equal(state.pending_ask?.event_id, 'question');
+  assert.equal((await doctor()).delivery.pending_count, 1);
+}
+
+async function policyAndPurge(t: TestContext) {
+  const { cli, run, fault, start, progress, rejected, queue, attempts, entries, workspace, doctor, history, restart,
+    backend, flush } = await fixture(t);
+  const config = join(workspace, '.sitrepd/config.json');
+  await cli('enable', '--generic', '--project', 'Local', '--privacy', 'standard');
+  await start('policy');
+  const standard = read(config);
+  const local = JSON.parse(standard);
+  local.privacy.allow_detail = false;
+  writeFileSync(config, JSON.stringify(local));
+  fault.mode = 'interrupt';
+  const refused = await rejected(...progress('policy', 'local', '--detail', 'Private measurement'));
+  assert.equal(refused.queued, false);
+  assert.deepEqual(entries(), []);
+  writeFileSync(config, standard);
+  await queue('policy', 'pending', '--detail', 'See /tmp/input');
+  const other = join(backend.endpoint.dataDir, 'other');
+  mkdirSync(other);
+  assert.equal(JSON.parse(await cli('doctor', '--workspace', realpathSync(other), '--json')).reporting.delivery.state, 'clear');
+  await run('flush', '--workspace', realpathSync(other), '--json');
+  assert.equal(entries().length, 1);
+  await cli('enable', '--generic', '--privacy', 'strict');
+  // Leave only the authenticated server policy stricter than before.
+  writeFileSync(config, standard);
+  attempts.length = 0;
+  await run('flush', '--json');
+  assert.deepEqual(attempts, []);
+  assert.equal((await doctor()).delivery.blocked_count, 1);
+  await history('policy', ['dispatch']);
+  await restart(async () => {
+    // The relay is still listening. Probe the stopped fixture directly.
+    const args = ['purge-history', '--confirm', '--port', String(backend.endpoint.port),
+      '--data-dir', realpathSync(backend.endpoint.dataDir)];
+    assert.match(await cli(...args, '--dry-run'), /outbox/i);
+    assert.equal(entries().length, 1);
+    await cli(...args);
+    assert.deepEqual(entries(), []);
+  });
+  await flush();
+  assert.deepEqual(await backend.list(), []);
+}
+
 async function safeguards(t: TestContext) {
-  const { fault, entries, screen, rejected, progress, queue, start, doctor, outbox, workspace, history } = await fixture(t);
+  const { fault, entries, screen, rejected, progress, queue, start, doctor, outbox, workspace, history, run, attempts } =
+    await fixture(t);
   await start('safety');
   fault.mode = 'interrupt';
   const error = await rejected(...progress('safety', 'secret', '--detail', canary));
@@ -452,6 +555,9 @@ async function safeguards(t: TestContext) {
   linkSync(path, alias);
   assert.equal((await doctor()).delivery.state, 'unknown');
   assert.equal((await doctor('status')).delivery.state, 'unknown');
+  attempts.length = 0;
+  assert.equal((await run('flush', '--json')).code, 1);
+  assert.deepEqual(attempts, []);
   assert.equal(read(alias), original);
   unlinkSync(alias);
   await history('safety', ['dispatch']);
@@ -507,6 +613,8 @@ test('Step 8 reporting reliability with isolated authenticated fault injection',
   await t.test('pre-lookup failure, lost receipts, process exit and verification-only creation', receipts);
   await t.test('daemon restart, independent drift, locked, conflicting and terminal tasks', restartAndDrift);
   await t.test('waiting main with three independent concurrent branches', branches);
+  await t.test('opportunistic ordering, finish gate and independent writes during a wait', ordering);
+  await t.test('workspace isolation, local and server policy changes and offline purge', policyAndPurge);
   await t.test('secret and unsafe filesystem admission', safeguards);
   await t.test('capacity, expiry and concurrent flush', capacity);
   const rates = Object.values(recovery);

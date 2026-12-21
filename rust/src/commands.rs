@@ -217,7 +217,9 @@ pub fn write_error(app: &AppError) -> Value {
 async fn submit(
     client: &Client,
     mut event: Value,
-    verified_task: Option<&str>,
+    root: &Path,
+    health: &Value,
+    mut state: Value,
     automatic: bool,
     inherit: bool,
 ) -> Result<Value> {
@@ -227,10 +229,28 @@ async fn submit(
         match client.report(&event).await {
             Ok(ack) => return Ok(ack),
             Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
+                // An explicit manual start has no authenticated task read
+                // and cannot claim the deterministic begin-ID exception.
+                let (queued, reason) = if event["type"] == "start"
+                    && event["task_id"]
+                        .as_str()
+                        .is_some_and(crate::security::request_task_id)
+                {
+                    (false, "OUTBOX_UNAVAILABLE")
+                } else {
+                    crate::outbox::Delivery {
+                        root,
+                        health,
+                        state: &state,
+                        automatic,
+                    }
+                    .enqueue(&client.endpoint, &event)
+                    .await
+                };
                 return Err(Unconfirmed {
-                    queued: false,
-                    reason: "",
-                    verified_task: verified_task.map(str::to_owned),
+                    queued,
+                    reason,
+                    verified_task: state["task_id"].as_str().map(str::to_owned),
                     task_id: event["task_id"].as_str().unwrap().into(),
                     event_id: event["event_id"].as_str().unwrap().into(),
                     base_version: event["base_version"].as_u64().unwrap(),
@@ -245,7 +265,7 @@ async fn submit(
             {
                 let delay = rand::random_range(15..90) * (attempt + 1);
                 tokio::time::sleep(Duration::from_millis(delay)).await;
-                let state = client
+                state = client
                     .get(
                         event["task_id"].as_str().unwrap_or_default(),
                         Some(MAX_SAFE),
@@ -396,7 +416,16 @@ pub(crate) async fn update(
     mut raw: Value,
     binding: Option<&Pointer>,
     root: Option<&Path>,
+    health: &Value,
 ) -> Result<Updated> {
+    let cwd;
+    let scope = if let Some(dir) = root {
+        dir
+    } else {
+        cwd = workspace::tracking_root(None)?;
+        &cwd
+    };
+    crate::outbox::before_write(client, scope, health, &raw).await?;
     let id = raw["task_id"].as_str().context("Missing task ID")?;
     // An explicit ID never inherits pointer fields. Only synchronize a
     // matching, pre-existing binding for a main agent's explicit phase.
@@ -458,7 +487,9 @@ pub(crate) async fn update(
     let receipt = submit(
         client,
         parse_event(&raw)?,
-        state["task_id"].as_str(),
+        scope,
+        health,
+        state,
         automatic,
         inherit,
     )
@@ -595,22 +626,28 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
                 raw = parse_event(&raw)?;
             }
         }
-        submit(&client, raw.clone(), None, false, false).await?
+        submit(
+            &client,
+            raw.clone(),
+            &workspace::root(ws)?,
+            &health,
+            Value::Null,
+            false,
+            false,
+        )
+        .await?
     } else {
+        let health = client.require_online().await?;
         native = if crate::session::requested(&opts) {
             let cfg = crate::project::read(&workspace::tracking_root(ws)?)?;
             let trace = crate::session::Trace::workspace(cfg.as_ref(), &client.endpoint);
-            let health = daemon::get_health(&client.endpoint)
-                .await?
-                .context("Service offline")?;
             crate::session::capture(&opts, trace, &health)?
         } else {
-            client.require_online().await?;
             None
         };
         update_defaults(&mut raw);
-        let dir = stage.and_then(|_| workspace::root(ws).ok());
-        let result = update(&client, raw.take(), binding, dir.as_deref()).await?;
+        let dir = workspace::tracking_root(ws)?;
+        let result = update(&client, raw.take(), binding, Some(&dir), &health).await?;
         if result.delivery == DeliveryOutcome::ConfirmedWithWarning {
             eprintln!("简报已送达，工作区阶段未同步。");
         }

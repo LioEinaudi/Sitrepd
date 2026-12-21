@@ -1,0 +1,249 @@
+use super::*;
+use crate::protocol::{MAX_BYTES as EVENT_BYTES, parse_event};
+use serde_json::json;
+
+fn fixture() -> Result<(tempfile::TempDir, PathBuf)> {
+    let home = tempfile::tempdir()?;
+    let data = home.path().canonicalize()?.join("data");
+    auth::prepare_dir(&data)?;
+    Ok((home, data))
+}
+
+fn report(id: usize) -> Entry {
+    // Metadata only. These tests never open a network connection.
+    Entry {
+        v: 1,
+        created_ms: now(),
+        order: 0,
+        port: u16::MAX,
+        workspace: "a".repeat(64),
+        database: "b".repeat(64),
+        anchor: "c".repeat(64),
+        automatic: true,
+        blocked: None,
+        event: json!({"v":1, "task_id":"work", "event_id":format!("e{id}"), "actor":"agent",
+            "base_version":1, "text":"Checked", "next":"Verify", "type":"progress"}),
+    }
+}
+
+#[tokio::test]
+async fn delivery_order_survives_replacement_and_a_fully_drained_queue() -> Result<()> {
+    let (_home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    let first = report(1);
+    let created = first.created_ms;
+    assert!(!first.expired(created + 86_400_000 - 1));
+    assert!(first.expired(created + 86_400_000));
+    queue.insert(first)?;
+    let mut duplicate = report(1);
+    duplicate.created_ms = created + 1;
+    queue.insert(duplicate.clone())?;
+    duplicate.event["text"] = "Changed".into();
+    assert!(queue.insert(duplicate).is_err());
+    assert_eq!(queue.records.len(), 1);
+    assert_eq!(queue.records[0].entry.created_ms, created);
+
+    queue.insert(report(2))?;
+    let last = queue.records[1].entry.order;
+    let mut updated = queue.records[0].entry.clone();
+    updated.event["base_version"] = 2.into();
+    queue.replace(0, updated)?;
+    queue.purge(true)?;
+    drop(queue);
+    let mut queue = Queue::lock(&data, false).await?.unwrap();
+    assert_eq!(queue.records.len(), 2);
+    let first = &queue.records[0].entry;
+    assert_eq!(first.event["base_version"], 2);
+    assert_eq!(first.created_ms, created);
+    assert!(first.order < last);
+    assert_eq!(queue.records[1].entry.order, last);
+    queue.purge(false)?;
+    assert_eq!(queue.bytes, 0);
+    drop(queue);
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    queue.insert(report(3))?;
+    assert!(queue.records[0].entry.order > last);
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspect_scopes_counts_without_collecting_expired_entries() -> Result<()> {
+    use crate::{
+        config::Endpoint,
+        outbox::{self, Block},
+    };
+    let (home, data) = fixture()?;
+    let root = home.path().canonicalize()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    let ep = Endpoint {
+        port: u16::MAX,
+        data_dir: data.clone(),
+    };
+    let scope = outbox::workspace_id(&root)?;
+    for id in 1..=6 {
+        let mut item = report(id);
+        item.workspace.clone_from(&scope);
+        match id {
+            1 => item.blocked = Some(Block::VersionConflict),
+            2 => {
+                item.automatic = false;
+                item.event = json!({"type":"start", "task_id":"other", "event_id":"begin"});
+            }
+            3 => item.port -= 1,
+            4 => item.workspace = "f".repeat(64),
+            5 => (),
+            6 => item.created_ms = 1,
+            _ => unreachable!(),
+        }
+        queue.insert(item)?;
+    }
+    drop(queue);
+    let counts = outbox::inspect(&root, &ep).unwrap();
+    assert_eq!(
+        (
+            counts.blocked,
+            counts.pending,
+            counts.expired,
+            counts.verification
+        ),
+        (1, 1, 1, 1)
+    );
+    let mut queue = Queue::lock(&data, false).await?.unwrap();
+    assert_eq!(queue.records.len(), 6);
+    queue.insert(report(7))?;
+    assert_eq!(queue.records.len(), 6);
+    assert!(
+        !queue
+            .records
+            .iter()
+            .any(|r| r.entry.event["event_id"] == "e6")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn serialized_byte_limit_refuses_a_new_entry_before_the_count_limit() -> Result<()> {
+    let (_home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    for id in 0..MAX_ENTRIES {
+        let mut item = report(id);
+        item.event["text"] = "测".repeat(1000).into();
+        item.event["detail"] = "试".repeat(4000).into();
+        item.event["next"] = "".into();
+        let room = EVENT_BYTES - item.event.to_string().len();
+        item.event["next"] = ("验".repeat(room / 3) + &"x".repeat(room % 3)).into();
+        item.event = parse_event(&item.event)?;
+        assert_eq!(item.event.to_string().len(), EVENT_BYTES);
+        let bytes = queue.bytes;
+        if let Err(err) = queue.insert(item) {
+            assert!(err.is::<Full>());
+            assert!(bytes <= MAX_BYTES && bytes + MAX_RECORD > MAX_BYTES);
+            assert_eq!(queue.bytes, bytes);
+            drop(queue);
+            let saved = Queue::inspect(&data)?.unwrap();
+            assert_eq!(saved.bytes, bytes);
+            assert_eq!(saved.records.len(), id);
+            for (n, record) in saved.records.iter().enumerate() {
+                assert_eq!(record.entry.event["event_id"], format!("e{n}"));
+            }
+            return Ok(());
+        }
+    }
+    panic!("full-sized events should exhaust the byte budget before 64 entries");
+}
+
+#[tokio::test]
+async fn reject_hardlinked_entries_and_preserve_the_other_name() -> Result<()> {
+    let (home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    queue.insert(report(1))?;
+    let path = queue.records[0].path.clone();
+    let alias = home.path().join("alias");
+    let bytes = fs::read(&path)?;
+    fs::hard_link(&path, &alias)?;
+    assert!(queue.remove(0).is_err());
+    drop(queue);
+    assert!(Queue::inspect(&data).is_err());
+    assert!(Queue::lock(&data, false).await.is_err());
+    assert_eq!(fs::read(alias)?, bytes);
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspection_never_initializes_storage_and_respects_the_writer_lock() -> Result<()> {
+    let (_home, data) = fixture()?;
+    let dir = data.join("outbox");
+    let path = dir.join("guard");
+    assert!(Queue::inspect(&data)?.is_none());
+    assert!(Queue::lock(&data, false).await?.is_none());
+    assert!(!dir.exists());
+    config_guard::private_dir(&dir)?;
+    assert!(Queue::inspect(&data).is_err());
+    assert!(Queue::lock(&data, false).await.is_err());
+    assert!(!path.exists());
+
+    let writer = Queue::lock(&data, true).await?.unwrap();
+    let identity = workspace::handle_identity(&writer.guard)?;
+    assert!(Queue::inspect(&data).is_err());
+    assert!(workspace::try_guard(&path)?.is_none());
+    drop(writer);
+
+    let reader = Queue::inspect(&data)?.unwrap();
+    assert!(Queue::inspect(&data)?.is_some());
+    assert!(workspace::try_guard(&path)?.is_none());
+    drop(reader);
+    let writer = Queue::lock(&data, false).await?.unwrap();
+    assert_eq!(workspace::handle_identity(&writer.guard)?, identity);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reject_repository_storage_and_hardlinked_guards() -> Result<()> {
+    let (home, data) = fixture()?;
+    let root = home.path().canonicalize()?;
+    let private = root.join(".sitrepd");
+    auth::prepare_dir(&private)?;
+    assert!(Queue::lock(&private, true).await.is_err());
+    assert!(!private.join("outbox").exists());
+
+    drop(Queue::lock(&data, true).await?);
+    let guard = data.join("outbox/guard");
+    let alias = root.join("alias");
+    fs::hard_link(&guard, &alias)?;
+    assert!(Queue::lock(&data, true).await.is_err());
+    assert!(Queue::inspect(&data).is_err());
+    assert!(fs::read(&alias)?.is_empty());
+    fs::remove_file(alias)?;
+
+    fs::create_dir(root.join(".git"))?;
+    assert!(Queue::lock(&data, true).await.is_err());
+    assert!(Queue::inspect(&data).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inspection_does_not_repair_insecure_modes_or_follow_symlinks() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (home, data) = fixture()?;
+    let root = home.path().canonicalize()?;
+    drop(Queue::lock(&data, true).await?);
+    let dir = data.join("outbox");
+    let guard = dir.join("guard");
+    for (path, mode) in [(&guard, 0o644), (&dir, 0o755), (&root, 0o777)] {
+        let private = fs::metadata(path)?.permissions();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        assert!(Queue::inspect(&data).is_err());
+        assert!(Queue::lock(&data, true).await.is_err());
+        assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, mode);
+        fs::set_permissions(path, private)?;
+    }
+    let original = root.join("old-guard");
+    fs::rename(&guard, &original)?;
+    symlink(&original, &guard)?;
+    assert!(Queue::inspect(&data).is_err());
+    assert!(Queue::lock(&data, true).await.is_err());
+    assert!(fs::read(original)?.is_empty());
+    Ok(())
+}

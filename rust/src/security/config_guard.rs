@@ -54,7 +54,7 @@ pub fn directories(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     directories(dir)?;
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]
