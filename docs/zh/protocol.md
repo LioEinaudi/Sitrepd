@@ -247,7 +247,9 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - `rejected` 不会入队。
 - `unconfirmed`（`DELIVERY_UNCONFIRMED`）即使已入队也视为未成功。调用方需检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，先执行 `sitrepd flush` 并核对历史记录后再决定是否重试。
 
-只有已核实目标、已生成完整载荷但未确认送达的语义事件（`progress`、`method`、`decision`、`problem`、`resolve`）允许入队。恢复 `begin` 与 `start` 时仅核验原始事件，不自动创建或重绑任务。`ask`、`answer` 与 `finish` 需要主 Agent 核实后处理。指定固定版本的原始 `report_event` 以及会话关联写入不进入队列。
+只有已核实目标、已生成完整载荷但未确认送达的语义事件（`progress`、`method`、`decision`、`problem`、`resolve`）允许入队重放。`begin` 与 `start` 可在队列中保留含标识和摘要的核验记录，不保存事件正文。恢复时不会自动创建或重绑任务。`ask`、`answer` 与 `finish` 需要主 Agent 核实后处理。指定固定版本的原始 `report_event` 以及会话关联写入不进入队列。
+
+本地时钟比入队时间落后不超过 5 分钟时，队列返回 `CLOCK_SKEW`，等时钟追上后再投递。原定的 24 小时到期时间不变。入队时间超前超过 5 分钟的条目按过期处理。
 
 在线语义更新前最多尝试恢复一条相关的早期简报，不允许依赖项越序提交，`finish done` 必须完成核对。处于 `WAITING_FOR_ANSWER` 时，主线事实延后，独立分支事实仍可继续上报。
 

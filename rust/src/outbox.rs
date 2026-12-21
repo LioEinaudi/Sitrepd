@@ -25,6 +25,9 @@ use std::path::Path;
 use storage::{Full, Queue};
 
 const TTL: i64 = 24 * 60 * 60 * 1000;
+// A small wall-clock correction must not discard an accepted write.
+// Keep the original timestamp and defer delivery until the clock catches up.
+const MAX_CLOCK_SKEW: i64 = 5 * 60 * 1000;
 fn now() -> i64 {
     Utc::now().timestamp_millis()
 }
@@ -116,7 +119,7 @@ impl Entry {
     }
     fn expired(&self, time: i64) -> bool {
         time.checked_sub(self.created_ms)
-            .is_none_or(|age| !(0..TTL).contains(&age))
+            .is_none_or(|age| !(-MAX_CLOCK_SKEW..TTL).contains(&age))
     }
     fn same_id(&self, other: &Self) -> bool {
         self.workspace == other.workspace
@@ -326,8 +329,8 @@ async fn drain(
             i += 1;
             continue;
         }
-        let outcome = if e.expired(now()) {
-            Expired
+        let outcome = if let Err(state) = replay::remaining(e, now()) {
+            state
         } else if let Some(block) = e.blocked
             && next.is_some()
         {

@@ -9,6 +9,18 @@ pub(super) enum ResultState {
 }
 use ResultState::*;
 
+pub(super) fn remaining(entry: &Entry, time: i64) -> Result<std::time::Duration, ResultState> {
+    if entry.expired(time) {
+        return Err(Expired);
+    }
+    if time < entry.created_ms {
+        return Err(Pending("CLOCK_SKEW"));
+    }
+    Ok(std::time::Duration::from_millis(
+        (TTL - (time - entry.created_ms)) as u64,
+    ))
+}
+
 fn history(task: &Value) -> &[Value] {
     task["events"].as_array().expect("validated task")
 }
@@ -111,8 +123,8 @@ pub(super) async fn recover(
     // A pass after the first is reachable only through an authenticated
     // 409. Read again, including concurrent changes since the last POST.
     for attempt in 0..=2 {
-        if entry.expired(now()) {
-            return Ok(Expired);
+        if let Err(state) = remaining(&entry, now()) {
+            return Ok(state);
         }
         let e = &entry.event;
         let task = match client.get(e["task_id"].as_str().unwrap(), None).await {
@@ -165,11 +177,10 @@ pub(super) async fn recover(
             queue.replace(i, entry.clone())?;
         }
         // Bound the entire transport retry loop, including its backoff.
-        let time = now();
-        if entry.expired(time) {
-            return Ok(Expired);
-        }
-        let remaining = std::time::Duration::from_millis((TTL - (time - entry.created_ms)) as u64);
+        let remaining = match remaining(&entry, now()) {
+            Ok(duration) => duration,
+            Err(state) => return Ok(state),
+        };
         let Ok(response) = tokio::time::timeout(remaining, client.report(&entry.event)).await
         else {
             return Ok(Expired);

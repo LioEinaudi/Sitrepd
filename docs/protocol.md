@@ -257,7 +257,9 @@ Event submissions use up to three identical attempts with a 3-second timeout and
 - `rejected` is never queued.
 - `unconfirmed` (`DELIVERY_UNCONFIRMED`) is unsuccessful even when queued. Callers inspect `delivery`, `queued`, `retryable`, `task_id`, `event_id`, and `base_version`, then reconcile with `sitrepd flush` and inspect task history before retrying.
 
-Only unconfirmed semantic `progress`, `method`, `decision`, `problem`, and `resolve` events with complete verified canonical identity may enter the outbox. Recovery for `begin` and `start` is verification only with no automatic create or rebind. `ask`, `answer`, and `finish` require explicit reconciliation by the main agent. Raw `report_event` with a fixed version and session links are excluded from the queue.
+Only unconfirmed semantic `progress`, `method`, `decision`, `problem`, and `resolve` events with complete verified canonical identity may be queued for replay. For `begin` and `start`, the outbox can retain a verification record with IDs and a digest, without the event body. Recovery never creates or rebinds a task. `ask`, `answer`, and `finish` require explicit reconciliation by the main agent. Raw `report_event` with a fixed version and session links are excluded from the queue.
+
+If the local clock falls up to five minutes behind the enqueue time, `CLOCK_SKEW` defers delivery until the clock catches up. The original 24-hour deadline stays fixed. Timestamps further in the future are treated as expired.
 
 Online semantic updates attempt at most one relevant predecessor with no dependent overtaking, and `finish done` requires full reconciliation. Under `WAITING_FOR_ANSWER`, main facts are deferred while independent branch facts may still proceed.
 

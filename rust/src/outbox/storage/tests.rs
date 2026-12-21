@@ -27,6 +27,41 @@ fn report(id: usize) -> Entry {
 }
 
 #[tokio::test]
+async fn clock_rollback_keeps_the_original_deadline_and_defers_dispatch() -> Result<()> {
+    use crate::{client::Client, config::Endpoint, outbox};
+    let (home, data) = fixture()?;
+    let root = home.path().canonicalize()?;
+    let mut first = report(1);
+    first.workspace = outbox::workspace_id(&root)?;
+    first.created_ms += 60_000;
+    let created = first.created_ms;
+    assert!(!first.expired(created - 1));
+    assert!(!first.expired(created - 60_000));
+    assert!(!first.expired(created - 300_000));
+    assert!(first.expired(created - 300_001));
+    assert!(!first.expired(created + 86_399_999));
+    assert!(first.expired(created + 86_400_000));
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    queue.insert(first)?;
+    queue.insert(report(2))?;
+    assert_eq!(queue.records.len(), 2);
+    drop(queue);
+    // No network or database is needed while the clock trails creation.
+    let client = Client::new(
+        Endpoint {
+            port: u16::MAX,
+            data_dir: data.clone(),
+        },
+        false,
+    );
+    let result = outbox::drain(&client, &root, &json!({}), None).await?;
+    assert_eq!(result.reasons, [json!("CLOCK_SKEW")]);
+    let queue = Queue::inspect(&data)?.unwrap();
+    assert_eq!(queue.records[0].entry.created_ms, created);
+    Ok(())
+}
+
+#[tokio::test]
 async fn delivery_order_survives_replacement_and_a_fully_drained_queue() -> Result<()> {
     let (_home, data) = fixture()?;
     let mut queue = Queue::lock(&data, true).await?.unwrap();
