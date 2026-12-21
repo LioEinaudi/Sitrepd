@@ -26,7 +26,7 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `down` | `--port <port>`、`--data-dir <dir>` | 仅停止经校验的受管守护进程 |
 | `uninstall` | `--workspace <dir>`、`--port <port>`、`--data-dir <dir>`、`--dry-run`、`--force`、`--global-skills` | 移除项目 hooks、围栏内的指令、Skill、配置与指针。保留其余内容、备份、守护进程、二进制和 SQLite。仅在传入 `--global-skills` 时移除全局 Skill |
 | `rollback` | `--workspace <dir>`、`--list`、`--dry-run`、`--id <id>` | 仅恢复项目文件，默认使用最新快照。文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚 |
-| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。删除事件库及其 WAL、SHM 文件和可选的[会话库及附属文件](operations.md#会话回溯)，保留分权令牌，绝不自动触发 |
+| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。删除事件库及其 WAL、SHM 文件和可选的[会话库及附属文件](operations.md#会话回溯)，同时清除待送达的简报，保留分权令牌，绝不自动触发 |
 
 ## 备份与 doctor 输出
 

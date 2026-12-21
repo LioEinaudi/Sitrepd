@@ -23,7 +23,10 @@ pub(crate) enum DeliveryOutcome {
 
 impl DeliveryOutcome {
     pub(crate) fn failure(error: &AppError) -> Self {
-        match error.code.as_str() {
+        Self::failure_code(&error.code)
+    }
+    fn failure_code(code: &str) -> Self {
+        match code {
             "DELIVERY_UNCONFIRMED" => Self::Unconfirmed,
             "NOT_SENT"
             | "SERVICE_OFFLINE"
@@ -285,7 +288,7 @@ impl Client {
 fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
     let e = &data["error"];
     if let (Some(code), Some(message)) = (e["code"].as_str(), e["message"].as_str())
-        && !matches!(code, "DELIVERY_UNCONFIRMED" | "NOT_SENT")
+        && DeliveryOutcome::failure_code(code) == DeliveryOutcome::Rejected
         && optional(e, "version", Value::is_u64)
         && !crate::security::unsafe_diagnostic(code)
         && !crate::security::unsafe_diagnostic(message)
@@ -295,6 +298,25 @@ fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
         return error;
     }
     AppError::new(502, "INVALID_RESPONSE", "本地服务返回异常错误信息。")
+}
+
+#[test]
+fn server_errors_cannot_claim_local_delivery_phases() {
+    for code in [
+        "DELIVERY_UNCONFIRMED",
+        "NOT_SENT",
+        "SERVICE_OFFLINE",
+        "SERVICE_UNAVAILABLE",
+        "READ_FAILED",
+        "PENDING_DELIVERY",
+    ] {
+        let error = response_error(
+            hyper::StatusCode::BAD_REQUEST,
+            &serde_json::json!({"error":{"code":code,"message":"invalid"}}),
+        );
+        assert_eq!(error.code, "INVALID_RESPONSE");
+        assert_eq!(DeliveryOutcome::failure(&error), DeliveryOutcome::Rejected);
+    }
 }
 
 // Match the reference client's public projection. Never forward extra server

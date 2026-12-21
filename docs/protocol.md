@@ -243,6 +243,7 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `DISABLED`, `MISSING_BINDING`, `BINDING_CHANGED`, `ENDPOINT_MISMATCH` | Check tracking, the expected task ID, and the port and data directory configured for the project, pointer and adapter. Never guess another task. |
 | `REQUIRES_TERMINAL` | The bound task must end before a `follow-up`. |
 | `SERVICE_OFFLINE`, `SERVICE_UNAVAILABLE`, `INVALID_RESPONSE`, `READ_FAILED` | Verify service health and the configured endpoint. Reads never start a daemon. |
+| `OUTBOX_FULL` | Returned in `error.queue_code` with `queued=false`. Existing entries are preserved. Run `sitrepd flush` and verify task history. |
 | `DELIVERY_UNCONFIRMED` | Tell the host that delivery is uncertain. `report_update` returns `task_id`, `event_id`, and `base_version` inside `error`. `begin_task` returns them at the top level. Check `get_task` before retrying with the same identity and payload. |
 | `UNKNOWN_TOOL` | Check the tool name against the `tools/list` response. |
 
@@ -250,7 +251,7 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 
 Event submissions use up to three identical attempts with a 3-second timeout and 150 ms then 450 ms backoff.
 
-- `not_sent` before lookup fails without queuing.
+- `not_sent` means no event was submitted. A failed service check, a failed version lookup or an unresolved predecessor may prevent submission. No template is queued.
 - `confirmed` returns the unchanged receipt and must not be resent.
 - `confirmed_with_warning` indicates server acceptance with a local sync or session link failure and must not be resent.
 - `rejected` is never queued.

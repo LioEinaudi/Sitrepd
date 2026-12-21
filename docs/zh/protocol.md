@@ -233,6 +233,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | DISABLED、MISSING_BINDING、BINDING_CHANGED、ENDPOINT_MISMATCH | 核对追踪开关、预期任务 ID，以及项目、指针与适配器指定的端口和数据目录。不要猜测其他任务。 |
 | REQUIRES_TERMINAL | 只有绑定任务已结束时才可用 `follow-up`。 |
 | SERVICE_OFFLINE、SERVICE_UNAVAILABLE、INVALID_RESPONSE、READ_FAILED | 核实服务健康状态和端点配置。只读操作不会拉起服务。 |
+| OUTBOX_FULL | `error.queue_code` 表示队列已满，`queued=false`。未覆盖已有记录。使用 `sitrepd flush` 处理队列并核对任务历史。 |
 | DELIVERY_UNCONFIRMED | 向宿主说明送达尚未确认。`report_update` 在 `error` 内返回 `task_id`、`event_id`、`base_version`，`begin_task` 在顶层返回这些字段。先通过 `get_task` 核实，再按原身份和载荷重试。 |
 | UNKNOWN_TOOL | 对照 `tools/list` 的响应核对工具名。 |
 
@@ -240,7 +241,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 事件写入最多执行三次完全相同的请求，单次超时 3 秒，退避间隔依次为 150 ms 与 450 ms。
 
-- 查询前即失败的 `not_sent` 不会入队。
+- `not_sent` 表示事件未提交，例如无法确认服务身份、读取版本失败或有前置简报待处理。不会生成待补报的模板。
 - `confirmed` 返回原样回执，不得重发。
 - `confirmed_with_warning` 表示服务端已确认但本地同步或会话关联失败，同样不得重发。
 - `rejected` 不会入队。

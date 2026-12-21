@@ -26,7 +26,7 @@ Start project onboarding with `sitrepd install-skill --project .`, `sitrepd enab
 | `down` | `--port <port>`, `--data-dir <dir>` | Stops a verified managed daemon only |
 | `uninstall` | `--workspace <dir>`, `--port <port>`, `--data-dir <dir>`, `--dry-run`, `--force`, `--global-skills` | Removes project hooks, fenced instructions, Skills, config, and pointer. Keeps other content, backups, daemon, binary, and SQLite. Removes global Skills only when `--global-skills` is passed |
 | `rollback` | `--workspace <dir>`, `--list`, `--dry-run`, `--id <id>` | Restores project files only, defaulting to the latest snapshot. Refuses all changes if post-change hashes or expected absence mismatch |
-| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes the event database, its WAL and SHM files and any [session database and companions](operations.md#session-traceability), preserving scoped tokens. Never runs automatically |
+| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes the event database, its WAL and SHM files and any [session database and companions](operations.md#session-traceability). Clears queued reports and preserves scoped tokens. Never runs automatically |
 
 ## Backups and doctor output
 
