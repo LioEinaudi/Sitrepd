@@ -10,7 +10,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use ExportError::{InvalidSnapshot, PrivacyBlocked, ServiceUnavailable, TaskRequired};
@@ -94,6 +94,8 @@ pub struct TaskSnapshot {
     pub(super) guard: Arc<Guard>,
     pub(super) index: Index,
     pub(super) policy: HistoricalPolicy,
+    pub(super) summaries: OnceLock<Vec<super::NodeSummary>>,
+    pub(super) segments: OnceLock<Vec<super::selection::StageSegment>>,
 }
 
 pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> {
@@ -124,5 +126,89 @@ pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> 
         guard,
         index,
         policy,
+        summaries: OnceLock::new(),
+        segments: OnceLock::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::{
+        ExportFormat, options,
+        selection::{ContextMode, SelectionRequest, Selector},
+    };
+    use serde_json::json;
+
+    fn fixture() -> TaskSnapshot {
+        let mut events: Vec<Value> = include_str!("../../../demo/project-en.ndjson")
+            .lines()
+            .take(15)
+            .enumerate()
+            .map(|(i, line)| {
+                let mut event: Value = serde_json::from_str(line).unwrap();
+                event["seq"] = (i + 1).into();
+                event
+            })
+            .collect();
+        events[1]["text"] = "read.token".into();
+        events[6]["text"] = "safe\u{202e}text".into();
+        let health =
+            json!({"privacy_policy":"minimal","privacy":{"floor":"minimal","projects":{}}});
+        TaskSnapshot {
+            index: Index::new("docs-move", events).unwrap(),
+            policy: HistoricalPolicy::new(&health, None, None).unwrap(),
+            guard: Arc::new(Guard {
+                client: Client::new(
+                    Endpoint {
+                        port: 0,
+                        data_dir: PathBuf::new(),
+                    },
+                    false,
+                ),
+                workspace: PathBuf::new(),
+                instance: Value::Null,
+                registry: health["privacy"].clone(),
+                local: None,
+            }),
+            summaries: OnceLock::new(),
+            segments: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn typed_and_cli_requests_prepare_identical_snapshot_bound_artifacts() {
+        let snapshot = fixture();
+        assert!(snapshot.nodes()[1].restricted && snapshot.nodes()[1].text.is_none());
+        assert!(
+            !snapshot.nodes()[6]
+                .text
+                .as_ref()
+                .unwrap()
+                .contains('\u{202e}')
+        );
+        assert_eq!(snapshot.segments()[1].ordinal, 2);
+        let args = options(
+            "export",
+            &["--nodes=@e07", "--nodes=7", "--with-context"].map(String::from),
+        )
+        .unwrap();
+        let cli = snapshot
+            .select(&SelectionRequest::parse(&args).unwrap())
+            .unwrap();
+        let typed = snapshot
+            .select(&SelectionRequest {
+                selectors: vec![Selector::Seq(7)],
+                context: ContextMode::Related,
+            })
+            .unwrap();
+        let a = snapshot.prepare_export(&cli, ExportFormat::Json).unwrap();
+        let b = snapshot.prepare_export(&typed, ExportFormat::Json).unwrap();
+        assert_eq!(json!(a.preview()), json!(b.preview()));
+        assert_eq!(a.encoded, b.encoded);
+        assert!(matches!(
+            fixture().prepare_export(&typed, ExportFormat::Json),
+            Err(ExportError::StalePlan)
+        ));
+    }
 }
