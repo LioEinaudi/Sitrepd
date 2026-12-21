@@ -326,6 +326,39 @@ test('opted-in query degrades safely, manual hints never invoke host binaries, a
   assert.ok(!existsSync(join(home, 'invoked')));
 });
 
+test('start forwards a locate-only workspace even when the environment grants queries', async t => {
+  const { cli, json, api, env } = await fixture(t, 'locate', true);
+  env.SITREPD_ALLOW_SESSION_QUERY = '1';
+  await cli('start', 'Check', '--task', task_id, '--event-id', first.event_id, '--next', 'Verify', ...flags);
+  assert.equal((await json('doctor')).session_trace.server, 'enabled (locate only)');
+  const path = links + '?' + new URLSearchParams({ ...first, action: 'query' });
+  assert.equal((await api(path, 'session', undefined, 403)).error.code, 'SESSION_QUERY_DISABLED');
+
+  // Explicit service commands use server grants. The workspace still vetoes the CLI query.
+  await cli('restart', '--session-trace');
+  assert.equal((await api(path, 'session')).status, 'unsupported');
+  await assert.rejects(cli('session', 'query', ...location), /SESSION_QUERY_DISABLED/);
+});
+
+test('begin honors an explicit workspace opt-out despite both server environment grants', async t => {
+  const { cli, json, env, dataDir } = await fixture(t, 'off', true);
+  await cli('enable', '--no-session-trace');
+  env.SITREPD_SESSION_TRACE = env.SITREPD_ALLOW_SESSION_QUERY = '1';
+  assert.equal((await json('begin', 'Check', '--actor', 'lead', '--next', 'Verify')).action, 'created');
+  assert.equal((await json('doctor')).session_trace.server, 'disabled');
+  assert.ok(!existsSync(join(dataDir, 'session.token')));
+  assert.ok(!existsSync(join(dataDir, dbName)));
+});
+
+test('start retains server environment grants when the workspace omits session settings', async t => {
+  const { cli, json, env } = await fixture(t, 'off', true);
+  await cli('enable');
+  env.SITREPD_SESSION_TRACE = env.SITREPD_ALLOW_SESSION_QUERY = '1';
+  await cli('start', 'Check', '--task', task_id, '--event-id', first.event_id, '--next', 'Verify', ...flags);
+  assert.equal((await json('doctor')).session_trace.server, 'enabled (locate + read-query)');
+  assert.equal((await json('session', 'query', ...location)).status, 'unsupported');
+});
+
 test('workspace opt-in bootstraps a managed server and a disabled restart seals retained history', async t => {
   const { cli, json, api, http, dataDir } = await fixture(t, 'query', true);
   assert.ok(!existsSync(dataDir));
@@ -433,4 +466,25 @@ test('restored history invalidates stale links and offline purge includes all pr
   await purge();
   for (const path of [main, ...files]) assert.ok(!existsSync(path));
   assert.ok(existsSync(token));
+});
+
+test('explicit read endpoints use their own credentials and respect workspace restrictions', async t => {
+  const { cli, json, mcp, api, http, home, dataDir, env } = await fixture(t, 'query');
+  await http.report(legacy);
+  await api(links, 'session', { ...first, ...native });
+  const other = join(home, 'other');
+  await cli('enable', '--port', String(await freePort()), '--data-dir', other);
+  const endpoint = ['--port', env.SITREPD_PORT, '--data-dir', dataDir];
+  const list = await json('session', 'list', '--task', task_id, ...endpoint);
+  assert.equal(list.links[0].native_session_id, native.native_session_id);
+  const call = await mcp(true);
+  assert.deepEqual(await call('locate_session', first), list.links[0]);
+  assert.equal((await call('query_session', first)).status, 'unsupported');
+  await cli('enable', '--no-allow-session-query');
+  await assert.rejects(cli('session', 'query', ...location, ...endpoint), /SESSION_QUERY_DISABLED/);
+  await call('query_session', first, 'SESSION_QUERY_DISABLED');
+  await cli('enable', '--no-session-trace');
+  await assert.rejects(cli('session', 'locate', ...location, ...endpoint), /SESSION_TRACE_DISABLED/);
+  await call('locate_session', first, 'SESSION_TRACE_DISABLED');
+  assert.ok(!existsSync(other));
 });

@@ -58,12 +58,22 @@ impl Trace {
         })
     }
 
-    pub fn workspace(config: Option<&Config>, endpoint: &Endpoint) -> Option<Self> {
+    // Reads always require the selected server's own grants. An explicit
+    // workspace restriction applies even to a different CLI or MCP endpoint.
+    pub fn local(config: Option<&Config>) -> Option<Self> {
         let config = config?;
-        if !config.enabled || !config.matches(endpoint) {
+        if !config.enabled {
             return Some(Self::default());
         }
         config.session_trace
+    }
+
+    // Never forward project grants or capture host IDs for another service.
+    pub fn workspace(config: Option<&Config>, endpoint: &Endpoint) -> Option<Self> {
+        if config.is_some_and(|cfg| !cfg.matches(endpoint)) {
+            return Some(Self::default());
+        }
+        Self::local(config)
     }
 
     pub fn health(info: &Value) -> Self {

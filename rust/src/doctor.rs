@@ -205,7 +205,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     };
     let health = info.as_ref().ok().and_then(|i| i.as_ref());
     let (tokens, permissions, legacy) = credentials(&ep.data_dir);
-    let local = Trace::workspace(config.as_ref(), &ep);
+    let local = Trace::local(config.as_ref());
     let server = health.map(Trace::health);
     let trace = local.or(server).unwrap_or_default();
     let session = json!({"state":trace.state(),"server":server.map(Trace::state),

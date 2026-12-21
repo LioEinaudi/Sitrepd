@@ -171,6 +171,10 @@ fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>, trace: Trace) 
         // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         command.creation_flags(0x00000008 | 0x00000200);
     }
+    // Forward only the resolved grants, including explicit workspace denials.
+    command
+        .env_remove("SITREPD_SESSION_TRACE")
+        .env_remove("SITREPD_ALLOW_SESSION_QUERY");
     if trace.enabled {
         command.env("SITREPD_SESSION_TRACE", "1");
         if trace.allow_read_query {
@@ -205,10 +209,10 @@ fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>, trace: Trace) 
 }
 
 pub async fn ensure_daemon(endpoint: &Endpoint) -> Result<Value> {
-    ensure_tracing(endpoint, Trace::default()).await
+    ensure_tracing(endpoint, None).await
 }
 
-pub async fn ensure_tracing(endpoint: &Endpoint, trace: Trace) -> Result<Value> {
+pub async fn ensure_tracing(endpoint: &Endpoint, trace: Option<Trace>) -> Result<Value> {
     ensure_with_stale(endpoint, 1800, None, trace).await
 }
 
@@ -216,7 +220,7 @@ async fn ensure_with_stale(
     endpoint: &Endpoint,
     stale: u64,
     privacy: Option<&str>,
-    trace: Trace,
+    trace: Option<Trace>,
 ) -> Result<Value> {
     if let Some(info) = get_health(endpoint).await? {
         ensure!(
@@ -231,6 +235,10 @@ async fn ensure_with_stale(
             "daemon.json 数据目录不匹配。"
         );
     }
+    let trace = match trace {
+        Some(policy) => policy,
+        None => Trace::server(&Args::default())?,
+    };
     let mut child = launch(endpoint, stale, privacy, trace)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
@@ -596,7 +604,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         if command == "restart" {
             stop(&endpoint, true).await?;
         }
-        let info = ensure_with_stale(&endpoint, stale, policy, trace).await?;
+        let info = ensure_with_stale(&endpoint, stale, policy, Some(trace)).await?;
         ensure!(
             !trace.enabled || Trace::health(&info) == trace,
             "Session policy differs. Use sitrepd restart with the intended flags."

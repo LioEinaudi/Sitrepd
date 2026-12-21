@@ -101,7 +101,7 @@ pub async fn tool(client: &Client, query: bool, args: Value) -> Result<Value, Ap
     let config = workspace::tracking_root(None)
         .and_then(|root| project::read(&root))
         .map_err(|_| invalid())?;
-    if let Some(trace) = Trace::workspace(config.as_ref(), &client.endpoint) {
+    if let Some(trace) = Trace::local(config.as_ref()) {
         trace.authorize(action)?;
     }
     Lookup {
@@ -143,7 +143,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         None
     };
     let ep = project::endpoint(&opts, config.as_ref(), pointer.as_ref())?;
-    if let Some(trace) = Trace::workspace(config.as_ref(), &ep) {
+    if let Some(trace) = Trace::local(config.as_ref()) {
         trace.authorize(action)?;
     }
     let task = opts

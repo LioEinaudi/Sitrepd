@@ -536,7 +536,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         raw = parse_event(&raw)?;
         let config = crate::project::read(&workspace::root(ws)?)?;
         let trace = crate::session::Trace::workspace(config.as_ref(), &client.endpoint);
-        let health = daemon::ensure_tracing(&client.endpoint, trace.unwrap_or_default()).await?;
+        let health = daemon::ensure_tracing(&client.endpoint, trace).await?;
         native = crate::session::capture(&opts, trace, &health)?;
         if !opts.has("project") {
             let mut project = config

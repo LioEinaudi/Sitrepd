@@ -337,8 +337,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
     let reporting = match service {
         Service::Cli(opts) => {
             let trace = crate::session::Trace::workspace(config.as_ref(), &client.endpoint);
-            let health =
-                daemon::ensure_tracing(&client.endpoint, trace.unwrap_or_default()).await?;
+            let health = daemon::ensure_tracing(&client.endpoint, trace).await?;
             Some((opts, trace, health))
         }
         Service::Mcp(_) => {
