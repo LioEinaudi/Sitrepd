@@ -110,7 +110,11 @@ export class Minimap {
     const { tiles, bounds } = scene;
     this.markers.clear();
     this.scene.replaceChildren();
-    if (!tiles.size) return this.sync();
+    if (!tiles.size) {
+      this.left = this.top = 0;
+      this.scale = 1;
+      return this.sync();
+    }
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
     this.left = (width - bounds.width * this.scale) / 2;
     this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;

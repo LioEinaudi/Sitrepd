@@ -31,6 +31,20 @@ Look for the fuchsia wrench labeled **Method**. In the inspector, select a metho
 
 Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues, methods, results and decisions in either view. Switching views leaves the stored history and read cursor unchanged.
 
+## Timeline replay
+
+Choose **Replay** in L2 to start at the first report. Select a stage and choose **Replay from this stage** to start at its first root, or choose **Replay from here** in the L3 Node Inspector. Each starting point includes all earlier reports. Playback continues across all agents in server sequence order.
+
+At #7, the canvas, inspector and module histories show only what reports #1–7 revealed. Replay temporarily uses **Full** history and reserves space for branches so nodes stay in place. Opening the inspector pauses playback. You can navigate up to the current report.
+
+- Press `Space` to play or pause, `,` to step back and `.` to step forward. Drag the slider to pause and seek. Play at the end rewinds.
+- Pan, zoom or use the minimap to stop following. Resume or recenter to follow again. On phones, open **⋯** for pacing, idle skipping and recentering.
+- **Event order** defaults to 900 ms per report at 1×. **Real time** uses gaps between server receipts. **Skip idle** compresses gaps over 10 seconds to 700 ms by default. Both modes support 0.5×, 1×, 2× and 4× after compression. A gap alone says nothing about agent activity.
+
+Polling continues. Playback stops at the last report available on entry. **+N live** shows arrivals alongside the live total. **Return to Live** (**Live** on mobile) restores your view preference and shows the latest reports.
+
+Browser replay never marks reports read, sends writes, reruns agents or changes SQLite. The separate CLI command `sitrepd replay` submits events.
+
 ## Stages, Durations & Live Polling
 
 - **Stages & Durations** — Stage frames group consecutive main events by `subtopic`, falling back to legacy `session`, then the default stage (`默认阶段`). An unnamed stage and an adjacent explicit `默认阶段` share a frame. Branches stay in their parent's frame, even after the main task moves on. Parentless `subagent` reports join the current frame. Both keep their own `subtopic`. Each dashed frame shows a name and time range. Non-overlapping branches reuse lanes. The browser shows server receipt times in local time, including years across calendar boundaries and seconds in the Node Inspector. `⏱` measures time from a `problem` or dispatch node to its `resolve` or latest branch event.

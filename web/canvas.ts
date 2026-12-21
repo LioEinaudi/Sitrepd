@@ -132,7 +132,10 @@ export class TreeCanvas {
   showReplayCursor(cursor: number, entering = false) {
     const replay = this.replay!;
     const inspected = this.inspector.dataset.eventId;
-    if (inspected && this.tree.nodes.get(inspected)!.event.seq > cursor) this.closeInspector();
+    if (inspected && this.tree.nodes.get(inspected)!.event.seq > cursor) {
+      this.camera.stop();
+      this.closeInspector();
+    }
     if (replay.compact !== narrow.matches) {
       replay.compact = narrow.matches;
       replay.plan = createReplayPlan(this.events, this.read, replay.compact);
@@ -161,6 +164,7 @@ export class TreeCanvas {
   followReplay(center = false) {
     if (!this.replay) return;
     this.replay.follow = true;
+    byId('subtopics').querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
     this.target = 'manual';
     this.closeInspector();
     const head = this.events[this.replay.cursor - 1];
@@ -180,6 +184,7 @@ export class TreeCanvas {
     this.scene = layoutTree(this.tree);
     this.bounds = this.scene.bounds;
     this.minimap.draw(this.scene);
+    this.camera.flyTo(0, 0, 1, false);
     for (const id of ['tiles', 'links', 'frames', 'subtopics']) byId(id).replaceChildren();
   }
 
@@ -416,7 +421,8 @@ export class TreeCanvas {
       x: innerWidth < 640 ? 8 : 44, y: innerWidth < 760 ? 110 : 82, width: 0, height: 0,
     };
     viewport.width = innerWidth - 2 * viewport.x;
-    viewport.height = Math.max(70, innerHeight - viewport.y - 82 - (this.replay ? byId('transport').offsetHeight + 14 : 0));
+    const bottom = this.replay ? byId('transport').getBoundingClientRect().top - 12 : innerHeight - 82;
+    viewport.height = Math.max(70, bottom - viewport.y);
     return viewport;
   }
 
@@ -466,13 +472,15 @@ export class TreeCanvas {
   }
 
   inspect = (id: string) => {
+    // A pending drag can commit synchronously while pausing. Resolve the
+    // inspection target only after that projection is current.
+    this.replay?.pause();
     const node = this.tree.nodes.get(id);
     if (!node) return;
     this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
     if (this.replay) {
-      this.replay.pause();
       this.replay.follow = false;
       this.renderInspector(id, 0);
       this.patchReplay();

@@ -54,6 +54,7 @@ Sitrepd ships as a single Rust executable with an embedded web UI that turns exp
 ## Key Features
 
 - **Three-level visual history** — Zoom from the **L1 Project Task Map** (linked tasks) into the **L2 Execution Canvas** (stages, branches, merges) and open the **L3 Node Inspector** for details, self-reported file paths, and verification evidence.
+- **[Read-only timeline replay](docs/canvas.md#timeline-replay)** — Step through agent reports in server sequence order or play them back using recorded receipt times.
 - **Decision & dead-end tracking** — Branch competing approaches from a `problem` node. Discarded paths remain visible as `dropped`; verified fixes close the issue with `resolve` and re-test `evidence`.
 - **Cross-session handoff** — `sitrepd resume --compact` and MCP `get_handoff` prioritize blockers, decisions, verified fixes and next steps within 14,000 UTF-16 code units.
 - **Condensed view** — L2 groups repeated updates and previews the latest title. Click to expand a group or switch to **Full** to see every event.
