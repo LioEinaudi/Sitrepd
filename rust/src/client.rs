@@ -16,6 +16,14 @@ pub struct Client {
     auto_start: bool,
 }
 
+/// An authenticated snapshot. Older services may omit the freshness clock.
+pub struct TaskIndex {
+    pub tasks: Vec<Value>,
+    pub server_time: Option<i64>,
+    pub stale_seconds: Option<u64>,
+    pub instance: Option<String>,
+}
+
 impl Client {
     pub fn new(endpoint: Endpoint, auto_start: bool) -> Self {
         Self {
@@ -57,7 +65,7 @@ impl Client {
             )),
         }
     }
-    pub async fn list(&self) -> Result<Value, AppError> {
+    pub async fn index(&self) -> Result<TaskIndex, AppError> {
         let mut index = self
             .request("/api/tasks", None, |v| {
                 v["tasks"]
@@ -65,14 +73,28 @@ impl Client {
                     .is_some_and(|rows| rows.iter().all(valid_row))
             })
             .await?;
-        let mut rows = index["tasks"].take();
-        for row in rows.as_array_mut().expect("validated index") {
+        let tasks = std::mem::take(index["tasks"].as_array_mut().expect("validated index"));
+        let mut snapshot = TaskIndex {
+            tasks,
+            server_time: index["server_time"]
+                .as_i64()
+                .filter(|&t| t >= 0 && chrono::DateTime::from_timestamp_millis(t).is_some()),
+            stale_seconds: safe_integer(&index["stale_seconds"]).filter(|&s| s > 0),
+            instance: index["instance"].as_str().map(str::to_owned),
+        };
+        for row in &mut snapshot.tasks {
             project(
                 row,
                 &["next", "evidence", "open_problems", "closed_problems"],
             );
+            if !row["updated_at"].is_string() {
+                row["updated_at"] = Value::Null;
+            }
         }
-        Ok(rows)
+        Ok(snapshot)
+    }
+    pub async fn list(&self) -> Result<Value, AppError> {
+        Ok(Value::Array(self.index().await?.tasks))
     }
     pub async fn get(&self, id: &str, after: Option<u64>) -> Result<Value, AppError> {
         if !valid_id(id) {
@@ -278,7 +300,7 @@ fn number(v: &Value) -> bool {
 }
 
 fn common(v: &Value) -> bool {
-    strings(v, &["task_id", "actor", "goal", "updated_at", "started_at"])
+    strings(v, &["task_id", "actor", "goal", "started_at"])
         && matches!(
             v["status"].as_str(),
             Some("running" | "waiting" | "done" | "failed" | "cancelled")
@@ -299,6 +321,7 @@ fn valid_row(v: &Value) -> bool {
 }
 fn valid_task(v: &Value) -> bool {
     common(v)
+        && v["updated_at"].is_string()
         && v.get("next").is_some_and(nullable_string)
         && v["events"].is_array()
         && v["last_event"].is_object()
