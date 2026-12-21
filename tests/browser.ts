@@ -88,9 +88,9 @@ async function setup(t: TestContext, staleSeconds = 1800, demo = true) {
       assert.equal(ack.isError, false, JSON.stringify(ack.structuredContent));
     }
   }
-  async function replay(flag: '--from' | '--to', line: number) {
+  async function replay(file: string, ...range: [] | ['--from' | '--to', number]) {
     await promisify(execFile)(executable, [
-      'replay', 'demo/fusion.ndjson', flag, String(line), '--port', String(port), '--data-dir', dataDir,
+      'replay', file, ...range.map(String), '--port', String(port), '--data-dir', dataDir,
     ], { windowsHide: true, timeout: 15_000, env: {
       HOME: dataDir, USERPROFILE: dataDir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     } });
@@ -473,7 +473,7 @@ test('深链接优先选中指定任务并展示全图，切换任务替换 URL 
 
 test('CLI 续播 v14 → v15，阶段内并列试错与派发，舍弃断头、采纳合流，无捷径或重叠', async t => {
   const { newPage, replay } = await setup(t);
-  await replay('--to', 14);
+  await replay('demo/fusion.ndjson', '--to', 14);
   const page = await newPage();
   await unread(page, 14);
   await checkViewport(page);
@@ -484,7 +484,7 @@ test('CLI 续播 v14 → v15，阶段内并列试错与派发，舍弃断头、�
   assert.equal(await page.locator('#links .merge').count(), 1);
   assert.equal(await edge(page, 'e07', 'e08').count(), 1);
   assert.equal(await page.locator('#links path[data-to="e15"]').count(), 0);
-  await replay('--from', 15);
+  await replay('demo/fusion.ndjson', '--from', 15);
   await unread(page, 15);
   await checkTree(page);
   assert.match(await moduleButton(page, 'problems').innerText(), /0\s*\/\s*1/);
@@ -504,6 +504,80 @@ test('CLI 续播 v14 → v15，阶段内并列试错与派发，舍弃断头、�
     }), '窄屏节点重叠 ' + width);
   }
 });
+
+for (const width of [1440, 320]) {
+  test(`方法回放 · ${width}px 精简与聚焦保留不同方法、实测结果和跳转`, async t => {
+    const { newPage, replay, submit } = await setup(t);
+    const file = 'demo/method.ndjson';
+    const [start] = fixture(file);
+    await replay(file);
+    const touch = width === 320;
+    const page = await newPage(width, touch);
+    const activate = (item: Locator) => touch ? item.tap() : item.click();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await unread(page, 7);
+    await checkViewport(page);
+    assert.equal(await page.locator('#view-mode [data-mode=condensed]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#tiles .node').count(), 7);
+    assert.match(await moduleButton(page, 'decisions').innerText(), /0/);
+    const spot = page.locator('#spotlight');
+    assert.match((await spot.getAttribute('aria-label'))!, /方法/);
+    assert.equal(await node(page, 'm1').locator('.type').textContent(), '方法');
+    assert.equal(await node(page, 'r1').locator('.type').textContent(), '结果');
+    assert.ok((await box(node(page, 'm1'))).bottom < (await box(node(page, 'm2'))).y);
+    for (const [id, result, outcome] of [['m1', 'r1', 'dropped'], ['m2', 'r2', 'adopted']]) {
+      const method = node(page, id);
+      assert.equal(await method.locator('.branch-toggle, .outcome').count(), 0);
+      assert.ok(await node(page, result).locator(`.outcome[data-outcome=${outcome}]`).isVisible());
+      assert.ok((await box(method)).right < (await box(node(page, result))).x);
+      assert.match((await edge(page, 'p1', id).getAttribute('class'))!, /fork/);
+      assert.match((await edge(page, id, result).getAttribute('class'))!, /step/);
+      if (touch) {
+        await lod(page, 'far');
+        assert.equal(await method.locator('.node-short').innerText(), await method.locator('.node-title').textContent());
+      }
+    }
+
+    // An independent investigation has a measurement but no disposition yet.
+    const base = { v: 1, task_id: start.task_id, actor: start.actor, subtopic: start.subtopic, next: 'Retest' } as const;
+    await submit(
+      { ...base, type: 'progress', base_version: 7, event_id: 'dispatch', text: 'Check cold starts' },
+      { ...base, type: 'method', base_version: 8, event_id: 'cold', parent_id: 'dispatch', text: 'Flush the cache' },
+      { ...base, type: 'progress', base_version: 9, event_id: 'sample', parent_id: 'cold', text: 'Cold p95 is 380 ms' });
+    await unread(page, 10);
+    assert.equal(await node(page, 'sample').getAttribute('data-outcome'), null);
+    assert.equal(await node(page, 'sample').locator('.type').textContent(), '结果');
+    await activate(page.locator('#lang-toggle'));
+    assert.match((await spot.getAttribute('aria-label'))!, /methods/);
+    await activate(spot);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.node[data-type=start]')!).opacity === '0.24');
+    const opacity = (item: Locator) => item.evaluate(el => getComputedStyle(el).opacity);
+    for (const [colorScheme, rgb] of [['light', 'rgb(162, 28, 175)'], ['dark', 'rgb(232, 121, 249)']] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+      await page.locator(`html[data-theme=${colorScheme}]`).waitFor();
+      const colors = await node(page, 'm2').locator('.point, .type').evaluateAll(els => els.map(el => getComputedStyle(el).color));
+      assert.deepEqual(colors, [rgb, rgb]);
+      assert.equal(await opacity(edge(page, 'r2', 'fix')), '1');
+      for (const [root, method, result] of [['p1', 'm1', 'r1'], ['p1', 'm2', 'r2'], ['dispatch', 'cold', 'sample']]) {
+        for (const item of [node(page, method), node(page, result), edge(page, root, method), edge(page, method, result)]) {
+          assert.equal(await opacity(item), '1', String(item));
+        }
+      }
+    }
+
+    await activate(node(page, 'p1').locator('.node-open'));
+    const problem = await inspector(page, 'p1');
+    assert.deepEqual(await problem.locator('.evolution-step .step-type').allTextContents(), ['Method', 'Method']);
+    await activate(problem.locator('.branch-result[data-jump=r2]'));
+    const result = await inspector(page, 'r2');
+    assert.equal(await result.locator('.archive-head .tag').innerText(), 'Result');
+    await activate(result.locator('.lineage [data-jump=m2]'));
+    const method = await inspector(page, 'm2');
+    assert.equal(await method.locator('.archive-head .tag').innerText(), 'Method');
+    await activate(method.locator('.evolution-step[data-jump=r2]'));
+    await inspector(page, 'r2');
+  });
+}
 
 test('跨年时节点和阶段带年份，已修复与排障中的耗时均按接收时间计算', async t => {
   const { newPage, submit, approve } = await setup(t);

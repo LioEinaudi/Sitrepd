@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import type { ReportEvent } from '../web/types.js';
@@ -44,6 +44,29 @@ async function fixture(t: TestContext) {
   await add('start', 'start', goal, { project: '帮助中心' });
   return { cli, invoke, resume, add, url: client.dashboard('release') };
 }
+
+test('standalone method replay keeps both paths and counts only the accepted result and fix', async t => {
+  const { invoke } = await fixture(t);
+  const file = resolve('demo/method.ndjson');
+  const reports = (await readFile(file, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const id = 'method-latency';
+  await invoke('replay', file);
+  const brief = JSON.parse(await invoke('resume', id, '--compact', '--json'));
+  const ids = (rows: { event_id: string }[]) => rows.map(row => row.event_id);
+  assert.deepEqual(ids(brief.recent), ['r2', 'fix']);
+  assert.deepEqual(ids(brief.recent[0].context), ['p1', 'm2']);
+  assert.deepEqual(ids(brief.dropped), ['r1']);
+  assert.deepEqual(ids(brief.dropped[0].context), ['p1', 'm1']);
+  assert.deepEqual(ids(brief.resolved_problems), ['fix']);
+  assert.equal(brief.resolved_problems[0].reference.event_id, 'p1');
+  assert.deepEqual(brief.key_decisions, []);
+  assert.deepEqual(brief.open_problems, []);
+  assert.equal(brief.stage_summary.length, 1);
+  assert.partialDeepStrictEqual(brief.stage_summary[0], { progress_count: 2, resolved_count: 1 });
+  const full = JSON.parse(await invoke('resume', id, '--full', '--json'));
+  assert.equal(full.events.length, 7);
+  for (const [i, report] of reports.entries()) assert.partialDeepStrictEqual(full.events[i], report);
+});
 
 test('compact shows arriving branch work while the answer command still targets the original ask', async t => {
   const { add, invoke, resume } = await fixture(t);
