@@ -179,10 +179,19 @@ pub(crate) fn open_regular(path: &Path) -> Result<Option<fs::File>> {
     Ok(Some(f))
 }
 
-pub(crate) fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    publish_with(path, bytes, replace, &tempfile::Builder::new())
+}
+
+pub(crate) fn publish_with(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    builder: &tempfile::Builder<'_, '_>,
+) -> Result<()> {
     let parent = path.parent().context("missing parent")?;
     verify_dir(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = builder.tempfile_in(parent)?;
     #[cfg(windows)]
     super::windows::verify(file.as_file(), false)?;
     file.write_all(bytes)?;

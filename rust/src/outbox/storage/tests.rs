@@ -27,6 +27,47 @@ fn report(id: usize) -> Entry {
 }
 
 #[tokio::test]
+async fn interrupted_publication_is_never_replayed_and_only_writers_collect_it() -> Result<()> {
+    let (_home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    queue.insert(report(1))?;
+    let dir = queue.dir.clone();
+    let leftover = || -> Result<PathBuf> {
+        let mut file = tempfile::Builder::new()
+            .prefix(".pending-")
+            .rand_bytes(16)
+            .tempfile_in(&dir)?;
+        std::io::Write::write_all(&mut file, b"{")?;
+        Ok(file.keep()?.1)
+    };
+    let stage = leftover()?;
+    drop(queue);
+    assert_eq!(Queue::inspect(&data)?.unwrap().records.len(), 1);
+    super::super::purge(&data, true, async || Ok(())).await?;
+    assert!(stage.exists());
+    let mut queue = Queue::lock(&data, false).await?.unwrap();
+    assert!(!stage.exists());
+    queue.insert(report(2))?;
+    assert_eq!(queue.records.len(), 2);
+    let stage = leftover()?;
+    drop(queue);
+    let alias = data.join("alias");
+    fs::hard_link(&stage, &alias)?;
+    assert!(Queue::lock(&data, false).await.is_err());
+    assert!(stage.exists());
+    fs::remove_file(alias)?;
+    let unknown = dir.join(".pending-other");
+    fs::write(&unknown, [])?;
+    assert!(Queue::lock(&data, false).await.is_err());
+    assert!(unknown.exists() && stage.exists());
+    fs::remove_file(unknown)?;
+    super::super::purge(&data, false, async || Ok(())).await?;
+    assert!(!stage.exists());
+    assert!(Queue::inspect(&data)?.unwrap().records.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn clock_rollback_keeps_the_original_deadline_and_defers_dispatch() -> Result<()> {
     use crate::{client::Client, config::Endpoint, outbox};
     let (home, data) = fixture()?;

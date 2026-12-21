@@ -19,6 +19,20 @@ mod tests;
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RECORD: usize = 20 * 1024;
+const STAGE_PREFIX: &str = ".pending-";
+const STAGE_RANDOM: usize = 16;
+
+fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    auth::publish_with(
+        path,
+        bytes,
+        replace,
+        tempfile::Builder::new()
+            .prefix(STAGE_PREFIX)
+            .rand_bytes(STAGE_RANDOM),
+    )
+}
+
 // A later rebase can add 15 digits to base_version, and replacing null
 // with the longest quoted blocking reason adds 17 bytes. Reserve space
 // for every accepted entry, even if they all need both changes.
@@ -37,6 +51,7 @@ pub(crate) struct Queue {
     dir: PathBuf,
     pub(super) records: Vec<Record>,
     bytes: usize,
+    interrupted: bool,
 }
 
 fn validate(dir: &Path) -> Result<()> {
@@ -80,7 +95,7 @@ impl Queue {
         let guard = auth::open_regular(&path)?.context("missing guard")?;
         guard.try_lock_shared()?;
         same_handle(&path, &guard)?;
-        Self::load(dir, guard).map(Some)
+        Self::load(dir, guard, false).map(Some)
     }
 
     pub(super) async fn lock(data: &Path, create: bool) -> Result<Option<Self>> {
@@ -100,27 +115,40 @@ impl Queue {
         for _ in 0..500 {
             if let Some(guard) = workspace::try_guard(&path)? {
                 same_handle(&path, &guard)?;
-                return Self::load(dir, guard).map(Some);
+                return Self::load(dir, guard, true).map(Some);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         bail!("OUTBOX_BUSY")
     }
 
-    fn load(dir: PathBuf, guard: File) -> Result<Self> {
+    fn load(dir: PathBuf, guard: File, exclusive: bool) -> Result<Self> {
         let mut bytes = 0;
         let mut records = Vec::new();
+        let mut stage = None;
         for item in fs::read_dir(&dir)? {
             let path = item?.path();
-            if path.file_name().is_some_and(|s| s == "guard") {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("invalid entry name")?;
+            if name == "guard" {
                 continue;
             }
-            ensure!(
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .and_then(|s| s.strip_suffix(".json"))
-                    .is_some_and(|s| auth::hex(s, 32))
-            );
+            // The exclusive guard permits at most one unfinished publish.
+            // Never parse an unpublished body, even if it looks complete.
+            if let Some(random) = name.strip_prefix(STAGE_PREFIX) {
+                ensure!(
+                    stage.is_none()
+                        && random.len() == STAGE_RANDOM
+                        && random.bytes().all(|b| b.is_ascii_alphanumeric())
+                );
+                let file = auth::open_regular(&path)?.context("missing staging file")?;
+                ensure!(file.metadata()?.len() <= MAX_RECORD as u64);
+                stage = Some((path, file));
+                continue;
+            }
+            ensure!(name.strip_suffix(".json").is_some_and(|s| auth::hex(s, 32)));
             ensure!(records.len() < MAX_ENTRIES);
             let file = auth::open_regular(&path)?.context("missing entry")?;
             let mut raw = Vec::new();
@@ -141,12 +169,19 @@ impl Queue {
                 .windows(2)
                 .all(|r| r[0].entry.order < r[1].entry.order)
         );
-        Ok(Self {
+        let queue = Self {
             dir,
             guard,
             records,
             bytes,
-        })
+            interrupted: stage.is_some(),
+        };
+        if exclusive && let Some((path, file)) = stage {
+            queue.check()?;
+            same_handle(&path, &file)?;
+            fs::remove_file(path)?;
+        }
+        Ok(queue)
     }
 
     fn check(&self) -> Result<()> {
@@ -204,7 +239,7 @@ impl Queue {
         let path = self
             .dir
             .join(format!("{:032x}.json", rand::random::<u128>()));
-        auth::publish(&path, &raw, false)?;
+        publish(&path, &raw, false)?;
         self.bytes += raw.len();
         self.records.push(Record {
             path,
@@ -222,7 +257,7 @@ impl Queue {
         let size = self.bytes - r.bytes + raw.len();
         ensure!(raw.len() <= MAX_RECORD && size <= MAX_BYTES, Full);
         ensure!(auth::open_regular(&r.path)?.is_some());
-        auth::publish(&r.path, &raw, true)?;
+        publish(&r.path, &raw, true)?;
         self.bytes = size;
         r.bytes = raw.len();
         r.entry = entry;
@@ -240,6 +275,12 @@ impl Queue {
     }
 
     pub(crate) fn purge(&mut self, dry: bool) -> Result<()> {
+        if self.interrupted {
+            println!(
+                "{} interrupted outbox publication",
+                if dry { "[dry-run] delete" } else { "Deleted" }
+            );
+        }
         if !self.records.is_empty() {
             let count = self.records.len();
             if !dry {
