@@ -1,4 +1,5 @@
-import type { EventTree, ProgressCluster, Segment, TreeNode } from './tree.js';
+import { replayTree, type EventTree, type ProgressCluster, type Segment, type TreeNode } from './tree.js';
+import type { StoredEvent } from './types.js';
 
 export type Box = { x: number; y: number; width: number; height: number };
 export type Tile = Box & { node: TreeNode };
@@ -59,6 +60,11 @@ function assignInlets(group: Edge[], center: number, spine: boolean) {
 
 export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Set(), narrow = false,
     anchor?: Tile, clusters?: ReadonlyMap<string, ProgressCluster>) {
+  return placeTree(tree, folded, narrow, anchor, clusters);
+}
+
+function placeTree(tree: EventTree, folded: ReadonlySet<string>, narrow: boolean,
+    anchor?: Tile, clusters?: ReadonlyMap<string, ProgressCluster>, spineAt?: Uint32Array) {
   const { width, height, gap, fork, rowGap, pad, head, foot, gutter } = narrow ? compact : desktop;
   const pitch = height + rowGap;
   const tiles = new Map<string, Tile>();
@@ -101,7 +107,13 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
     }
     t.parent.lanes += t.lanes;
     const { node } = t.tile;
-    if (!node.children.length && node.outcome === 'adopted') t.merge = downstream;
+    // Adoption belongs to the source event itself (including the default
+    // for resolve). A later decision cannot adopt a previous event in v1.
+    // A source can be a leaf at the next root and gain a child later.
+    if (node.outcome === 'adopted' && downstream &&
+        (!node.children.length || (spineAt && node.children[0].event.seq > downstream.tile.node.event.seq))) {
+      t.merge = downstream;
+    }
   }
 
   // Each stage starts beyond the previous interval and can reuse the full
@@ -153,7 +165,15 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
     // An unfinished or entirely dropped group still needs its main route.
     // Run it above the lanes to avoid crossing the middle child of an odd fan.
     const next = stages[i + 1]?.tracks[0];
-    if (next && !stage.tracks.some(t => t.merge === next)) {
+    if (next) {
+      // Only merges to the immediately following root replace its spine.
+      // It reappears after the last of those sources gains a child.
+      let start = next.tile.node.event.seq;
+      for (const t of stage.tracks) {
+        if (t.merge === next) start = Math.max(start, t.tile.node.children[0]?.event.seq ?? Infinity);
+      }
+      if (start === Infinity) continue;
+      if (spineAt) spineAt[next.tile.node.event.seq] = start;
       const edge: Edge = { from: root.tile, to: next.tile, kind: 'spine' };
       if (stage.tracks.length > 1) {
         edge.via = center - (root.lanes - 1) * pitch / 2 - rowGap / 4;
@@ -179,6 +199,100 @@ export function layoutTree(tree: EventTree, folded: ReadonlySet<string> = new Se
   return { tiles, frames, edges, bounds };
 }
 
+function reserveScene(tree: EventTree, narrow: boolean) {
+  const { pad, head, foot, rowGap } = narrow ? compact : desktop;
+  const spineAt = new Uint32Array(tree.nodes.size + 1);
+  const plan = placeTree(tree, new Set(), narrow, undefined, undefined, spineAt);
+  const ordered = Array.from(plan.tiles.values());
+  const root = new Uint32Array(ordered.length + 1);
+  const top = new Float64Array(root.length);
+  for (const { node } of ordered) {
+    root[node.event.seq] = node.parent ? root[node.parent.event.seq] : node.event.seq;
+  }
+  const { tiles, bounds } = plan;
+  const frames: Frame[] = [], edges: Edge[] = [];
+  const scene = { tiles, bounds, frames, edges };
+
+  return (cursor: number) => {
+    while (tiles.size > cursor) tiles.delete(ordered[tiles.size - 1].node.event.event_id);
+    while (tiles.size < cursor) {
+      const tile = ordered[tiles.size];
+      tiles.set(tile.node.event.event_id, tile);
+    }
+
+    // A late report can extend a previously visited frame. Keep placement
+    // fixed but derive its extents solely from currently revealed tiles.
+    let min = Infinity, max = -Infinity;
+    bounds.width = 0;
+    frames.length = tree.segments.length;
+    for (let i = 0; i < cursor; i++) {
+      const tile = ordered[i];
+      const { node } = tile, { segment } = node;
+      const first = node === segment.nodes[0];
+      const frame = frames[segment.index] = plan.frames[segment.index];
+      const right = tile.x + tile.width + pad;
+      const bottom = tile.y + tile.height + foot;
+      const end = first ? bottom : Math.max(bottom, frame.y + frame.height);
+      frame.width = Math.max(first ? 0 : frame.width, right - frame.x);
+      frame.y = first ? tile.y - head : Math.min(tile.y - head, frame.y);
+      frame.height = end - frame.y;
+      min = Math.min(min, frame.y);
+      max = Math.max(max, bottom);
+      bounds.width = Math.max(bounds.width, right);
+      const group = root[node.event.seq];
+      top[group] = node.parent ? Math.min(top[group], tile.y) : tile.y;
+    }
+
+    let count = 0;
+    for (const edge of plan.edges) {
+      const target = edge.to.node.event.seq;
+      if (target > cursor) continue;
+      const source = edge.from.node;
+      if (edge.kind === 'spine') {
+        if (spineAt[target] > cursor) continue;
+        edge.via = source.children.length ? top[source.event.seq] - rowGap / 4 : undefined;
+      } else if (edge.kind === 'merge') {
+        if (source.outcome !== 'adopted' || source.children.length) continue;
+      } else {
+        edge.kind = source.children.length > 1 ? 'fork' : 'step';
+      }
+      if (edge.via !== undefined) {
+        min = Math.min(min, edge.via - 4);
+        max = Math.max(max, edge.via + 4);
+      }
+      edges[count++] = edge;
+    }
+    edges.length = count;
+    bounds.y = min;
+    bounds.height = max - min;
+    return scene;
+  };
+}
+
+// The returned tree and scene are borrowed until the next call to at().
+export function createReplayPlan(events: StoredEvent[], read: number, narrow: boolean) {
+  let through = events.length;
+  let index = replayTree(events, read, through);
+  const changes: number[] = [];
+  for (const node of index.tree.nodes.values()) {
+    if (node.related) changes.push(node.parent!.closure!.seq);
+  }
+  let render: ReturnType<typeof reserveScene> | undefined;
+  return {
+    at(cursor: number) {
+      if (!Number.isInteger(cursor) || cursor < 1 || cursor > events.length) throw new RangeError('Invalid replay cursor');
+      if (changes.some(seq => (seq <= cursor) !== (seq <= through))) {
+        through = cursor;
+        index = replayTree(events, read, through);
+        render = undefined;
+      }
+      render ??= reserveScene(index.tree, narrow);
+      index.reveal(cursor);
+      return { tree: index.tree, scene: render(cursor) };
+    },
+  };
+}
+
 export function curve({ from, to, kind, via, inlet = .5, exit }: Edge) {
   const x = from.x + from.width, y = from.y + from.height / 2;
   const end = to.x, target = to.y + to.height * inlet;
@@ -192,12 +306,12 @@ export function curve({ from, to, kind, via, inlet = .5, exit }: Edge) {
       ` C ${turn + bend} ${y}, ${turn + bend} ${via}, ${turn + gap} ${via} H ${end - gap}` +
       ` C ${end - bend} ${via}, ${end - bend} ${target}, ${end} ${target}`;
   }
-  if (kind === 'step' || kind === 'spine') return path + ` H ${end}`;
+  if ((kind === 'step' || kind === 'spine') && y === target) return path + ` H ${end}`;
 
   // Turn beside the source on fan-out and beside the destination on fan-in.
   // Short lanes run horizontally through their own spare space.
   const span = Math.min(fork, end - x);
-  const left = kind === 'fork' ? x : end - span;
+  const left = kind === 'merge' ? end - span : x;
   const mid = left + span / 2;
   const right = left + span;
   return path + (left > x ? ` H ${left}` : '') +

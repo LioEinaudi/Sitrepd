@@ -57,6 +57,7 @@ pub fn find(path: &str) -> Option<Asset> {
                 "registry",
                 "requests",
                 "tiles",
+                "timeline",
                 "timing",
                 "topic-rail",
                 "tree",

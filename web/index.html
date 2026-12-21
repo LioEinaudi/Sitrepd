@@ -119,6 +119,8 @@
         <button data-mode="condensed" data-zh="精简" aria-pressed="true" aria-controls="tiles">Condensed</button>
         <button data-mode="full" data-zh="完整" aria-pressed="false" aria-controls="tiles">Full</button>
       </div>
+      <button id="replay" class="pill" aria-label="Replay" title="Replay" data-label-zh="回放" hidden><span data-zh="回放">Replay</span></button>
+      <button id="replay-stage" class="pill" aria-label="Replay from this stage" title="Replay from this stage" data-label-zh="从此阶段回放" hidden><span data-zh="从此阶段回放">Replay from this stage</span></button>
       <div id="topic-rail" class="pill">
         <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
         <div id="subtopics" aria-label="Jump to stage" data-label-zh="阶段跳转" hidden></div>
@@ -135,6 +137,34 @@
       <button id="camera-toggle" aria-expanded="true" aria-label="Collapse camera controls" title="Collapse camera controls"></button>
     </div>
   </div>
+
+  <section id="transport" class="floating" hidden></section>
+  <template id="transport-controls">
+    <div class="line transport-info">
+      <b id="replay-label"></b>
+      <span id="replay-count" class="mono"></span>
+      <time id="replay-time"></time>
+      <span id="replay-live" hidden></span>
+      <button id="replay-return"></button>
+    </div>
+    <div class="line transport-controls">
+      <button id="replay-prev"></button>
+      <button id="replay-play" class="primary"></button>
+      <button id="replay-next"></button>
+      <input type="range" id="replay-range" min="1" step="1">
+      <select id="replay-speed">
+        <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+        <option value="2">2×</option><option value="4">4×</option>
+      </select>
+      <button id="replay-more" aria-expanded="false" aria-controls="replay-options">⋯</button>
+      <div class="line" id="replay-options">
+        <select id="replay-pacing"><option value="event"></option><option value="realtime"></option></select>
+        <label class="line"><input type="checkbox" id="replay-skip" checked><span></span></label>
+        <button id="replay-center"></button>
+      </div>
+    </div>
+    <span class="pill" id="replay-idle" role="status" hidden></span>
+  </template>
 
   <dialog aria-labelledby="settings-title">
     <div class="line">

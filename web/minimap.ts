@@ -8,10 +8,14 @@ const width = 172, height = 96, pad = 10;
 const clamp = (n: number, max: number) => Math.min(max - 5, Math.max(5, n));
 
 function setBox(rect: SVGRectElement, x: number, y: number, w: number, h: number) {
-  rect.setAttribute('x', String(x));
-  rect.setAttribute('y', String(y));
-  rect.setAttribute('width', String(Math.max(1, w)));
-  rect.setAttribute('height', String(Math.max(1, h)));
+  function set(name: string, value: number) {
+    const rounded = String(Math.round(value * 100) / 100);
+    if (rect.getAttribute(name) !== rounded) rect.setAttribute(name, rounded);
+  }
+  set('x', x);
+  set('y', y);
+  set('width', Math.max(1, w));
+  set('height', Math.max(1, h));
 }
 
 export class Minimap {
@@ -48,10 +52,72 @@ export class Minimap {
     this.update(this.view);
   }
 
+  private markers = new Map<string, SVGRectElement>();
+
+  clear() {
+    this.markers.clear();
+    this.scene.replaceChildren();
+    this.left = this.top = 0;
+    this.scale = 1;
+    this.sync();
+  }
+
+  replay({ tiles, frames, bounds }: ReturnType<typeof layoutTree>) {
+    this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
+    this.left = (width - bounds.width * this.scale) / 2;
+    this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;
+    // Keep one representative per subpixel cell in dense histories. Power-of-two
+    // cells keep the same representatives as the prefix grows between levels.
+    const cell = tiles.size > 400 ? 2 ** Math.ceil(Math.log2(3 / this.scale)) : 0;
+    const occupied = new Set<number>();
+    const active = new Set<string>();
+    const show = (box: Box, key: string, layer: string) => {
+      if (cell) {
+        const index = Math.floor(box.x / cell) * 128 + Math.floor(box.y / cell);
+        if (occupied.has(index)) return;
+        occupied.add(index);
+      }
+      active.add(key);
+      let rect = this.markers.get(key);
+      if (!rect) {
+        rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.classList.add(layer);
+        rect.setAttribute('rx', layer === 'map-frame' ? '3' : '1.5');
+        if (layer === 'map-frame') this.scene.prepend(rect);
+        else {
+          rect.dataset.eventId = key;
+          this.scene.append(rect);
+        }
+        this.markers.set(key, rect);
+      }
+      setBox(rect, this.left + box.x * this.scale, this.top + box.y * this.scale,
+        box.width * this.scale, box.height * this.scale);
+      return rect;
+    };
+    for (const box of frames) show(box, '#' + box.segment.index, 'map-frame');
+    occupied.clear();
+    for (const [id, box] of tiles) {
+      const rect = show(box, id, 'map-node');
+      if (!rect) continue;
+      const color = tone(box.node);
+      if (rect.dataset.tone !== color) rect.dataset.tone = color;
+      if (rect.dataset.outcome !== box.node.outcome) {
+        if (box.node.outcome) rect.dataset.outcome = box.node.outcome;
+        else delete rect.dataset.outcome;
+      }
+    }
+    for (const [key, rect] of this.markers) {
+      if (active.has(key)) continue;
+      rect.remove();
+      this.markers.delete(key);
+    }
+    this.sync();
+  }
+
   draw(scene: ReturnType<typeof layoutTree | typeof layoutProject>) {
     const { tiles, bounds } = scene;
-    this.scene.replaceChildren();
-    if (!tiles.size) return this.sync();
+    this.clear();
+    if (!tiles.size) return;
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
     this.left = (width - bounds.width * this.scale) / 2;
     this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;

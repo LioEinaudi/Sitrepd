@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReportEvent, StoredEvent } from '../web/types.js';
-import { curve, layoutTree, type Box, type Edge } from '../web/layout.js';
-import { buildTree, parallel, progressClusters } from '../web/tree.js';
+import { createReplayPlan, curve, layoutTree, type Box, type Edge } from '../web/layout.js';
+import { buildTree, parallel, progressClusters, type EventTree, type TreeNode } from '../web/tree.js';
 import { interleaved } from './interleaved.js';
+import { noiseEvents } from './noise.js';
 
 const fixture = (file: string) => readFileSync(file, 'utf8').trim().split(/\r?\n/).map((line, i) => ({
   ...(JSON.parse(line) as ReportEvent), seq: i + 1, received_at: new Date(i).toISOString(),
@@ -37,7 +38,7 @@ function links(layout: Layout, kind: Edge['kind']) {
   return layout.edges.filter(e => e.kind === kind).map(e => [e.from.node.event.seq, e.to.node.event.seq]);
 }
 
-function checkLayout({ tiles, edges, frames, bounds }: Layout) {
+function checkLayout({ tiles, edges, frames, bounds }: Layout, reserved = false) {
   const visible = [...tiles.values()];
   for (const [i, frame] of frames.entries()) {
     if (i) assert.ok(right(frames[i - 1]) < frame.x);
@@ -78,7 +79,7 @@ function checkLayout({ tiles, edges, frames, bounds }: Layout) {
           '跨主干合流线不能穿过中间的节点');
       }
     }
-    if (kind === 'step' || (kind === 'spine' && edge.via === undefined)) {
+    if ((kind === 'step' && (!reserved || from.y === to.y)) || (kind === 'spine' && edge.via === undefined)) {
       assert.equal(from.y, to.y);
       assert.ok(path.endsWith(` H ${to.x}`));
       assert.ok(!visible.some(t => t.y === from.y && t.x > from.x && t.x < to.x), '水平线穿过其他节点');
@@ -282,4 +283,83 @@ test('16,000 层单子链迭代排成一条水平车道，首节点折叠后只�
   assert.equal(edges.length, depth - 1);
   assert.ok(edges.every(e => e.kind === 'step' && right(e.from) < e.to.x && e.from.y === e.to.y));
   assert.deepEqual([...layoutTree(tree, new Set(['1'])).tiles.keys()], ['1']);
+  const plan = createReplayPlan([...tree.nodes.values()].map(n => n.event), 1, false);
+  assert.equal(plan.at(depth).tree.nodes.get('1')!.size, depth);
+  assert.equal(plan.at(2).tree.nodes.get('1')!.unread, 1);
+  assert.equal(plan.at(depth).scene.edges.length, depth - 1);
+});
+
+function topology({ nodes, segments }: EventTree, scene: Layout) {
+  const ids = (list: TreeNode[]) => list.map(n => n.event.seq);
+  return {
+    segments: segments.map(s => [s.index, s.name, s.start, s.end, ids(s.nodes), ids(s.roots)]),
+    nodes: [...nodes.values()].map(n => [n.event.seq, n.segment.index, n.parent?.event.seq, ids(n.children),
+      n.related, n.outcome, n.closure?.seq, n.latest.seq, n.size, n.unread]),
+    tiles: [...scene.tiles.keys()],
+    frames: scene.frames.map(f => f.segment.index),
+    edges: scene.edges.map(e => [e.kind, e.from.node.event.seq, e.to.node.event.seq]),
+  };
+}
+
+test('a late adopted decision owns its merge and cannot move an earlier method across stages', () => {
+  const [start, problem, method, result] = fixture('demo/method.ndjson');
+  assert.ok(method.type === 'method' && result.type === 'progress');
+  const main = { ...result, parent_id: undefined, outcome: undefined };
+  for (const attached of [true, false]) {
+    const events: StoredEvent[] = [
+      start, problem, { ...method, subtopic: 'Beta', parent_id: attached ? 'p1' : undefined },
+      { ...main, subtopic: 'Gamma' },
+      { ...result, event_id: 'choice', type: 'decision', outcome: 'adopted', seq: 5, base_version: 4 },
+      { ...main, event_id: 'next', subtopic: 'Delta', seq: 6, base_version: 5 },
+    ];
+    const plan = createReplayPlan(events, 0, false);
+    for (const cursor of [4, 5, 6, 5, 4]) {
+      const { tree, scene } = plan.at(cursor);
+      const prefix = buildTree(events.slice(0, cursor));
+      assert.deepEqual(topology(tree, scene), topology(prefix, layoutTree(prefix)));
+      assert.equal(tree.nodes.get('m1')!.outcome, undefined);
+      assert.equal(tree.nodes.get('m1')!.segment.name, attached ? start.subtopic : 'Beta');
+      assert.deepEqual(links(scene, 'merge'), cursor === 6 ? [[5, 6]] : []);
+      assert.ok(links(scene, 'spine').some(([from, to]) => from === (attached ? 2 : 3) && to === 4));
+    }
+  }
+});
+
+test('回放逐帧往返与独立构建的历史前缀一致，晚到的分支延长原阶段', () => {
+  const store = (rows: ReportEvent[]) => rows.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
+  const method = fixture('demo/method.ndjson');
+  assert.throws(() => createReplayPlan(method.slice(1), 0, false), /Non-contiguous/);
+  const update = method[3];
+  assert.ok(update.type === 'progress');
+  const late = store([
+    ...method.slice(0, 3), ...method.slice(4),
+    { ...update, event_id: 'next', subtopic: 'Rollout', parent_id: undefined, outcome: undefined },
+    { ...update, event_id: 'retry', subagent: 'qa', parent_id: 'm1', outcome: undefined },
+    { ...update, event_id: 'recheck', subagent: 'qa', parent_id: 'fix', outcome: undefined },
+  ]);
+  for (const reports of [sample, method, fixture('tests/fixtures/legacy.ndjson'), store(noiseEvents('noise')),
+    store(interleaved), late]) {
+    for (const narrow of [true, false]) {
+      const plan = createReplayPlan(reports, 5, narrow);
+      for (const { seq } of [...reports, ...reports.toReversed()]) {
+        const prefix = buildTree(reports.slice(0, seq), Math.min(seq, 5));
+        const { tree, scene } = plan.at(seq);
+        assert.deepEqual(topology(tree, scene), topology(prefix, layoutTree(prefix, new Set(), narrow)));
+        checkLayout(scene, true);
+      }
+    }
+  }
+  const plan = createReplayPlan(late, 0, false);
+  const methodAt = (k: number) => plan.at(k).tree.nodes.get('m1')!;
+  const tile = plan.at(3).scene.tiles.get('m1')!;
+  const { x, y } = tile;
+  assert.equal(methodAt(5).outcome, undefined);
+  assert.equal(methodAt(6).outcome, 'dropped');
+  assert.deepEqual(links(plan.at(7).scene, 'merge'), [[6, 7]]);
+  assert.equal(methodAt(8).outcome, undefined);
+  assert.deepEqual(links(plan.at(9).scene, 'merge'), []);
+  assert.deepEqual(links(plan.at(9).scene, 'spine'), [[1, 2], [2, 7]]);
+  assert.equal(plan.at(9).scene.tiles.get('m1'), tile);
+  assert.deepEqual([tile.x, tile.y], [x, y]);
+  assert.equal(methodAt(7).outcome, 'dropped');
 });

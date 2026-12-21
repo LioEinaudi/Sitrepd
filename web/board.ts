@@ -1,3 +1,5 @@
+import { projectAt, summaryAt, type ReplaySettings, type ReplayState, type Timeline } from './timeline.js';
+import { preciseStamp } from './timing.js';
 import { TreeCanvas } from './canvas.js';
 import { t } from './i18n.js';
 import { markRead, modules, seen, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
@@ -15,6 +17,7 @@ const canvas = new TreeCanvas(dismiss);
 let loading = true;
 
 function closePopups() {
+  document.getElementById('replay-more')?.setAttribute('aria-expanded', 'false');
   for (const panel of [taskInfo, guide, modulePanel]) {
     panel.hidden = true;
     document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(b => b.setAttribute('aria-expanded', 'false'));
@@ -36,24 +39,28 @@ function openPanel(panel: HTMLElement, control: HTMLElement) {
   control.setAttribute('aria-expanded', 'true');
 }
 
-function dock(task: Detail, read: number) {
+function dock(snapshot: () => Detail, read: () => number, counters?: Record<string, string>, pause?: () => void) {
   const active = modulePanel.dataset.active;
   const scroll = modulePanel.scrollTop;
   const controls = modules().filter(m => m.visible).map(mod => {
-    const content = mod.card({ task, seen: read });
+    const card = () => mod.card({ task: snapshot(), seen: read() });
+    const initial = counters ? undefined : card();
+    const badge = counters?.[mod.id] ?? initial?.badge;
     const title = mod.title();
     const trigger = button('pill module', title, () => {
       if (modulePanel.dataset.active === mod.id) closePopups();
       else {
+        pause?.();
         openPanel(modulePanel, trigger);
         populate();
       }
-    }, icon(mod.icon), el('span', 'module-name', title), content.badge && el('span', 'mono', content.badge));
+    }, icon(mod.icon), el('span', 'module-name', title), badge && el('span', 'mono', badge));
     trigger.dataset.module = mod.id;
     trigger.setAttribute('aria-controls', modulePanel.id);
     trigger.setAttribute('aria-expanded', String(active === mod.id));
     trigger.title = title;
     function populate() {
+      const content = initial ?? card();
       modulePanel.dataset.active = mod.id;
       modulePanel.replaceChildren(
         el('div', 'panel-title line', icon(mod.icon), el('h2', '', title), content.actions,
@@ -79,6 +86,7 @@ function emptyLabels() {
 export function showEmpty(isLoading: boolean) {
   closePopups();
   canvas.show(undefined, 0, true);
+  entry.hidden = stageEntry.hidden = true;
   loading = isLoading;
   back.hidden = true;
   back.replaceChildren();
@@ -97,6 +105,7 @@ export function showEmpty(isLoading: boolean) {
 }
 
 export function renderProject(tasks: Summary[], open: (id: string) => void) {
+  entry.hidden = stageEntry.hidden = true;
   const name = tasks[0].project!;
   const stage = byId('canvas-stage');
   if (stage.dataset.level !== 'project') closePopups();
@@ -134,7 +143,7 @@ export function renderProject(tasks: Summary[], open: (id: string) => void) {
   if (modulePanel.dataset.preview) preview(modulePanel.dataset.preview);
 }
 
-function taskLabels(task: Detail, read: number) {
+function taskLabels(task: Omit<Detail, 'events' | 'open_problems'>, read?: number) {
   byId('task-summary').title = t('任务详情', 'Task details');
   byId('canvas-stage').setAttribute('aria-label', t('任务执行画布', 'Execution Canvas'));
   back.hidden = !task.project;
@@ -143,10 +152,12 @@ function taskLabels(task: Detail, read: number) {
     back.setAttribute('aria-label', back.title);
     back.replaceChildren(icon('back'), el('span', '', task.project));
   }
-  const count = task.version - read;
-  unread.textContent = `+${count} ${t('新节点', 'new')} ✓`;
-  unread.setAttribute('aria-label', t(`标为已读，${count} 个新节点`, `Mark as read, ${count} new`));
-  unread.hidden = !count;
+  if (read !== undefined) {
+    const count = task.version - read;
+    unread.textContent = `+${count} ${t('新节点', 'new')} ✓`;
+    unread.setAttribute('aria-label', t(`标为已读，${count} 个新节点`, `Mark as read, ${count} new`));
+    unread.hidden = !count;
+  }
   const scroll = taskInfo.scrollTop;
   taskInfo.replaceChildren(
     el('div', 'line', el('b', 'mono', task.task_id), el('span', task.status, statuses[task.status])),
@@ -155,22 +166,203 @@ function taskLabels(task: Detail, read: number) {
     task.pending_ask ? el('p', 'pending', task.pending_ask.text + t(' · 请在原会话答复', ' · Reply in the original session')) : '',
     el('p', 'muted', t('Agent 自报 · 最后汇报 ', 'Agent reports · Last report '), time(task.updated_at)));
   taskInfo.scrollTop = scroll;
+}
+
+function liveLabels(task: Detail, read: number) {
+  taskLabels(task, read);
   byId('silent').replaceChildren(icon('time'), t('状态未知，最后汇报于 ', 'Status unknown. Last report at '), time(task.updated_at));
-  dock(task, read);
+  dock(() => task, () => read);
+}
+
+type Actions = {
+  toggle(): void;
+  pause(): void;
+  seek(cursor: number, drag: boolean): void;
+  step(direction: -1 | 1): void;
+  configure(change: Partial<ReplaySettings>): void;
+  exit(): void;
+};
+
+const transport = byId('transport');
+const entry = byId('replay');
+const stageEntry = byId('replay-stage');
+
+export function mountReplay(timeline: Timeline, read: number, state: ReplayState, actions: Actions) {
+  dismiss();
+  unread.hidden = byId('silent').hidden = entry.hidden = stageEntry.hidden = true;
+  unread.onclick = null;
+  unread.replaceChildren();
+  unread.removeAttribute('aria-label');
+  byId('silent').replaceChildren();
+  transport.append(document.querySelector<HTMLTemplateElement>('#transport-controls')!.content.cloneNode(true));
+  transport.hidden = false;
+  document.body.classList.add('replaying');
+  const range = byId('replay-range') as HTMLInputElement;
+  const speed = byId('replay-speed') as HTMLSelectElement;
+  const pacing = byId('replay-pacing') as HTMLSelectElement;
+  const skip = byId('replay-skip') as HTMLInputElement;
+  const play = byId('replay-play') as HTMLButtonElement;
+  const previous = byId('replay-prev') as HTMLButtonElement;
+  const next = byId('replay-next') as HTMLButtonElement;
+  const more = byId('replay-more');
+  const receipt = byId('replay-time') as HTMLTimeElement;
+  const live = byId('replay-live');
+  const idle = byId('replay-idle');
+  const { horizon } = state;
+  const label = (node: HTMLElement, text: string) => {
+    node.title = text;
+    node.setAttribute('aria-label', text);
+  };
+  range.max = String(horizon);
+  range.oninput = () => actions.seek(range.valueAsNumber, true);
+  range.onchange = () => actions.seek(range.valueAsNumber, false);
+  speed.onchange = () => actions.configure({ speed: Number(speed.value) as ReplaySettings['speed'] });
+  pacing.onchange = () => actions.configure({ pacing: pacing.value as ReplaySettings['pacing'] });
+  skip.onchange = () => actions.configure({ skipIdle: skip.checked });
+  play.onclick = actions.toggle;
+  play.disabled = horizon === 1;
+  previous.append(icon('back'));
+  next.append(icon('next'));
+  previous.onclick = () => actions.step(-1);
+  next.onclick = () => actions.step(1);
+  byId('replay-return').onclick = actions.exit;
+  byId('replay-center').append(icon('spotlight'));
+  byId('replay-center').onclick = () => {
+    more.setAttribute('aria-expanded', 'false');
+    canvas.followReplay(true);
+  };
+  more.onclick = () => {
+    const open = more.getAttribute('aria-expanded') !== 'true';
+    if (open) {
+      dismiss();
+      canvas.closeInspector();
+    }
+    more.setAttribute('aria-expanded', String(open));
+  };
+
+  function translate() {
+    const title = t('历史回放', 'Historical Replay');
+    transport.setAttribute('aria-label', title);
+    byId('replay-label').textContent = title;
+    label(previous, t('上一事件', 'Previous event'));
+    label(next, t('下一事件', 'Next event'));
+    label(byId('replay-center'), t('跟随当前事件', 'Recenter on current event'));
+    label(range, t('回放进度', 'Replay position'));
+    label(speed, t('播放速度', 'Playback speed'));
+    label(more, t('回放选项', 'Replay options'));
+    label(pacing, t('播放节奏', 'Pacing'));
+    pacing.options[0].text = t('事件顺序', 'Event order');
+    pacing.options[1].text = t('实际时间', 'Real time');
+    skip.nextElementSibling!.textContent = t('跳过空闲', 'Skip idle');
+    skip.parentElement!.title = t('压缩超过 10 秒的接收间隔', 'Compress gaps over 10 seconds between receipts');
+    const exit = byId('replay-return');
+    label(exit, t('返回实时', 'Return to Live'));
+    exit.replaceChildren(el('span', '', t('返回实时', 'Return to Live')), el('span', '', t('实时', 'Live')));
+  }
+
+  function controls({ cursor, playing, pacing }: ReplayState) {
+    previous.disabled = cursor <= 1;
+    next.disabled = cursor === horizon;
+    skip.disabled = pacing !== 'realtime';
+    label(play, playing ? t('暂停', 'Pause') : t('播放', 'Play'));
+    if (play.getAttribute('aria-pressed') !== String(playing)) {
+      play.setAttribute('aria-pressed', String(playing));
+      play.replaceChildren(playing ? 'Ⅱ' : icon('start'));
+    }
+    range.value = String(cursor);
+    byId('replay-count').textContent = cursor + ' / ' + horizon;
+    receipt.dateTime = timeline.events[cursor - 1].received_at;
+    receipt.title = preciseStamp(receipt.dateTime);
+    receipt.textContent = receipt.title.slice(-8);
+    range.setAttribute('aria-valuetext', cursor + ' / ' + horizon + ' · ' + receipt.title);
+  }
+
+  let visible = state.cursor;
+  const snapshot = () => projectAt(timeline, visible);
+  function labels(cursor: number, rebuild = true) {
+    visible = cursor;
+    const historical = summaryAt(timeline, cursor);
+    const { open, closed, decisions, questions } = timeline.meta[cursor - 1];
+    byId('task-name').firstElementChild!.className = 'dot ' + historical.status;
+    taskLabels(historical);
+    const badges: Record<string, string> = {
+      problems: open + '/' + (open + closed), decisions: String(decisions),
+      requests: historical.pending_ask ? t('待答', 'Pending') : String(questions),
+    };
+    if (rebuild || modulePanel.dataset.active) {
+      dock(snapshot, () => Math.min(visible, read), badges, actions.pause);
+    } else {
+      for (const control of byId('modules').querySelectorAll<HTMLElement>('[data-module]')) {
+        const badge = control.querySelector('.mono');
+        const value = badges[control.dataset.module!];
+        if (badge && value !== badge.textContent) badge.textContent = value;
+      }
+    }
+  }
+
+  translate();
+  controls(state);
+  labels(state.cursor);
+  canvas.beginReplay(timeline.events, read, state.cursor, actions.pause);
+  return {
+    controls, labels,
+    show(cursor: number) {
+      labels(cursor, false);
+      canvas.showReplayCursor(cursor);
+    },
+    follow() { dismiss(); canvas.followReplay(); },
+    translate() {
+      translate();
+      canvas.relocalize();
+    },
+    arrivals(total: number) {
+      live.hidden = total <= horizon;
+      live.textContent = live.hidden ? '' : '+' + (total - horizon) + t(' 条实时', ' live') + ' · ' + total;
+      live.title = live.textContent;
+    },
+    idle(ms: number) {
+      const minutes = Math.round(ms / 60_000);
+      const seconds = Math.round(ms / 1000);
+      idle.hidden = !ms;
+      idle.textContent = !ms ? '' : ms >= 60_000
+        ? t(`已跳过 ${minutes} 分钟空闲`, `Skipped ${minutes}m idle`)
+        : t(`已跳过 ${seconds} 秒空闲`, `Skipped ${seconds}s idle`);
+    },
+  };
+}
+
+export function unmountReplay() {
+  closePopups();
+  canvas.endReplay();
+  transport.hidden = true;
+  transport.removeAttribute('aria-label');
+  transport.replaceChildren();
+  document.body.classList.remove('replaying');
+  byId('modules').replaceChildren();
+  taskInfo.replaceChildren();
 }
 
 export function renderBoard(task: Detail, update: () => void, reset = false) {
   const read = seen(task);
   empty.hidden = true;
+  entry.hidden = stageEntry.hidden = !task.events.length;
   canvas.show(task, read, reset);
   byId('task-name').replaceChildren(el('i', 'dot ' + task.status), el('b', 'mono', task.task_id),
     el('span', 'goal', task.goal));
   // Bind to the rendered snapshot, never the possibly newer index in flight.
   unread.onclick = () => { markRead(task); update(); };
-  taskLabels(task, read);
+  liveLabels(task, read);
 }
 
-export function setupBoard(update: () => void, toProject: () => void) {
+export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void) {
+  canvas.startReplay = start;
+  entry.prepend(icon('start'));
+  stageEntry.prepend(icon('branch'));
+  entry.onclick = () => start(1);
+  stageEntry.onclick = () => {
+    const cursor = canvas.selectedStage;
+    if (cursor) start(cursor);
+  };
   back.onclick = toProject;
   for (const [toggle, panel] of [[byId('help'), guide], [byId('task-summary'), taskInfo]]) {
     toggle.onclick = () => {
@@ -215,7 +407,9 @@ export function setupBoard(update: () => void, toProject: () => void) {
   const preferences = setupPreferences(update);
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.isComposing || e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
-    if (!modulePanel.hidden || !taskInfo.hidden || !guide.hidden || !drawer.inert) dismiss();
+    const more = document.querySelector('#replay-more[aria-expanded=true]');
+    if (more) more.setAttribute('aria-expanded', 'false');
+    else if (!modulePanel.hidden || !taskInfo.hidden || !guide.hidden || !drawer.inert) dismiss();
     else canvas.escape(toProject);
   });
   return (task?: Detail, map = false) => {
@@ -225,7 +419,7 @@ export function setupBoard(update: () => void, toProject: () => void) {
     cameraLabels();
     focusLabels();
     if (map) return; // The project map is rendered from the list without fetching details.
-    if (task) taskLabels(task, seen(task));
+    if (task) liveLabels(task, seen(task));
     else emptyLabels();
     canvas.relocalize();
   };

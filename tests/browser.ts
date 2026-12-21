@@ -59,7 +59,8 @@ async function setup(t: TestContext, staleSeconds = 1800, demo = true) {
       } });
     await page.locator('#lock').waitFor();
   }
-  async function newPage(width = 1440, hasTouch = false, path = '/', locale?: string) {
+  async function newPage(width = 1440, hasTouch = false, path = '/', locale?: string,
+      beforeLoad?: (page: Page) => Promise<void>) {
     // Existing Chinese interaction scenarios start with a saved choice.
     const context = await browser.newContext({
       viewport: { width, height: 900 }, hasTouch, locale: locale ?? 'zh-CN',
@@ -78,6 +79,7 @@ async function setup(t: TestContext, staleSeconds = 1800, demo = true) {
         errors.push('浏览器请求超出只读范围或尝试加载报告中的路径');
       }
     });
+    await beforeLoad?.(page);
     await page.goto(url + path);
     await approve(page);
     return page;
@@ -1652,6 +1654,8 @@ test('连续阶段优先于会话分段，缺少阶段时可回退旧会话名',
   assert.ok((await camera(page)).x < first.x, '同名阶段的两个入口应分别定位到各段');
   assert.equal(await buttons.first().getAttribute('aria-pressed'), 'false');
   assert.equal(await buttons.last().getAttribute('aria-pressed'), 'true');
+  await page.locator('#replay-stage').click();
+  await checkReplay(page, 4, 4, false);
 });
 
 test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且保留原始主题', async t => {
@@ -1814,6 +1818,14 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   for (const width of [1101, 931, 760, 541, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await checkViewport(page);
+  }
+  // Reproduce wide macOS font metrics even on runners with narrower fonts.
+  await page.locator('#help .source').evaluate((label: HTMLElement) => { label.style.letterSpacing = '3px'; });
+  for (const width of [1101, 931]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkViewport(page);
+    const help = await box(page.locator('#help'));
+    assert.ok(help.right < (await box(page.locator('#hud-bottom-right'))).x);
   }
 });
 
@@ -2015,4 +2027,545 @@ test('English shell and first load even on zh-CN, saved language syncs without t
   await approve(page);
   await page.getByText(sample[0].text, { exact: true }).first().waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+});
+
+const replayRange = (page: Page) => page.locator('#replay-range');
+const playPause = (page: Page) => page.locator('#replay-play');
+const returnLive = (page: Page) => page.locator('#replay-return');
+
+async function checkReplay(page: Page, cursor: number, horizon: number, playing = false) {
+  assert.equal(await replayRange(page).inputValue(), String(cursor));
+  assert.equal(await replayRange(page).getAttribute('max'), String(horizon));
+  assert.equal(await playPause(page).getAttribute('aria-pressed'), String(playing));
+  assert.equal(await page.locator('#replay-count').textContent(), cursor + ' / ' + horizon);
+  assert.equal(await page.locator('.node.playhead .seq').textContent(), '#' + cursor);
+  assert.ok(await mark(page).isHidden() && await page.locator('#silent').isHidden());
+}
+
+async function checkDisposed(page: Page) {
+  assert.ok(await page.locator('#transport').isHidden());
+  assert.equal(await page.locator('#transport').innerHTML(), '');
+  assert.equal(await page.locator('.playhead, #node-inspector[data-event-id], .archive').count(), 0);
+}
+
+test('replay stays within the inclusive prefix across controls, inspection, shortcuts and settings', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await node(page, 'e15').waitFor();
+  const location = page.url();
+  const receipt = await node(page, 'e15').locator('time').getAttribute('datetime');
+  const storage = () => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  const initial = await storage();
+  const replay = page.locator('#replay');
+  assert.match(await replay.innerText(), /Replay/);
+  await replay.click();
+  await checkReplay(page, 1, 15, true);
+  await playPause(page).click();
+  await checkReplay(page, 1, 15);
+  await page.setViewportSize({ width: 820, height: 720 });
+  await page.locator('#help').click();
+  const guide = await box(page.locator('#guide'));
+  assert.ok(guide.y >= 0 && guide.bottom <= (await box(page.locator('#transport'))).y);
+  await escape(page);
+  await page.locator('.subtopic-go').first().click();
+  await page.setViewportSize({ width: 400, height: 720 });
+  await page.locator('#canvas-stage[data-layout=compact]').waitFor();
+  const focused = await box(page.locator('.stage-frame').first());
+  assert.ok(focused.x >= -1 && focused.right <= 401);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#canvas-stage[data-layout=desktop]').waitFor();
+  await page.locator('#replay-center').click();
+  const range = replayRange(page);
+  assert.deepEqual(await range.evaluate((el: HTMLInputElement) => [el.type, el.min, el.step]), ['range', '1', '1']);
+  assert.ok(await page.locator('#replay-prev').isDisabled());
+  assert.equal(await page.locator('#minimap .map-node').count(), 1);
+  await page.locator('#replay-next').press('Space'); // Native button activation.
+  await checkReplay(page, 2, 15);
+  await page.locator('#replay-prev').click();
+  await range.press('ArrowRight');
+  await checkReplay(page, 2, 15);
+  await range.blur();
+  await page.keyboard.press('.');
+  await checkReplay(page, 3, 15);
+  await page.keyboard.press(',');
+  await page.keyboard.press('Space');
+  await checkReplay(page, 2, 15, true);
+  // Superseded drags should update the receipt immediately and lose to the final change.
+  const pending = await range.evaluate((slider: HTMLInputElement) => {
+    for (const value of ['9', '11', '15']) {
+      slider.value = value;
+      slider.dispatchEvent(new Event('input'));
+    }
+    const target = [document.getElementById('replay-count')!.textContent,
+      document.getElementById('replay-time')!.getAttribute('datetime'),
+      document.getElementById('replay-play')!.getAttribute('aria-pressed')];
+    slider.value = '7';
+    slider.dispatchEvent(new Event('change'));
+    return target;
+  });
+  assert.deepEqual(pending, ['15 / 15', receipt, 'false']);
+  await checkReplay(page, 7, 15);
+  assert.equal(page.url(), location);
+  assert.equal(await storage(), initial);
+  assert.equal(await node(page, 'e03').getAttribute('data-tone'), 'closed');
+  assert.equal(await page.locator('.branch-toggle:enabled').count(), 0);
+  await moduleButton(page, 'problems').click();
+  const panel = page.locator('#hud-panel');
+  await panel.locator('[data-jump=e07]').waitFor();
+  await escape(page);
+  await range.fill('6');
+  assert.equal(await node(page, 'e03').getAttribute('data-tone'), 'problem');
+  await moduleButton(page, 'problems').click();
+  assert.equal(await panel.locator('[data-jump=e07]').count(), 0);
+  assert.ok(!(await page.locator('body').innerHTML()).includes(sample[6].text));
+  await panel.locator('[data-jump=e03]').click();
+  assert.equal(await page.locator('#node-inspector .resolution, #node-inspector .evidence').count(), 0);
+  await escape(page);
+  await playPause(page).click();
+  await node(page, 'e06').locator('.node-open').click();
+  await checkReplay(page, 6, 15);
+  const card = await inspector(page, 'e06');
+  assert.ok(await card.locator('.roam button').last().isDisabled());
+  await page.keyboard.press('ArrowRight');
+  await inspector(page, 'e06');
+  await page.keyboard.press('ArrowUp');
+  await inspector(page, 'e04');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowLeft');
+  await inspector(page, 'e05');
+  const selected = await camera(page);
+  await page.locator('#lang-toggle').click();
+  await inspector(page, 'e05');
+  assert.deepEqual(await camera(page), selected);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.locator('#canvas-stage[data-layout=compact]').waitFor();
+  await inspector(page, 'e05');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#canvas-stage[data-layout=desktop]').waitFor();
+  await inspector(page, 'e05');
+  await checkReplay(page, 6, 15);
+  await range.fill('4');
+  assert.ok(await page.locator('#node-inspector').isHidden());
+  await page.keyboard.press('Control+b');
+  const query = page.locator('#query');
+  await query.pressSequentially('a .,');
+  assert.equal(await query.inputValue(), 'a .,');
+  await page.keyboard.press('Control+b');
+  await page.locator('#settings').click();
+  await page.keyboard.press('.');
+  await page.locator('#apply').click();
+  await page.evaluate(() => {
+    for (const init of [{ isComposing: true }, { repeat: true }, { metaKey: true }]) {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '.', bubbles: true, ...init }));
+    }
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sitrepd:modules' }));
+  });
+  await checkReplay(page, 4, 15);
+  await page.locator('#zoom-in').click();
+  const manual = await camera(page);
+  await range.fill('15');
+  assert.deepEqual(await camera(page), manual);
+  await page.locator('#replay-center').click();
+  assert.notEqual((await camera(page)).x, manual.x);
+  assert.equal((await camera(page)).zoom, manual.zoom);
+  await returnLive(page).click();
+  await checkDisposed(page);
+  await unread(page, 15);
+  assert.equal(await page.locator('#view-mode [data-mode=condensed]').getAttribute('aria-pressed'), 'true');
+  await page.locator('.subtopic-go').nth(1).click();
+  await page.locator('#replay-stage').click();
+  await checkReplay(page, 3, 15, true);
+  await returnLive(page).click();
+  await node(page, 'e07').locator('.node-open').click();
+  await page.locator('#replay-node').click();
+  await checkReplay(page, 7, 15, true);
+  await node(page, 'e08').waitFor();
+  await page.locator('#project-back').click();
+  await projectCard(page, taskId).waitFor();
+  assert.ok(await replay.isHidden());
+  await checkDisposed(page);
+});
+
+test('replay preserves elapsed fractions, compresses receipt gaps and pauses on hidden documents', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample.slice(0, 4));
+  const page = await newPage(1440, false, '/', 'en-US', async tab => {
+    await tab.clock.install({ time: new Date('2026-01-01') });
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+    await tab.route('**/api/tasks/' + taskId + '?after_seq=0', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      // Keep the identity and final timestamp. Place a fourteen-minute gap before #3.
+      const third = Date.parse(json.updated_at) - 1000;
+      json.events[1].received_at = new Date(third - 840_000).toISOString();
+      json.events[2].received_at = new Date(third).toISOString();
+      await route.fulfill({ response, json });
+    });
+  });
+  await node(page, 'e04').waitFor();
+  await page.clock.pauseAt(new Date('2026-01-02'));
+  await page.locator('#replay').click();
+  const speed = page.locator('#replay-speed');
+  const pacing = page.locator('#replay-pacing');
+  const skip = page.locator('#replay-skip');
+  assert.equal(await speed.inputValue(), '1');
+  assert.equal(await pacing.inputValue(), 'event');
+  assert.ok(await skip.isChecked());
+  await page.clock.runFor(450);
+  await playPause(page).click();
+  await page.clock.runFor(1000);
+  await playPause(page).click();
+  await speed.selectOption('2');
+  await page.clock.runFor(190);
+  await checkReplay(page, 1, 4, true);
+  await page.clock.runFor(60);
+  await checkReplay(page, 2, 4, true);
+  await pacing.selectOption('realtime');
+  await skip.uncheck();
+  await speed.selectOption('4');
+  await page.clock.runFor(2000);
+  await checkReplay(page, 2, 4, true);
+  await skip.check();
+  await page.clock.runFor(210);
+  await checkReplay(page, 3, 4, true);
+  const idle = page.locator('#replay-idle');
+  assert.match(await idle.innerText(), /Skipped 14m idle/);
+  await page.clock.runFor(1200);
+  await checkReplay(page, 4, 4);
+  await page.locator('#lang-toggle').click();
+  assert.match(await idle.innerText(), /已跳过 14 分钟空闲/);
+  await page.clock.runFor(1000);
+  assert.ok(await idle.isHidden());
+  await pacing.selectOption('event');
+  await playPause(page).click();
+  await checkReplay(page, 1, 4, true);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(2000);
+  await checkReplay(page, 1, 4);
+});
+
+test('in-flight and later reports stay buffered during replay without reading them', async t => {
+  const { newPage, submit } = await setup(t, 1);
+  await submit(...sample.slice(0, 8));
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mark(page).click();
+  const read = () => page.evaluate(() => Object.keys(localStorage)
+    .filter(key => key.startsWith('sitrepd:seen:')).map(key => JSON.parse(localStorage[key]).seq));
+  assert.deepEqual(await read(), [8]);
+  await page.locator('#silent').waitFor();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const path = '**/api/tasks/' + taskId + '?after_seq=8';
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const inflight = page.waitForRequest(path);
+  await submit(sample[8]);
+  const scene = () => page.locator('#canvas-world, #node-inspector').evaluateAll(els => els.map(el => el.outerHTML));
+  const badge = page.locator('#replay-live');
+  try {
+    await inflight;
+    await page.locator('#replay').click();
+    await replayRange(page).fill('3');
+    await node(page, 'e03').locator('.node-open').click();
+    await inspector(page, 'e03');
+    const frozen = await scene();
+    release();
+    await badge.filter({ hasText: '+1 live' }).waitFor();
+    assert.deepEqual(await scene(), frozen);
+    await checkReplay(page, 3, 8);
+  } finally {
+    release();
+  }
+  await escape(page);
+  await page.locator('#replay-speed').selectOption('0.5');
+  await playPause(page).click();
+  await submit(sample[9]);
+  await badge.filter({ hasText: /\+2 live.*10/ }).waitFor();
+  await playPause(page).click();
+  const cursor = Number(await replayRange(page).inputValue());
+  assert.ok(cursor >= 3 && cursor < 8);
+  await page.route('**/api/tasks', route => route.abort(), { times: 1 });
+  await page.locator('#offline').waitFor();
+  await checkReplay(page, cursor, 8);
+  await page.locator('#offline').waitFor({ state: 'hidden' });
+  await checkReplay(page, cursor, 8);
+  assert.equal(await mark(page).evaluate(el => el.onclick), null);
+  await returnLive(page).click();
+  await node(page, 'e10').waitFor();
+  assert.match(await mark(page).innerText(), /\+2 new/);
+  assert.deepEqual(await read(), [8]);
+  await page.locator('#silent').waitFor();
+});
+
+test('identity changes, rollback and disappearance invalidate a captured timeline independently of auth', async t => {
+  const { newPage, submit, client } = await setup(t);
+  await submit(...sample.slice(0, 3));
+  const before = await readTask(client, taskId);
+  await submit(...sample.slice(3, 8));
+  const after = await readTask(client, taskId);
+  const page = await newPage();
+  await unread(page, 8);
+  let history = after;
+  // The list advertises a new receipt, but a restore before the detail
+  // read leaves a different event at the same sequence.
+  await page.route('**/api/tasks/' + taskId + '?after_seq=8', route => route.fulfill({ json: {
+    ...after, last_event: { ...after.last_event, event_id: 'replacement' }, events: [],
+  } }), { times: 1 });
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.tasks[0].version++;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await page.locator('#replay').click();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.locator('#transport').waitFor({ state: 'hidden' });
+  await checkDisposed(page);
+  await unread(page, 8);
+  let missing = false;
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.instance = 'new-instance';
+    const { version, started_at, updated_at } = history;
+    Object.assign(json.tasks[0], { version, started_at, updated_at });
+    if (missing) json.tasks = [];
+    await route.fulfill({ response, json });
+  });
+  const path = '**/api/tasks/' + taskId + '?after_seq=0';
+  await page.route(path, route => route.fulfill({ json: history }));
+  const start = new Date(Date.parse(before.started_at) - 1000).toISOString();
+  for (const replacement of [after, before, { ...before, started_at: start }]) {
+    await page.locator('#replay').click();
+    history = replacement;
+    const reload = page.waitForResponse(path);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await reload;
+    await unread(page, replacement.version);
+    await checkDisposed(page);
+    assert.equal(await page.locator('.node').count(), replacement.version);
+  }
+  await page.locator('#replay').click();
+  missing = true;
+  await page.locator('#empty').waitFor();
+  await checkDisposed(page);
+  assert.equal(await page.locator('.node').count(), 0);
+});
+
+test('320px replay stays touch accessible, disposes on switch and clears all private DOM on lock or 401', async t => {
+  const { newPage, submit, approve } = await setup(t, 1800, false);
+  await submit(...sample, { v: 1, task_id: 'single', type: 'start', actor: 'lead',
+    base_version: 0, event_id: 'only', text: 'Single private event', next: 'Check' });
+  const page = await newPage(320, true, '/?task=' + taskId);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await unread(page, 15);
+  const replay = page.locator('#replay');
+  assert.equal(await replay.getAttribute('aria-label'), '回放');
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.locator('html[data-theme=' + colorScheme + ']').waitFor();
+    await replay.tap();
+    await playPause(page).tap();
+    await page.locator('#replay-next').tap();
+    await checkReplay(page, 2, 15);
+    const bar = await box(page.locator('#transport'));
+    assert.ok(bar.x >= 0 && bar.right <= 320 && bar.bottom <= 900);
+    await page.locator('#lock').tap({ trial: true });
+    await page.locator('#replay-more').tap();
+    await page.locator('#replay-pacing').selectOption('realtime');
+    await page.locator('#replay-skip').tap();
+    const more = page.locator('#replay-more');
+    await page.touchscreen.tap(15, 158);
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    await more.tap();
+    await page.locator('#task-summary').tap();
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    await more.tap();
+    assert.ok(await page.locator('#task-popover').isHidden());
+    await more.tap();
+    await page.locator('.node.playhead .node-open').tap();
+    assert.ok((await box(await inspector(page, 'e02'))).bottom <= bar.y);
+    await returnLive(page).tap();
+    await checkDisposed(page);
+    await page.locator('#lang-toggle').tap();
+  }
+  await replay.tap();
+  await page.locator('#sidebar-toggle').tap();
+  await page.locator('.task[data-task-id=single]').tap();
+  await node(page, 'only').waitFor();
+  await checkDisposed(page);
+  await replay.tap();
+  await checkReplay(page, 1, 1);
+  await node(page, 'only').tap();
+  await inspector(page, 'only');
+  const privateDOM = '.node, .task, .map-node, .stage-frame, .subtopic-go, #links path, #transport > *';
+  // Check inside the click task, before asynchronous revocation can finish.
+  assert.equal(await page.evaluate(selector => {
+    document.getElementById('lock')!.click();
+    return document.querySelectorAll(selector).length;
+  }, privateDOM), 0);
+  await checkDisposed(page);
+  assert.ok(!(await page.content()).includes('Single private event'));
+  await approve(page);
+  await node(page, 'only').waitFor();
+  await page.locator('#sidebar-toggle').tap();
+  await page.locator('.task[data-task-id="' + taskId + '"]').tap();
+  await unread(page, 15);
+  await replay.tap();
+  await page.route('**/api/tasks', route => route.fulfill({ status: 401 }), { times: 1 });
+  await page.locator('#pair-code').waitFor();
+  await checkDisposed(page);
+  assert.equal(await page.locator(privateDOM).count(), 0);
+  assert.ok(!(await page.content()).includes(sample[0].text));
+});
+
+test('replay cancels queued seeks across sessions, yields on simultaneous receipts and splits very long waits', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...noiseEvents('burst'));
+  const page = await newPage(1440, false, '/', 'en-US', async tab => {
+    await tab.clock.install({ time: new Date('2026-01-01') });
+    await tab.route('**/api/tasks/burst?after_seq=0', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const e of json.events.slice(1, -1)) e.received_at = json.started_at;
+      json.events.at(-1).received_at = new Date(Date.parse(json.started_at) + 5_000_000_000).toISOString();
+      await route.fulfill({ response, json });
+    });
+  });
+  await mark(page).waitFor();
+  await page.clock.pauseAt(new Date('2026-01-02'));
+  await page.evaluate(() => {
+    const click = (id: string) => document.getElementById(id)!.click();
+    for (let i = 0; i < 4; i++) {
+      click('replay');
+      const slider = document.querySelector<HTMLInputElement>('#replay-range')!;
+      slider.value = '40';
+      slider.dispatchEvent(new Event('input'));
+      click('replay-return');
+    }
+    click('replay');
+    click('replay-play');
+  });
+  await page.clock.runFor(1100);
+  await checkReplay(page, 1, 50);
+  assert.equal(await page.locator('#map-scene .map-node').count(), 1);
+  assert.ok(await page.locator('#minimap').isVisible());
+  await page.locator('#replay-pacing').selectOption('realtime');
+  await page.locator('#replay-skip').uncheck();
+  await playPause(page).click();
+  await page.clock.runFor(17);
+  await checkReplay(page, 33, 50, true);
+  await page.clock.runFor(1200);
+  await checkReplay(page, 49, 50, true);
+  await returnLive(page).click();
+  await checkDisposed(page);
+});
+
+test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame budgets', async t => {
+  const { newPage } = await setup(t);
+  for (const size of [5000, 10000]) {
+    const events = Array.from({ length: size }, (_, i) => {
+      const row = interleaved[i % interleaved.length];
+      const id = (key: string) => Math.floor(i / interleaved.length) + '-' + key;
+      const type = (row.type === 'start' && i || row.type === 'finish' && i < size - 1) ? 'progress' : row.type;
+      return { ...row, type, event_id: id(row.event_id), seq: i + 1, base_version: i,
+        ...('parent_id' in row && row.parent_id && { parent_id: id(row.parent_id) }),
+        ...('ref' in row && { ref: id(row.ref) }),
+        received_at: new Date(1_700_000_000_000 + i * 80).toISOString() };
+    });
+    const summary = {
+      task_id: events[0].task_id, actor: 'lead', goal: events[0].text, status: 'done', version: size,
+      started_at: events[0].received_at, updated_at: events[size - 1].received_at, next: null,
+    };
+    const page = await newPage(1440, false, '/', 'en-US', async tab => {
+      tab.setDefaultTimeout(45_000);
+      await tab.route('**/api/tasks', route => !route.request().headers()['x-sitrepd-tab'] ? route.continue() : route.fulfill({ json: {
+        tasks: [summary], stale_seconds: 1800, server_time: Date.now(), demo: false, instance: 'synthetic',
+      } }));
+      await tab.route('**/api/tasks/*', route => route.fulfill({ json: {
+        ...summary, last_event: events.at(-1), events, open_problems: [], pending_ask: null,
+      } }));
+      // Count full placement passes in the browser without a production debug API.
+      await tab.route('**/layout.js', async route => {
+        const response = await route.fetch();
+        const body = (await response.text()).replace(/function placeTree\([^{]+\{/, '$& performance.mark("placement");');
+        await route.fulfill({ response, body });
+      });
+    });
+    await page.locator('#replay').click();
+    await playPause(page).click();
+    const scrub = size === 5000;
+    await replayRange(page).fill(String(size - (scrub ? 1000 : 100)));
+    const result = await page.evaluate(async ({ size, scrub }) => {
+      const byId = (id: string) => document.getElementById(id)!;
+      const range = byId('replay-range') as HTMLInputElement;
+      const head = () => document.querySelector('.node.playhead') as HTMLElement;
+      const placements = () => performance.getEntriesByName('placement').length;
+      const before = placements();
+      const samples: number[] = [];
+      let replacements = 0, maxTiles = 0, maxLinks = 0, maxMarkers = 0;
+      const tiles = byId('tiles'), links = byId('links');
+      for (const layer of [tiles, links]) {
+        const replace = layer.replaceChildren.bind(layer);
+        layer.replaceChildren = (...args) => { replacements++; replace(...args); };
+      }
+      const frame = window.requestAnimationFrame.bind(window);
+      const wait = () => new Promise(frame);
+      const measure = (action: () => void) => {
+        const old = head();
+        const start = performance.now();
+        action();
+        const current = head();
+        current.getBoundingClientRect(); // Include synchronous style and layout work.
+        const elapsed = performance.now() - start;
+        if (old !== current) samples.push(elapsed);
+        maxTiles = Math.max(maxTiles, tiles.childElementCount);
+        maxLinks = Math.max(maxLinks, links.childElementCount);
+        maxMarkers = Math.max(maxMarkers, byId('map-scene').childElementCount);
+        return elapsed;
+      };
+      window.requestAnimationFrame = cb => frame(now => measure(() => cb(now)));
+      if (scrub) {
+        const end = performance.now() + 15_000;
+        for (let i = 0; samples.length < 60 && performance.now() < end; i++) {
+          await wait();
+          range.value = String(size - 1 - Math.abs(1000 - (i * 16) % 2000));
+          range.dispatchEvent(new Event('input'));
+        }
+      } else {
+        const pacing = byId('replay-pacing') as HTMLSelectElement;
+        pacing.value = 'realtime';
+        pacing.dispatchEvent(new Event('change'));
+        byId('replay-play').click();
+        const end = performance.now() + 30_000;
+        while (range.valueAsNumber < size && performance.now() < end) await wait();
+      }
+      window.requestAnimationFrame = frame;
+      const reached = range.valueAsNumber;
+      const count = samples.length;
+      const p95 = samples.sort((a, b) => a - b)[Math.ceil(count * .95) - 1];
+      range.value = String(size - 250);
+      const final = measure(() => range.dispatchEvent(new Event('change')));
+      return { count, reached, p95, final, maxTiles, maxLinks, maxMarkers, replacements, before, rebuilds: placements() - before };
+    }, { size, scrub });
+    t.diagnostic('Chromium ' + size + ' events (ms) ' + JSON.stringify(result));
+    assert.ok(result.count >= (scrub ? 30 : 80));
+    if (!scrub) assert.equal(result.reached, size);
+    assert.ok(result.before > 0 && result.rebuilds === 0);
+    assert.equal(result.replacements, 0);
+    assert.ok(result.maxTiles < 120 && result.maxLinks < 200 && result.maxMarkers < 500);
+    assert.ok(result.p95 <= (scrub ? 33 : 50));
+    assert.ok(result.final <= 100);
+    await checkReplay(page, size - 250, size);
+    await page.context().close();
+  }
 });

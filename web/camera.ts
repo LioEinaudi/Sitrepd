@@ -50,7 +50,27 @@ export class Camera {
     this.onView(view);
   }
 
-  private stop() {
+  visibleArea(pad: number): Box {
+    const { x, y, zoom } = this.view;
+    return { x: -x / zoom - pad, y: -y / zoom - pad,
+      width: innerWidth / zoom + 2 * pad, height: innerHeight / zoom + 2 * pad };
+  }
+
+  // Follow only at the edge of the safe area. Never change the reader's zoom.
+  ensureVisible(box: Box, viewport: Box, center = false) {
+    const { x, y, zoom } = this.view;
+    function adjust(start: number, length: number, min: number, span: number) {
+      const margin = Math.min(56, span * .12);
+      if (center || length + 2 * margin >= span) return min + (span - length) / 2 - start;
+      return Math.max(0, min + margin - start) + Math.min(0, min + span - margin - start - length);
+    }
+    const dx = adjust(x + box.x * zoom, box.width * zoom, viewport.x, viewport.width);
+    const dy = adjust(y + box.y * zoom, box.height * zoom, viewport.y, viewport.height);
+    this.stop();
+    if (dx || dy) this.flyTo(x + dx, y + dy, zoom, false);
+  }
+
+  stop() {
     cancelAnimationFrame(this.frame);
     this.target = undefined;
     delete this.stage.dataset.moving;
