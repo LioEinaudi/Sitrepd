@@ -94,7 +94,7 @@ export function buildTree(events: StoredEvent[], seen = 0) {
     if (!end) continue;
     resolvedBy.set(node, end);
     if (!node.outcome && !node.related && !node.children.length && node.event.seq < end &&
-        (node.event.type === 'progress' || node.event.type === 'decision')) node.outcome = 'dropped';
+        (node.event.type === 'progress' || node.event.type === 'decision' || node.event.type === 'method')) node.outcome = 'dropped';
   }
   return { segments, nodes };
 }

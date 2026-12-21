@@ -22,6 +22,7 @@
   --teal: #047857;
   --amber: #b45309;
   --violet: #6d28d9;
+  --fuchsia: #a21caf;
   --green: #059669;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --ease: cubic-bezier(.22, 1, .36, 1);
@@ -53,6 +54,7 @@
   --teal: #34d399;
   --amber: #fbbf24;
   --violet: #a78bfa;
+  --fuchsia: #e879f9;
   --green: #34d399;
   --shadow: 0 3px 14px #0003;
 }
@@ -62,6 +64,7 @@
 [data-tone=closed], [data-tone=answer] { --tone: var(--teal) }
 [data-tone=attempt], [data-tone=ask] { --tone: var(--amber) }
 [data-tone=decision] { --tone: var(--violet) }
+[data-tone=method] { --tone: var(--fuchsia) }
 [data-tone=resolve], [data-tone=done] { --tone: var(--green) }
 [data-tone=cancelled] { --tone: var(--sub) }
 
@@ -158,7 +161,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
 .node.selected, .node.selected:hover {
   border-color: var(--ink); box-shadow: inset 0 0 0 .6px var(--ink), 0 0 0 5px var(--halo), 0 3px 12px #11141814;
 }
-.spotlight .node:not([data-type=problem], [data-type=decision], [data-type=resolve], [data-outcome], .selected),
+.spotlight .node:not([data-type=problem], [data-type=method], .method-result, [data-type=decision], [data-type=resolve], [data-outcome], .selected),
 .spotlight .cluster:not(:hover, :focus-within),
 .spotlight #links path:not(.merge, .troubleshooting, .project-link) { opacity: .24 }
 .spotlight .node:focus-within { opacity: 1 }
@@ -449,6 +452,7 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 .evolution > b { display: block; margin-bottom: 7px }
 .branch-row + .branch-row { border-top: 1px solid var(--line) }
 .branch-row .subagent { flex: none; max-width: 32%; font-size: 12px }
+.branch-row .step-type + .subagent { flex-shrink: 1; max-width: 20% }
 .branch-result, .evolution-step, .context-link {
   display: flex; width: 100%; justify-content: flex-start; padding: 8px 0; text-align: left;
 }

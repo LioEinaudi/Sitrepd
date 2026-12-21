@@ -22,6 +22,7 @@ export type ReportEvent = ReportFields & (
   | { type: 'start'; next: string; project?: string; parent_task?: string }
   | (Branch & { type: 'progress' })
   | (Branch & { type: 'problem' })
+  | (Branch & { type: 'method' })
   | (Branch & { type: 'decision' })
   | (Branch & { type: 'resolve'; ref: string; evidence: string })
   | (FollowUp & { type: 'ask'; next: string })

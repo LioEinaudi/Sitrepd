@@ -1,5 +1,5 @@
 import { elapsedLabel, preciseStamp } from './timing.js';
-import { agentTag, kind as typeName, outcomeTag, tone, topicLabel } from './tiles.js';
+import { agentTag, isMethodResult, kind as typeName, outcomeTag, tone, topicLabel } from './tiles.js';
 import { t } from './i18n.js';
 import { parallel, type EventTree, type TreeNode } from './tree.js';
 import { button, el, icon } from './ui.js';
@@ -30,22 +30,29 @@ function evolution(node: TreeNode, jump: Jump) {
   const steps = el('section', 'evolution', el('b', '', name + t(`（共 ${count} 条）`, ` (${count})`)));
   for (const child of node.children) {
     const { event_id, seq, text } = child.event;
-    // Follow only this single path. A nested fork gets its own comparison.
+    const method = child.event.type === 'method';
+    // Keep a method's measured result reachable even when a fix follows it.
     let end = child;
-    while (end.children.length === 1) end = end.children[0];
+    while (end.children.length === 1) {
+      end = end.children[0];
+      if (method && (end.event.type === 'progress' || end.event.type === 'resolve')) break;
+    }
     const kind = typeName(child);
+    const agent = agentTag(child.event);
+    const methodStep = method || isMethodResult(child);
     const step = button('evolution-step', '#' + seq + ' ' + kind + ' ' + text, () => jump(event_id),
-      el('span', 'mono', '#' + seq), agentTag(child.event) ?? el('span', 'step-type', kind),
-      el('span', 'excerpt', text), outcomeTag(end, true), icon('right'));
+      el('span', 'mono', '#' + seq), (methodStep || !agent) && el('span', 'step-type', kind), agent,
+      el('span', 'excerpt', text), outcomeTag(methodStep ? child : end, true), icon('right'));
     step.dataset.jump = event_id;
     step.dataset.tone = tone(child);
     step.title = text;
     const row = el('div', 'branch-row', step);
     if (end !== child) {
       const result = end.event;
-      const label = '#' + result.seq + ' ' + result.text;
-      const target = button('branch-result', label, () => jump(result.event_id),
-        icon('next'), el('span', 'excerpt', label));
+      const label = '#' + result.seq + ' ' + (method ? typeName(end) + ' · ' : '') + result.text;
+      const badge = method && outcomeTag(end, true);
+      const target = button('branch-result', badge ? label + ' · ' + badge.textContent : label,
+        () => jump(result.event_id), icon('next'), el('span', 'excerpt', label), badge);
       target.dataset.jump = result.event_id;
       target.title = label;
       row.append(target);
@@ -77,7 +84,8 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
   if (problem && problem !== parent) link(issue, problem);
   if (parent) {
     const title = parent.event.type === 'problem' ? issue
-      : parent.event.type === 'ask' ? t('原提问', 'Question') : t('上级节点', 'Parent');
+      : parent.event.type === 'ask' ? t('原提问', 'Question')
+      : parent.event.type === 'method' || isMethodResult(parent) ? typeName(parent) : t('上级节点', 'Parent');
     link(node.related ? t('相邻问题', 'Adjacent issue') : title, parent);
   }
   if (reference && reference !== parent && reference !== problem) {
