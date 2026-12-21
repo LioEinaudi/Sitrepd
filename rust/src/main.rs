@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod daemon;
 mod doctor;
+mod export;
 mod hooks;
 mod lifecycle;
 mod mcp;
