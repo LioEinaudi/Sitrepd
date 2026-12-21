@@ -20,7 +20,12 @@ fn field(item: &Value, key: &str) -> String {
 
 fn byline(item: &Value) -> String {
     format!(
-        "#{} `{}` by {}",
+        "{}#{} `{}` by {}",
+        if item["type"] == "method" {
+            "【方法】"
+        } else {
+            ""
+        },
         item["seq"],
         field(item, "event_id"),
         field(item, "actor")
@@ -32,9 +37,19 @@ fn step(item: &Value) -> String {
 }
 
 fn line(item: &Value) -> String {
-    let mut out = String::new();
+    let context = array(&item["context"]);
+    let mut out: String = context.iter().map(step).collect();
     if let Some(target) = item.get("reference") {
-        out.push_str(&step(target));
+        if context.iter().any(|e| e["type"] == "method") {
+            // The problem closed by ref may live outside the execution path.
+            out = format!(
+                "【闭环问题】{} {} · {out}",
+                byline(target),
+                field(target, "text")
+            );
+        } else {
+            out.push_str(&step(target));
+        }
     }
     out.push_str(&byline(item));
     if let Some(agent) = item["subagent"].as_str() {
@@ -230,12 +245,7 @@ fn dropped(lines: &mut Vec<String>, brief: &Value) {
         .into(),
     );
     for item in dropped {
-        let context: String = array(&item["context"]).iter().map(step).collect();
-        lines.push(format!(
-            "- {} · {context}{}",
-            field(item, "subtopic"),
-            line(item)
-        ));
+        lines.push(format!("- {} · {}", field(item, "subtopic"), line(item)));
     }
     omitted(lines, brief, "omitted_dropped", "失败路线");
 }
