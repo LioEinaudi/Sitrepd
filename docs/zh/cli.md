@@ -26,7 +26,7 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 | `down` | `--port <port>`、`--data-dir <dir>` | 仅停止经校验的受管守护进程 |
 | `uninstall` | `--workspace <dir>`、`--port <port>`、`--data-dir <dir>`、`--dry-run`、`--force`、`--global-skills` | 移除项目 hooks、围栏内的指令、Skill、配置与指针。保留其余内容、备份、守护进程、二进制和 SQLite。仅在传入 `--global-skills` 时移除全局 Skill |
 | `rollback` | `--workspace <dir>`、`--list`、`--dry-run`、`--id <id>` | 仅恢复项目文件，默认使用最新快照。文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚 |
-| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。仅删除 `sitrepd.sqlite`、`sitrepd.sqlite-wal` 与 `sitrepd.sqlite-shm`，保留分权令牌，绝不自动触发 |
+| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。删除事件库及其 WAL、SHM 文件和可选的[会话库及附属文件](operations.md#会话回溯)，保留分权令牌，绝不自动触发 |
 
 ## 备份与 doctor 输出
 
@@ -129,6 +129,42 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 `sitrepd doctor` 与 `sitrepd status` 检查配置、绑定、任务、守护进程版本与构建信息、指令文件及 Hook 配置，不启动服务，也无法确认宿主是否已信任项目。若版本或构建不匹配，按建议的 `sitrepd restart` 命令使用原端口和数据目录重启托管服务。若绑定缺失或损坏、任务不存在或端点不匹配，先执行 `sitrepd doctor`，再通过 `sitrepd use` 绑定已确认的任务 ID，或用 `sitrepd untrack` 清理失效绑定。不要根据服务列表猜测任务归属。
 
 仅有旧指针时，`begin` 可继续交接，不会自动创建配置。`follow-up` 遇到运行中的任务返回 `requires_terminal`。重试返回 `duplicate` 时核对 `bound`，旧请求不会覆盖较新的绑定。`reported` 表示已收到建单回执，但绑定或读取失败，请按 `diagnostic` 和 `commands` 核实任务。`error` 表示操作失败。
+
+## 可选会话回溯
+
+会话回溯默认关闭。需要从一条简报找到对应宿主会话时，在工作区运行以下命令。示例中的会话 ID 仅用于演示，请换成自己的 ID。
+
+```sh
+sitrepd enable --session-trace --dry-run
+sitrepd enable --session-trace
+sitrepd start "Audit" --task audit --event-id e1 --next "Check results" --session-host codex --native-session-id sample-1
+sitrepd session locate --task audit --event e1 --json
+```
+
+新启动的托管服务会沿用 `start` 或 `begin` 所在工作区的授权。若服务已经运行，请用 `sitrepd restart --session-trace` 重启托管服务，或停止前台服务再执行 `sitrepd serve --session-trace`。需要只读查询时，在启用工作区和启动服务时都加上 `--allow-session-query`。详见[服务端授权和撤销](operations.md#会话回溯)。
+
+用 `sitrepd enable --no-allow-session-query` 撤销只读查询，或用 `sitrepd enable --no-session-trace` 关闭工作区回溯。`sitrepd mcp --enable-session-tools` 只增加 `locate_session` 和 `query_session` 两个只读工具。
+
+### 为事件关联会话
+
+为 `start`、创建事件的 `begin`、`progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 或 `finish` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
+
+合法 ID 需匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`，且敏感信息检测会拒绝可疑值。未显式传入 `--native-session-id` 时，`codex` 仅在可用时读取 `CODEX_THREAD_ID`，`claude` 仅在可用时读取 `CLAUDE_CODE_SESSION_ID`（继承的环境变量可能过时）。`agy` 与 `generic` 仅接受显式 `--native-session-id`。Sitrepd 不扫描私有文件，不存储会话逐字稿，也不执行宿主程序。
+
+### 查询与定位会话关联
+
+以下操作均需独立的 `session.token`。所有 `session` 子命令均支持 `--workspace`、`--port`、`--data-dir` 与 `--json`。
+
+- `sitrepd session list --task <id>` 返回指定任务的会话关联列表。
+- `sitrepd session locate --task <id> --event <event_id>`（任务可使用当前工作区绑定）或 `sitrepd session locate --ref <session_ref>` 定位关联会话。
+- `sitrepd session query --task <id> --event <event_id>` 需要单独开启查询授权（未开启时返回 `SESSION_QUERY_DISABLED`）。内置宿主暂无受支持的只读查询接口，会返回 `unsupported` 及位置与原因。
+- `sitrepd session resume-hint --task <id> --event <event_id>` 仅输出手动恢复命令 `codex resume <id>` 或 `claude --resume <id>`，且 `auto_resume` 为 `false`。`agy` 与 `generic` 返回 `unsupported`。禁止自动恢复与自动续跑。
+
+### 失败与重复关联行为
+
+会话关联元数据在 v1 事件提交回执之后写入。若提交后关联失败，标准错误会输出 `event committed, session unlinked`。切勿重发事件来修复关联。
+
+完全相同的重复关联返回 `duplicate: true`，变更内容则返回 `409 SESSION_LINK_CONFLICT`。查询时会重新核对 `task_id`、`event_id`、`seq`、`received_at` 与 `subagent`，恢复点不一致时返回 `SESSION_EVENT_MISMATCH`。
 
 ## 服务参数与环境变量
 

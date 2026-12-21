@@ -178,7 +178,7 @@ Open a fresh session from the root of the target project. Inspect config files, 
 
 ### Discover and use the MCP tools
 
-On all three hosts, send one `tools/list` request and check that the response includes all five tools on one page (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`).
+With the default configuration on all three hosts, send one `tools/list` request and check that the response includes all five tools on one page (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`).
 
 1. Call `begin_task` with `goal`, `next` and `actor`. Set `workspace` if the adapter starts outside the project. Stop reporting on `disabled` or `not_enabled`. On `needs_intent` with `reason` set to `goal_mismatch`, check the goal and call again with `intent` set to `continue`, `new` or `parallel` and `expect_task` set to the returned task ID.
 2. Call `report_update` with your own `actor`, the event `type`, `text` and any [required event fields](protocol.md). It accepts `progress`, `decision`, `problem`, `resolve`, `ask`, `answer` and `finish`. Omit `base_version` to let the adapter read the version and retry conflicts within limits.
@@ -187,6 +187,18 @@ On all three hosts, send one `tools/list` request and check that the response in
 For `report_update` and `get_handoff`, pass `task_id` or an explicit `workspace` bound to a task on the same service. An explicit ID takes precedence. Pin the ID for parallel work. Sub-agent reports require `task_id`.
 
 To verify persistence, submit a test event to an isolated service and read it back with `get_task`. If a write returns `DELIVERY_UNCONFIRMED` or `未送达`, check `sitrepd status` at the same endpoint, the auto-start settings and read access to the data directory. After restoring connectivity, retry with the **same task ID, event ID and payload** in case the first write committed. Never print local credentials while troubleshooting.
+
+## Optional Session Traceability and MCP Tools
+
+After [enabling tracing](cli.md#optional-session-traceability), select the host with `--session-host` on each CLI report. Main agents, subagents and later sessions can link independently. Explicit `--native-session-id` takes precedence. Inherited shell variables may refer to an earlier session.
+
+- `codex` can read [CODEX_THREAD_ID](https://github.com/openai/codex/blob/main/codex-rs/exec-server/README.md).
+- `claude` can read [CLAUDE_CODE_SESSION_ID](https://code.claude.com/docs/en/env-vars).
+- `agy` and `generic` require an explicit ID.
+
+MCP lists five tools by default. Run `sitrepd mcp --enable-session-tools` or set `SITREPD_ENABLE_SESSION_TOOLS=1` to add `locate_session` and `query_session` on the same page. Both read-only tools take `task_id` and `event_id`, require `session.token` and respect the server and MCP working directory's workspace restrictions. Queries require a separate grant. Built-in hosts return `unsupported` with the location. MCP offers no resume or continue tool.
+
+MCP session tool outputs expose private session identifiers to the authorized host. Never paste those outputs into Sitrepd reports. Session link fields are excluded from the v1 database, task APIs, ordinary resume, handoffs, Web UI, and `doctor` output.
 
 ## Continuous Tracking & Cross-Agent Handoff
 

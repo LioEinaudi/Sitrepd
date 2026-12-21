@@ -56,9 +56,18 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 
 续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。
 
+## 可选会话回溯规则
+
+- 默认关闭。仅在用户明确授权、服务端启用且工作区允许时传入会话关联参数。
+- 每次显式 CLI 上报独立关联当前会话（涵盖 `start`、创建事件时的 `begin`、`progress`、`decision`、`problem`、`resolve`、`ask`、`answer`、`finish`），包括主会话、子会话与后续会话。
+- 关联时必须提供 `--session-host codex|claude|agy|generic`。`codex` 未显式传 `--native-session-id` 时仅读取 `CODEX_THREAD_ID`，`claude` 仅读取 `CLAUDE_CODE_SESSION_ID`，继承的环境变量可能过时。`agy` 与 `generic` 必须显式传入 `--native-session-id`。
+- 仅在明确启用 `mcp --enable-session-tools` 后使用会话工具。会话 ID 与 MCP `locate_session`、`query_session` 的输出均为私有数据，禁止粘贴到上报正文、进展或交接内容中，也禁止在事件中输出 `session.token`。
+- 若提交事件后 stderr 提示 `event committed, session unlinked`，禁止重发该事件来补建关联。
+- 禁止自动恢复或自动续跑原生宿主会话。`session resume-hint` 仅提供手动命令。
+
 ## MCP 任务工具
 
-一次 `tools/list` 请求即可获取全部五个 MCP 工具。同一事件选用 CLI 或 MCP，避免跨通道重复上报。
+默认一次 `tools/list` 请求即可获取全部五个 MCP 工具。同一事件选用 CLI 或 MCP，避免跨通道重复上报。
 
 - 主 Agent 可用 `begin_task` 代替 `sitrepd begin`，传入 `goal`、`next`、`actor` 和目标 `workspace`（默认适配器工作目录）。按上面的 `action` 规则处理。目标不一致时先停下续报，确认意图后带上 `expect_task` 和 `intent`。重试创建时复用原 `request_id`。
 - `report_update` 和 `get_handoff` 需要 `task_id` 或显式 `workspace`。并行任务与子代理固定传 `task_id`。MCP 不读取 `SITREPD_TASK`。工作区须为已有的本地目录，路径不能含符号链接或 `..`。不要传任何凭据。

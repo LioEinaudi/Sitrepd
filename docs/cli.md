@@ -26,7 +26,7 @@ Start project onboarding with `sitrepd install-skill --project .`, `sitrepd enab
 | `down` | `--port <port>`, `--data-dir <dir>` | Stops a verified managed daemon only |
 | `uninstall` | `--workspace <dir>`, `--port <port>`, `--data-dir <dir>`, `--dry-run`, `--force`, `--global-skills` | Removes project hooks, fenced instructions, Skills, config, and pointer. Keeps other content, backups, daemon, binary, and SQLite. Removes global Skills only when `--global-skills` is passed |
 | `rollback` | `--workspace <dir>`, `--list`, `--dry-run`, `--id <id>` | Restores project files only, defaulting to the latest snapshot. Refuses all changes if post-change hashes or expected absence mismatch |
-| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes only `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm`, preserving scoped tokens. Never runs automatically |
+| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes the event database, its WAL and SHM files and any [session database and companions](operations.md#session-traceability), preserving scoped tokens. Never runs automatically |
 
 ## Backups and doctor output
 
@@ -129,6 +129,42 @@ If `action` is `error` and `code` is `DELIVERY_UNCONFIRMED`, the service may hav
 `sitrepd doctor` and `sitrepd status` inspect settings, the binding and task, daemon version and build, instructions, and hook configuration without starting the service. These checks cannot verify host trust. For a version or build mismatch, use the suggested `sitrepd restart` command with the same port and data directory. For missing or invalid bindings, missing tasks, or endpoint mismatches, run `sitrepd doctor`, then bind a verified task ID with `sitrepd use` or clear the stale pointer with `sitrepd untrack`. Never infer ownership from the service list.
 
 A legacy pointer works with `begin` without creating a config. A `follow-up` against a running task returns `requires_terminal`. For a `duplicate` retry, check `bound`. A late retry leaves newer bindings intact. If `reported` signals a successful write followed by a binding or read failure, verify the task with `diagnostic` and `commands`. An `error` indicates an operation failed.
+
+## Optional Session Traceability
+
+Session tracing is off by default. To find the host session behind a report, run these commands in a workspace. Replace the sample ID with your own session ID.
+
+```sh
+sitrepd enable --session-trace --dry-run
+sitrepd enable --session-trace
+sitrepd start "Audit" --task audit --event-id e1 --next "Check results" --session-host codex --native-session-id sample-1
+sitrepd session locate --task audit --event e1 --json
+```
+
+When `start` or `begin` launches a managed daemon, it passes the workspace grants. For an existing daemon, run `sitrepd restart --session-trace`. For a foreground service, stop it and run `sitrepd serve --session-trace`. To permit read-only queries, add `--allow-session-query` when enabling the workspace and starting the service. See [server grants and revocation](operations.md#session-traceability).
+
+Revoke queries with `sitrepd enable --no-allow-session-query` or disable tracing in the workspace with `sitrepd enable --no-session-trace`. Running `sitrepd mcp --enable-session-tools` adds only the read-only `locate_session` and `query_session` tools.
+
+### Link a report
+
+Add `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` to `start`, `begin` when creating an event, `progress`, `decision`, `problem`, `resolve`, `ask`, `answer` or `finish`. Choose a session independently for each main, subagent or later report. Omit the flags to skip capture.
+
+Safe IDs must match `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`, and secret detection rejects suspicious values. When `--native-session-id` is omitted, `codex` reads only `CODEX_THREAD_ID` and `claude` reads only `CLAUDE_CODE_SESSION_ID` if available (inherited environment variables may be stale). `agy` and `generic` accept an explicit `--native-session-id` only. Sitrepd performs no private file scanning, transcript storage, or host execution.
+
+### Inspect Session Links
+
+Each operation requires the separate `session.token` credential. All `session` commands accept `--workspace`, `--port`, `--data-dir`, and `--json`.
+
+- `sitrepd session list --task <id>` returns links for a task.
+- `sitrepd session locate --task <id> --event <event_id>` (task may use workspace binding) or `sitrepd session locate --ref <session_ref>` locates a linked session.
+- `sitrepd session query --task <id> --event <event_id>` requires separate query opt-in (otherwise returns `SESSION_QUERY_DISABLED`). Built-in hosts have no supported read-only query API and return `unsupported` with location and reason.
+- `sitrepd session resume-hint --task <id> --event <event_id>` prints a manual `codex resume <id>` or `claude --resume <id>` command with `auto_resume` set to `false`. `agy` and `generic` return `unsupported`. Automatic resume and continuation are forbidden.
+
+### Failure and Relink Behavior
+
+Session link metadata is written after the v1 event commit receipt. If linking fails after commit, the CLI prints `event committed, session unlinked` to stderr. Never resend the event to repair a failed link.
+
+Identical relinks return `duplicate: true`. Changed link metadata returns `409 SESSION_LINK_CONFLICT`. Lookup rechecks `task_id`, `event_id`, `seq`, `received_at`, and `subagent`, and returns `SESSION_EVENT_MISMATCH` on mismatched restores.
 
 ## Server Flags & Environment Variables
 
