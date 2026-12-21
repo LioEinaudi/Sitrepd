@@ -16,6 +16,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+use tokio::sync::OwnedMutexGuard;
 
 pub use commands::{capture, post_commit, requested, run, tool};
 
@@ -226,21 +227,40 @@ impl Lookup {
         Ok(lookup)
     }
 
-    pub fn execute(&self, dir: &Path, store: &Store, trace: Trace) -> Result<Value, AppError> {
+    pub fn execute(
+        &self,
+        dir: &Path,
+        store: OwnedMutexGuard<Store>,
+        trace: Trace,
+    ) -> Result<Value, AppError> {
+        self.execute_with(dir, store, trace, |name| {
+            AdapterRegistry::builtin().find(name)
+        })
+    }
+
+    fn execute_with<'a>(
+        &self,
+        dir: &Path,
+        store: OwnedMutexGuard<Store>,
+        trace: Trace,
+        find_host: impl Fn(&str) -> Option<&'a dyn HostAdapter>,
+    ) -> Result<Value, AppError> {
         trace.authorize(self.action)?;
         let rows = storage::find(
             dir,
-            store,
+            &store,
             self.task.as_deref(),
             self.event.as_deref(),
             self.reference.as_deref(),
         )?;
+        // All rows are now verified against the same committed history.
+        // No host operation should delay an unrelated report or task read.
+        drop(store);
         let mut links = Vec::with_capacity(rows.len());
         for row in rows {
             let native = &row.native;
             // Validate again after a restore, before printing or delegating.
-            let host = AdapterRegistry::builtin()
-                .find(&native.host)
+            let host = find_host(&native.host)
                 .filter(|host| host.capabilities().native_session.can_locate)
                 .ok_or_else(invalid)?;
             context(
@@ -315,6 +335,7 @@ mod tests {
     struct Mock {
         capable: bool,
         calls: AtomicUsize,
+        store: Option<std::sync::Arc<tokio::sync::Mutex<Store>>>,
     }
 
     impl HostAdapter for Mock {
@@ -342,6 +363,13 @@ mod tests {
         }
 
         fn read_only_query(&self, locator: &SessionLocator) -> Result<SessionQueryOutput> {
+            if let Some(store) = &self.store {
+                // A concurrent task read must be able to proceed immediately.
+                store
+                    .try_lock()
+                    .expect("host query held the Store lock")
+                    .list()?;
+            }
             self.calls.fetch_add(1, Ordering::Relaxed);
             assert_eq!(locator.native_session_id, "mock-id");
             Ok(SessionQueryOutput::Supported(json!({"available":true})))
@@ -353,6 +381,7 @@ mod tests {
         let mut mock = Mock {
             capable: false,
             calls: AtomicUsize::new(0),
+            store: None,
         };
         let native = mock.explicit("mock-id", None).unwrap();
         let query = |host: &Mock, enabled, allow_read_query| {
@@ -379,6 +408,41 @@ mod tests {
         );
         assert_eq!(mock.calls.load(Ordering::Relaxed), 0);
         assert_eq!(query(&mock, true, true)?["output"]["available"], true);
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn verified_query_releases_store_before_delegating() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("data");
+        auth::prepare_dir(&dir)?;
+        let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
+        store.report(&json!({"v":1,"type":"start","task_id":"t","event_id":"e",
+            "actor":"lead","text":"Check","next":"Verify","base_version":0}))?;
+        link(
+            &dir,
+            &store,
+            json!({"task_id":"t","event_id":"e","host":"generic",
+            "native_session_id":"mock-id"}),
+        )?;
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(store));
+        let mock = Mock {
+            capable: true,
+            calls: AtomicUsize::new(0),
+            store: Some(store.clone()),
+        };
+        let trace = Trace {
+            enabled: true,
+            allow_read_query: true,
+        };
+        let lookup =
+            Lookup::parse(&"/api/session-links?task_id=t&event_id=e&action=query".parse()?)?;
+        let output = lookup.execute_with(&dir, store.try_lock_owned()?, trace, |name| {
+            assert_eq!(name, "generic");
+            Some(&mock)
+        })?;
+        assert_eq!(output["status"], "supported");
         assert_eq!(mock.calls.load(Ordering::Relaxed), 1);
         Ok(())
     }

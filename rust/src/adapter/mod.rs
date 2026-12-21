@@ -87,6 +87,7 @@ pub struct Capabilities {
     pub skill_global_dir: &'static str,
     pub mcp: McpSupport,
     pub hooks: Option<HookCapability>,
+    // None means explicit IDs only. No environment source is documented.
     pub session_id: Option<SessionIdCapability>,
     pub native_session: NativeSessionCapability,
 }

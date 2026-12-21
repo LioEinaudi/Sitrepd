@@ -239,8 +239,16 @@ impl Server {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T, AppError> + Send + 'static,
     {
-        let mut store = self.store.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || op(&mut store))
+        self.with_store(move |mut store| op(&mut store)).await
+    }
+
+    async fn with_store<F, T>(&self, op: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(tokio::sync::OwnedMutexGuard<Store>) -> Result<T, AppError> + Send + 'static,
+    {
+        let store = self.store.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || op(store))
             .await
             .map_err(|_| AppError::internal())?
     }
@@ -313,7 +321,8 @@ impl Server {
                 }
                 Method::GET => {
                     let lookup = session::Lookup::parse(uri)?;
-                    self.query(move |s| lookup.execute(&dir, s, trace)).await?
+                    self.with_store(move |s| lookup.execute(&dir, s, trace))
+                        .await?
                 }
                 _ => {
                     return Err(AppError::new(
