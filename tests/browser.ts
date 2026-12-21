@@ -1819,6 +1819,14 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
     await page.setViewportSize({ width, height: 900 });
     await checkViewport(page);
   }
+  // Reproduce wide macOS font metrics even on runners with narrower fonts.
+  await page.locator('#help .source').evaluate((label: HTMLElement) => { label.style.letterSpacing = '3px'; });
+  for (const width of [1101, 931]) {
+    await page.setViewportSize({ width, height: 900 });
+    await checkViewport(page);
+    const help = await box(page.locator('#help'));
+    assert.ok(help.right < (await box(page.locator('#hud-bottom-right'))).x);
+  }
 });
 
 const projectCard = (page: Page, id: string) => page.locator('.project-node[data-task-id="' + id + '"]');

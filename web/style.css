@@ -280,7 +280,7 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 .square { width: var(--row); padding: 0; flex-shrink: 0 }
 .square svg { width: 18px; height: 18px }
 #lang-toggle { font-size: 13px; font-weight: 650 }
-.dock { --tools: 650px }
+.dock { --tools: 650px; --help-space: 280px }
 #hud-top-left { max-width: min(800px, calc(100vw - var(--tools))) }
 @media (width > 759px) {
   #hud-top-right { max-width: calc(var(--tools) - 2 * var(--edge) - 10px) }
@@ -313,12 +313,17 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 #modules:empty { display: none }
 .module .mono { color: var(--sub); font-size: 14px }
 .module[aria-expanded=true] .mono { color: inherit }
-#help { padding: 5px; gap: 9px; color: var(--ink); min-height: var(--row) }
+/* Both bottom docks must fit even when platform fonts widen the source label. */
+#hud-bottom-left { max-width: calc(var(--help-space) - 2 * var(--edge) - 6px) }
+#help { min-width: 0; padding: 5px; gap: 6px; color: var(--ink); min-height: var(--row) }
 #help .logo { width: 23px; height: 23px; stroke-width: 2.1 }
 #help b { font-size: 18px; letter-spacing: -.05em }
-#help .source { color: var(--sub); font-size: 12px; border-left: 1px solid var(--dash); margin-left: 3px; padding-left: 12px }
+#help .source {
+  color: var(--sub); font-size: 12px; border-left: 1px solid var(--dash); padding-left: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 #help svg:last-child { width: 14px; height: 14px; color: var(--sub) }
-#hud-bottom-right { max-width: calc(100vw - 280px) }
+#hud-bottom-right { max-width: calc(100vw - var(--help-space)) }
 #stage-controls { min-width: 0 }
 #stage-controls:has(#subtopics[hidden]) { display: none }
 #view-mode, #topic-rail, .zoom-controls { padding: 4px; gap: 1px }
@@ -518,7 +523,7 @@ button.primary { padding-inline: 18px }
   #task-name { gap: 5px }
   #task-name b { max-width: 114px; flex-shrink: 1 }
   #task-name .goal { display: none }
-  #hud-bottom-right { max-width: calc(100vw - 270px) }
+  .dock { --help-space: 270px }
 }
 @media (max-width: 930px) {
   .dock { --tools: 368px }
@@ -542,7 +547,7 @@ button.primary { padding-inline: 18px }
   .module-name { display: inline }
   #help { gap: 5px }
   #help .source { display: none }
-  #hud-bottom-right { max-width: calc(100vw - 152px) }
+  .dock { --help-space: 158px }
   #stage-controls { gap: 4px }
   #view-mode button { padding-inline: 6px; font-size: 12px }
   #subtopics .subtopic-go { max-width: 122px; padding-inline: 6px; font-size: 12px }
@@ -561,7 +566,8 @@ button.primary { padding-inline: 18px }
   #task-name .goal, #help b, #help svg:last-child { display: none }
   #task-name b { font-size: 13px; min-width: 0 }
   #demo, #unread { font-size: 11px }
-  #hud-bottom-right { max-width: calc(100vw - 57px); gap: 4px }
+  .dock { --help-space: 59px }
+  #hud-bottom-right { gap: 4px }
   #modules:has(> :nth-child(3)) .module-name { display: none }
   #fit { padding-inline: 6px; gap: 4px }
   .zoom-controls button { min-width: 28px; padding: 0 4px }
