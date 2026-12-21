@@ -123,7 +123,7 @@ fn update(
     }
     if install && status == "installed" {
         batch.record(name, original.bytes.as_deref());
-        println!("up-to-date {}", file.display());
+        batch.report(format!("up-to-date {}", file.display()));
         return Ok(());
     }
     let edit = driver.merge(&mut doc, name, install, batch.dry, existed);
@@ -146,11 +146,11 @@ fn update(
             println!("[dry-run] remove managed {what} from {}", file.display());
         }
     } else {
-        println!(
+        batch.report(format!(
             "{} {}",
             if install { "installed" } else { "removed" },
             file.display()
-        );
+        ));
     }
     batch.record(name, install.then_some(bytes.as_slice()));
     batch.change(original, (edit != HookEdit::Delete).then_some(bytes));

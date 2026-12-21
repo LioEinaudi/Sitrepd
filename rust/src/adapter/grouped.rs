@@ -39,6 +39,12 @@ fn managed(item: &Value) -> Option<(Checkpoint, bool)> {
     RULES.iter().find(|c| c.0 == name).map(|&c| (c, keep_empty))
 }
 
+fn custom_group(group: &Value) -> bool {
+    group
+        .as_object()
+        .is_none_or(|fields| fields.keys().any(|k| k != "hooks" && k != "matcher"))
+}
+
 impl GroupedHooks {
     fn handler(&self, name: &str, keep_empty: bool) -> Value {
         // Preserve a pre-existing empty event array on removal, without storing
@@ -98,6 +104,7 @@ impl HookDriver for GroupedHooks {
                         continue;
                     };
                     checks[name] = if checks[name] == "missing"
+                        && !custom_group(group)
                         && event == kind
                         && group.get("matcher").and_then(Value::as_str) == matcher
                         && *entry == self.handler(name, keep_empty)
@@ -135,11 +142,7 @@ impl HookDriver for GroupedHooks {
                     if event != kind
                         || *item != self.handler(name, keep)
                         || (actual != matcher && !(name == "session-start" && actual.is_none()))
-                        || group
-                            .as_object()
-                            .unwrap()
-                            .keys()
-                            .any(|k| k != "hooks" && k != "matcher")
+                        || custom_group(group)
                     {
                         return true;
                     }

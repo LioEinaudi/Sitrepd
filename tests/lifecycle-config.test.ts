@@ -75,7 +75,8 @@ test('project Skill dry runs and conflicts leave both hosts untouched, force sav
   unlinkSync(skill(root, '.claude'));
   const previous = ids(backups);
   assert.match(await install('--dry-run'), /conflict/i);
-  await assert.rejects(install(), /--force/);
+  await assert.rejects(install(), (err: {stdout: string; stderr: string}) =>
+    !err.stdout.includes('installed') && /--force/.test(err.stderr));
   assert.equal(read(skill(root)), edit);
   assert.ok(!existsSync(skill(root, '.claude')));
   assert.deepEqual(ids(backups), previous);
@@ -423,4 +424,43 @@ test('rollback rejects tracked backups, traversal, modified copies and re-create
   writeFileSync(join(dir, '0.bin'), 'modified');
   await assert.rejects(cli('rollback'));
   assert.ok(!existsSync(agents) && !existsSync(claude));
+});
+
+test('damaged workspace metadata can be previewed, removed and restored byte for byte', async t => {
+  const { cli, config, pointer, agents, endpoint } = await fixture(t);
+  await cli('enable', ...endpoint);
+  for (const path of [config, pointer]) {
+    const before = existsSync(path) ? read(path) : null;
+    writeFileSync(path, '{damaged');
+    await cli('uninstall', '--dry-run');
+    assert.equal(read(path), '{damaged');
+    await cli('uninstall', ...(path === pointer ? ['--force'] : []));
+    assert.ok(!existsSync(config) && !existsSync(agents) && !existsSync(pointer));
+    await cli('rollback');
+    assert.equal(read(path), '{damaged');
+    if (before === null) unlinkSync(path);
+    else writeFileSync(path, before);
+  }
+});
+
+test('a managed group with extra fields requires explicit repair and a failed batch reports no removals', async t => {
+  const { cli, root, hooks } = await fixture(t);
+  await cli('enable', '--hooks');
+  const settings = join(root, '.claude/settings.local.json');
+  const doc = json(settings);
+  doc.hooks.SessionStart[0].description = 'user group';
+  writeFileSync(settings, JSON.stringify(doc));
+  await cli('enable', '--hooks');
+  assert.deepEqual(json(settings), doc);
+  assert.equal(JSON.parse(await cli('doctor', '--json')).hooks.claude, 'outdated');
+  const before = read(hooks);
+  await assert.rejects(cli('uninstall'), (err: {stdout: string; stderr: string}) =>
+    !err.stdout.includes('removed') && /conflict/.test(err.stderr));
+  assert.equal(read(hooks), before);
+  await cli('enable', '--hooks', '--force');
+  const report = JSON.parse(await cli('doctor', '--json'));
+  assert.equal(report.hooks.claude, 'installed');
+  assert.deepEqual(report.security.managed_conflicts, []);
+  await cli('rollback');
+  assert.deepEqual(json(settings), doc);
 });

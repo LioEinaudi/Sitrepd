@@ -27,7 +27,7 @@ pub fn hash(bytes: &[u8]) -> String {
 pub fn directories(dir: &Path) -> Result<()> {
     for p in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
         ensure!(
-            workspace::entry(p)
+            workspace::directory_component(p, dir)
                 .context("必须使用普通目录，不能是符号链接")?
                 .is_none_or(|m| m.is_dir()),
             "必须使用普通目录 {}",
@@ -205,6 +205,7 @@ pub struct Batch {
     pub dry: bool,
     pub force: bool,
     edits: Vec<Edit>,
+    messages: Vec<String>,
     manifest: State,
     managed: Managed,
     _workspace: Option<workspace::WorkspaceLock>,
@@ -248,6 +249,7 @@ impl Batch {
             dry,
             force,
             edits: vec![],
+            messages: vec![],
             manifest,
             managed,
             _workspace: project_lock,
@@ -264,6 +266,14 @@ impl Batch {
             self.managed.insert(name.into(), hash(bytes));
         } else {
             self.managed.remove(name);
+        }
+    }
+
+    pub fn report(&mut self, message: String) {
+        if self.dry {
+            println!("[dry-run] {message}");
+        } else {
+            self.messages.push(message);
         }
     }
 
@@ -301,13 +311,27 @@ impl Batch {
                 changes.extend(batch.edits.iter().map(|edit| (batch.root.as_path(), edit)));
             }
         }
+        // Keep recoverable private bytes on disk before touching any target.
+        // Only a committed edit may become the latest rollback candidate.
+        let mut snapshots = Vec::new();
         for (temp, final_dir) in pending {
             directories(temp.path())?;
             auth::verify_dir(temp.path())?;
-            fs::rename(temp.path(), final_dir)?;
-            let _ = temp.keep();
+            snapshots.push((temp.keep(), final_dir));
         }
-        apply(&changes)
+        apply(&changes)?;
+        for (dir, dest) in snapshots {
+            directories(&dir)?;
+            auth::verify_dir(&dir)?;
+            fs::rename(dir, dest)
+                .context("Changes applied. Private backup retained under its pending name")?;
+        }
+        for batch in batches {
+            for message in batch.messages {
+                println!("{message}");
+            }
+        }
+        Ok(())
     }
 
     fn snapshot(&mut self, operation: &str) -> Result<Option<(tempfile::TempDir, PathBuf)>> {
@@ -545,4 +569,41 @@ pub fn rollback(
         bail!("Unknown backup id")
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_commit_keeps_the_previous_rollback_candidate() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = &temp.path().canonicalize()?;
+        let mut first = Batch::open(root, false, false, false)?;
+        first.change(State::read(root, "rules")?, Some(b"v1".to_vec()));
+        first.commit("init")?;
+        let previous = ids(root)?;
+        let mut second = Batch::open(root, false, false, false)?;
+        second.change(State::read(root, "new")?, Some(b"v2".to_vec()));
+        // Force the second write to fail during apply, after preflight.
+        second.change(State::read(root, "new/child")?, Some(b"conflict".to_vec()));
+        assert!(second.commit("init").is_err());
+        assert_eq!(ids(root)?, previous);
+        assert!(!root.join("new").exists());
+        assert_eq!(fs::read(root.join("rules"))?, b"v1");
+        rollback(root, &BTreeSet::from(["rules".into()]), None, false, false)?;
+        assert!(!root.join("rules").exists());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_temporary_aliases_do_not_exempt_nested_symlinks() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir_in("/tmp")?;
+        directories(root.path())?;
+        symlink("/private/tmp", root.path().join("alias"))?;
+        assert!(directories(&root.path().join("alias/subdir")).is_err());
+        Ok(())
+    }
 }

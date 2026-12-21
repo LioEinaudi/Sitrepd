@@ -125,13 +125,34 @@ pub fn tracking_root(dir: Option<&str>) -> Result<PathBuf> {
     root(dir)
 }
 
+// macOS supplies these aliases on the system volume. Accept only the
+// specific OS mapping for an ancestor. Never exempt a user-selected leaf
+// or a redirect inside the workspace or data directory.
+pub(crate) fn directory_component(path: &Path, leaf: &Path) -> Result<Option<Metadata>> {
+    #[cfg(target_os = "macos")]
+    if path != leaf
+        && matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        && let Ok(target) = fs::read_link(path)
+    {
+        let private = Path::new("/private");
+        let expected = private.join(path.file_name().unwrap());
+        ensure!(
+            Path::new("/").join(target) == expected && entry(private)?.is_some_and(|m| m.is_dir()),
+            "Unsafe system path"
+        );
+        return entry(&expected);
+    }
+    let _ = leaf;
+    entry(path)
+}
+
 pub fn checked_dir(dir: Option<&str>) -> Result<PathBuf> {
     let start = dir.unwrap_or(".");
     ensure!(!start.trim().is_empty(), "--workspace 目录不能为空。");
     let path = absolute(Path::new(start))?;
     for part in path.ancestors() {
         ensure!(
-            entry(part)?.is_some_and(|m| m.is_dir()),
+            directory_component(part, &path)?.is_some_and(|m| m.is_dir()),
             "工作区目录不存在或无效 {}",
             part.display()
         );

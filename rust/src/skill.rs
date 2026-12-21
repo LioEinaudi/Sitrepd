@@ -82,11 +82,7 @@ pub fn plan(batch: &mut Batch, hosts: &[&str], remove: bool) -> Result<Vec<PathB
             batch.change(state, Some(BUNDLE.to_vec()));
             status
         };
-        println!(
-            "{}{status} {}",
-            if batch.dry { "[dry-run] " } else { "" },
-            path.display()
-        );
+        batch.report(format!("{status} {}", path.display()));
     }
     Ok(dirs)
 }
@@ -161,7 +157,7 @@ mod tests {
         fs::create_dir_all(&dir)?;
         fs::write(&other, b"original")?;
         fs::hard_link(&other, dir.join("SKILL.md"))?;
-        assert!(State::read(temp.path(), &file(".agents")).is_err());
+        assert!(State::read(&temp.path().canonicalize()?, &file(".agents")).is_err());
         assert_eq!(fs::read(other)?, b"original");
         Ok(())
     }

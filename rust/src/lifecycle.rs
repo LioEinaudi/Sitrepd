@@ -121,14 +121,19 @@ pub async fn uninstall(args: &[String]) -> Result<()> {
     for path in [project::FILE, CURRENT] {
         let state = State::read(&root, path)?;
         if state.bytes.is_some() {
-            println!("{}remove {path}", if dry { "[dry-run] " } else { "" });
+            project_batch.report(format!("remove {path}"));
             project_batch.change(state, None);
         }
     }
+    // Metadata parsing is only for the read-only health hint. Bad JSON
+    // must not defeat the regular-file, backup and conflict checks above.
+    let settings = project::read(&root);
+    let pointer = workspace::pointer(&root);
+    let damaged = settings.is_err() || pointer.is_err();
     let endpoint = project::endpoint(
         &opts,
-        project::read(&root)?.as_ref(),
-        workspace::pointer(&root)?.as_ref(),
+        settings.ok().flatten().as_ref(),
+        pointer.ok().flatten().as_ref(),
     )?;
     let mut batches = vec![project_batch];
     if opts.has("global-skills") {
@@ -144,6 +149,12 @@ pub async fn uninstall(args: &[String]) -> Result<()> {
                 let _ = fs::remove_dir(dir);
             }
         }
+    }
+    if damaged && !(opts.has("port") && opts.has("data-dir")) {
+        println!(
+            "Damaged workspace metadata. Daemon and history preserved. Verify --port and --data-dir before using sitrepd down or sitrepd purge-history --confirm."
+        );
+        return Ok(());
     }
     match daemon::get_health(&endpoint).await {
         Ok(Some(_)) => println!("Daemon still online. Run sitrepd down to stop it."),

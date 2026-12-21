@@ -90,8 +90,10 @@ fn source(state: &State) -> Result<&str> {
 pub fn instruction_status(file: &Path) -> &'static str {
     let check = || -> Result<_> {
         let state = State::read(
-            file.parent().unwrap(),
-            file.file_name().unwrap().to_str().unwrap(),
+            file.parent().context("Missing parent")?,
+            file.file_name()
+                .and_then(|n| n.to_str())
+                .context("Invalid instruction name")?,
         )?;
         Ok(match fence(source(&state)?, file)? {
             None => "missing",
@@ -142,7 +144,7 @@ pub fn plan(batch: &mut Batch, targets: &[InstructionTarget], remove: bool) -> R
                 continue;
             };
             let remaining = format!("{head}{tail}");
-            println!("{prefix}remove fence {}", file.display());
+            batch.report(format!("remove fence {}", file.display()));
             (!remaining.trim_start_matches('\u{feff}').trim().is_empty())
                 .then(|| remaining.into_bytes())
         } else {
@@ -154,7 +156,7 @@ pub fn plan(batch: &mut Batch, targets: &[InstructionTarget], remove: bool) -> R
             } else {
                 "created"
             };
-            println!("{prefix}{status} {}", file.display());
+            batch.report(format!("{status} {}", file.display()));
             if batch.dry && status != "up-to-date" {
                 println!("{BLOCK}");
             }
