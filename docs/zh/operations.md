@@ -94,7 +94,7 @@ sitrepd purge-history --confirm --port <port> --data-dir <dir>
 ## CI 与发布作业说明
 
 - 所有 GitHub Actions 均固定到提交 SHA。
-- CI 通过 `cargo metadata --locked --offline` 检查宿主依赖均来自 `crates.io`，不含漏洞公告扫描。
+- CI 通过 `cargo metadata --locked --offline` 检查当前构建平台的 Rust 外部依赖是否均来自 `crates.io`，不含漏洞公告扫描。
 - 推送 `v*` 标签后，工作流会先校验 `SHA256SUMS.txt`，再对发布归档与清单执行隔离的 build provenance attestation，发布前再次校验。
 - 发布阶段通过 `gh release create --draft --verify-tag` 分多次 API 请求上传资产，随后执行 `gh release edit --draft=false` 正式发布。
 

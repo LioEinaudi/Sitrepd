@@ -217,7 +217,7 @@ Antigravity 从 `.agents` 目录运行 `sitrepd hook session-start --host agy --
 ### 初始化项目指令（`sitrepd init`）
 
 ```sh
-sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run]
+sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]
 ```
 
 - **目录定位** — 从 `--workspace <目录>` 或当前目录向上寻找最近的 Git 根目录。无 Git 仓库时使用所选目录。

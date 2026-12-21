@@ -94,7 +94,7 @@ Maintainers can configure these protections in GitHub. The workflow does not cha
 ## CI and release job notes
 
 - All GitHub Actions are pinned to commit SHAs.
-- CI runs `cargo metadata --locked --offline` to check that host dependencies come from `crates.io`. CI runs no advisory scan.
+- CI runs `cargo metadata --locked --offline` to check that external Rust dependencies for the build platform come from `crates.io`. CI runs no advisory scan.
 - Pushing a `v*` tag verifies `SHA256SUMS.txt` before isolated build provenance attestation over release archives and the manifest, then verifies again before publish.
 - Release publishing runs `gh release create --draft --verify-tag` to upload assets across multiple API requests, followed by `gh release edit --draft=false`.
 
