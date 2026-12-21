@@ -3,7 +3,8 @@ param(
   [string]$Version = $env:SITREPD_VERSION,
   [string]$InstallDir = $env:SITREPD_INSTALL_DIR,
   [string]$BaseUrl = $env:SITREPD_BASE_URL,
-  [switch]$NoModifyPath
+  [switch]$NoModifyPath,
+  [switch]$VerifyAttestation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,13 @@ try {
 
 $Repo = 'LioEinaudi/Sitrepd'
 $Target = 'x86_64-pc-windows-msvc'
+
+if ($VerifyAttestation) {
+  $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $gh) {
+    throw 'GitHub CLI (gh) is required for -VerifyAttestation.'
+  }
+}
 
 if (-not $NoModifyPath -and $env:SITREPD_NO_MODIFY_PATH -eq '1') {
   $NoModifyPath = $true
@@ -102,6 +110,13 @@ try {
   }
   if ($actualSha -ne $expectedSha) {
     throw "SHA-256 checksum mismatch for '$archive' (expected $expectedSha, got $actualSha)."
+  }
+
+  if ($VerifyAttestation) {
+    & $gh.Source attestation verify $archivePath --repo $Repo
+    if ($LASTEXITCODE -ne 0) {
+      throw "Attestation verification failed for '$archive'."
+    }
   }
 
   Add-Type -AssemblyName System.IO.Compression.FileSystem

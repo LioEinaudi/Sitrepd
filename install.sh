@@ -5,6 +5,7 @@ REPO="LioEinaudi/Sitrepd"
 VERSION="${SITREPD_VERSION:-}"
 INSTALL_DIR="${SITREPD_INSTALL_DIR:-${HOME}/.local/bin}"
 BASE_URL="${SITREPD_BASE_URL:-}"
+VERIFY_ATTESTATION=0
 
 usage() {
   cat <<'EOF'
@@ -26,6 +27,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "Missing value for --version" >&2; exit 2; }
       VERSION="$2"
       shift 2
+      ;;
+    --verify-attestation)
+      VERIFY_ATTESTATION=1
+      shift
       ;;
     --dir)
       [ "$#" -ge 2 ] || { echo "Missing value for --dir" >&2; exit 2; }
@@ -51,6 +56,9 @@ need_cmd() {
   }
 }
 
+if [ "$VERIFY_ATTESTATION" = 1 ]; then
+  need_cmd gh
+fi
 need_cmd curl
 need_cmd tar
 need_cmd awk
@@ -173,6 +181,13 @@ if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
   echo "  expected: ${EXPECTED_SHA}" >&2
   echo "  actual:   ${ACTUAL_SHA}" >&2
   exit 1
+fi
+
+if [ "$VERIFY_ATTESTATION" = 1 ]; then
+  gh attestation verify "${TMP_DIR}/${ARCHIVE}" --repo "$REPO" || {
+    echo "Error: attestation verification failed for ${ARCHIVE}." >&2
+    exit 1
+  }
 fi
 
 mkdir -p "${TMP_DIR}/extract"
