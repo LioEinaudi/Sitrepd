@@ -12,6 +12,7 @@ mod lifecycle;
 mod mcp;
 mod project;
 mod protocol;
+mod purge;
 mod replay;
 mod resume;
 mod security;
@@ -45,6 +46,7 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         "enable" | "disable" => project::configure(command == "enable", args).await,
+        "purge-history" => purge::run(args).await,
         "uninstall" => lifecycle::uninstall(args).await,
         "rollback" => lifecycle::rollback(args),
         "privacy" => project::privacy(args).await,
