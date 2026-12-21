@@ -101,6 +101,9 @@ impl Connection {
         // A competing launch can connect as soon as bind succeeds, while
         // the new daemon is still publishing the keys. Wait for its public
         // response before opening the private file.
+        if scope == Scope::Session && status == StatusCode::FORBIDDEN {
+            return Err(crate::session::disabled().into());
+        }
         let key = scope.load(&endpoint.data_dir)?;
         let expected = auth::proof(&key, scope, &nonce, self.port);
         ensure!(

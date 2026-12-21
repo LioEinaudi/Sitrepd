@@ -156,6 +156,7 @@ impl Client {
                 "SERVICE_OFFLINE",
                 "服务离线，请先启动服务。",
             )),
+            Ok(Err(e)) if e.is::<AppError>() => Err(e.downcast::<AppError>().unwrap()),
             _ => Err(AppError::new(
                 503,
                 "SERVICE_UNAVAILABLE",
@@ -164,7 +165,16 @@ impl Client {
         }
     }
     pub async fn admin(&self, path: &str, body: &Value) -> Result<Value, AppError> {
-        let (status, value) = self.send(Scope::Admin, path, Some(body)).await?;
+        self.scoped(Scope::Admin, path, Some(body)).await
+    }
+
+    pub async fn scoped(
+        &self,
+        scope: Scope,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, AppError> {
+        let (status, value) = self.send(scope, path, body).await?;
         if status.is_success() {
             Ok(value)
         } else {

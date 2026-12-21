@@ -42,6 +42,12 @@ pub struct Store {
     pub privacy: Registry,
 }
 
+pub(crate) struct CommittedEvent {
+    pub seq: i64,
+    pub received_at: String,
+    pub subagent: Option<String>,
+}
+
 // Complete v1 snapshots can have a stale handoff phase. Cache only that
 // field for normal tasks, so a run of unnamed reports never rescans history.
 enum Recovery {
@@ -150,6 +156,27 @@ impl Store {
             Recovery::Phase(state.version, state.subtopic.flatten()),
         );
         Ok(receipt)
+    }
+
+    pub(crate) fn committed_event(
+        &self,
+        task: &str,
+        event: &str,
+    ) -> Result<Option<CommittedEvent>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT seq, received_at, json_extract(payload, '$.subagent')
+                 FROM events WHERE task_id = ? AND event_id = ?",
+            )?
+            .query_row([task, event], |row| {
+                Ok(CommittedEvent {
+                    seq: row.get(0)?,
+                    received_at: row.get(1)?,
+                    subagent: row.get(2)?,
+                })
+            })
+            .optional()?)
     }
 
     #[cfg(test)]

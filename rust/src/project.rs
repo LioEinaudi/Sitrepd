@@ -32,6 +32,8 @@ pub struct Config {
     pub data_dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub privacy: Option<Privacy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_trace: Option<crate::session::Trace>,
 }
 
 pub const FILE: &str = ".sitrepd/config.json";
@@ -134,8 +136,14 @@ fn plan(root: &Path, opts: &Args, enable: bool) -> Result<Change> {
         port: None,
         data_dir: None,
         privacy: None,
+        session_trace: None,
     });
     config.enabled = enable;
+    if !enable && config.session_trace.is_some() {
+        config.session_trace = Some(Default::default());
+    } else if enable {
+        crate::session::configure(opts, &mut config.session_trace)?;
+    }
     let pointer_path = root.join(".sitrepd/current.json");
     let mut remove = false;
     if enable {
@@ -218,7 +226,15 @@ pub async fn configure(enable: bool, args: &[String]) -> Result<()> {
             Selection::Project,
             args,
             &["workspace", "project", "port", "data-dir", "privacy"],
-            &["hooks", "dry-run", "force"],
+            &[
+                "hooks",
+                "dry-run",
+                "force",
+                "session-trace",
+                "no-session-trace",
+                "allow-session-query",
+                "no-allow-session-query",
+            ],
         )?
     } else {
         Args::parse(

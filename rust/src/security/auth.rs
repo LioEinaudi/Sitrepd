@@ -15,14 +15,30 @@ pub enum Scope {
     Read,
     Report,
     Admin,
+    Session,
 }
-const SCOPES: [Scope; 3] = [Scope::Read, Scope::Report, Scope::Admin];
+
+#[cfg(windows)]
+const MAIN_FILES: [&str; 4] = [
+    "sitrepd.sqlite",
+    "sitrepd.sqlite-wal",
+    "sitrepd.sqlite-shm",
+    "sitrepd.sqlite-journal",
+];
+pub const SESSION_FILES: [&str; 4] = [
+    "session-links.sqlite",
+    "session-links.sqlite-wal",
+    "session-links.sqlite-shm",
+    "session-links.sqlite-journal",
+];
+const SCOPES: [Scope; 4] = [Scope::Read, Scope::Report, Scope::Admin, Scope::Session];
 impl Scope {
     pub fn name(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::Report => "report",
             Self::Admin => "admin",
+            Self::Session => "session",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -63,19 +79,25 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
     builder.recursive(true).create(dir)?;
     #[cfg(windows)]
     if workspace::entry(dir)?.is_some_and(|m| m.is_dir()) && verify_dir(dir).is_err() {
-        // Only initialize an empty directory or a restored database. Never
-        // rewrite ACLs on arbitrary user files or pre-existing credentials.
+        // A cold restore may include both databases and their journals.
+        // Never adopt orphan journals, unrelated files or credentials.
+        let main = workspace::entry(&dir.join(MAIN_FILES[0]))?.is_some();
+        let session = main && workspace::entry(&dir.join(SESSION_FILES[0]))?.is_some();
         for item in fs::read_dir(dir)? {
             let path = item?.path();
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("invalid file name")?;
             ensure!(
-                matches!(
-                    path.file_name().and_then(|s| s.to_str()),
-                    Some("sitrepd.sqlite" | "daemon.log")
-                ) && workspace::single_file(
-                    &path,
-                    &workspace::entry(&path)?.context("missing file")?
-                )?
+                name == "daemon.log"
+                    || (main && MAIN_FILES.contains(&name))
+                    || (session && SESSION_FILES.contains(&name))
             );
+            ensure!(workspace::single_file(
+                &path,
+                &workspace::entry(&path)?.context("missing file")?
+            )?);
         }
         super::windows::directory(dir, true)?;
     }
@@ -84,13 +106,11 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
     // a private directory. Validate each handle without reading log or DB
     // contents or changing a pre-existing file's explicit permissions.
     #[cfg(windows)]
-    for name in [
-        "sitrepd.sqlite",
-        "sitrepd.sqlite-wal",
-        "sitrepd.sqlite-shm",
-        "sitrepd.sqlite-journal",
-        "daemon.log",
-    ] {
+    for name in MAIN_FILES
+        .into_iter()
+        .chain(SESSION_FILES)
+        .chain(["daemon.log", "session.token"])
+    {
         let path = dir.join(name);
         if let Some(meta) = workspace::entry(&path)? {
             ensure!(meta.is_file());
@@ -203,17 +223,27 @@ pub fn credential(dir: &Path, name: &str) -> Result<Option<String>> {
 }
 
 pub struct Keys {
-    scoped: [String; 3],
+    scoped: [Option<String>; SCOPES.len()],
+    inactive_session: Option<String>,
     legacy: Option<String>,
     dir: PathBuf,
 }
 impl Keys {
     // Caller already holds the exclusive SQLite lock. Publish each file
     // without replacement, so interrupted initialization is recoverable.
-    pub fn init(dir: &Path) -> Result<Self> {
+    pub fn init(dir: &Path, trace: bool) -> Result<Self> {
         let legacy = credential(dir, "write")?;
-        let mut scoped = [String::new(), String::new(), String::new()];
+        // Keep a previous credential on the denylist even after opt-out.
+        let inactive_session = if trace {
+            None
+        } else {
+            credential(dir, "session")?
+        };
+        let mut scoped = [const { None }; SCOPES.len()];
         for scope in SCOPES {
+            if scope == Scope::Session && !trace {
+                continue;
+            }
             let name = scope.name();
             let key = match credential(dir, name)? {
                 Some(key) => key,
@@ -227,31 +257,37 @@ impl Keys {
                 }
             };
             ensure!(
-                legacy.as_ref() != Some(&key) && !scoped.contains(&key),
+                legacy.as_ref() != Some(&key)
+                    && inactive_session.as_ref() != Some(&key)
+                    && !scoped.iter().flatten().any(|k| k == &key),
                 "credentials must be independent"
             );
-            scoped[scope as usize] = key;
+            scoped[scope as usize] = Some(key);
         }
         Ok(Self {
             scoped,
+            inactive_session,
             legacy,
             dir: dir.to_path_buf(),
         })
     }
-    pub fn key(&self, scope: Scope) -> &str {
-        &self.scoped[scope as usize]
+    pub fn key(&self, scope: Scope) -> Option<&str> {
+        self.scoped[scope as usize].as_deref()
     }
     pub fn identify(&self, auth: &[u8]) -> Option<Scope> {
         let key = auth.strip_prefix(b"Bearer ")?;
-        SCOPES
-            .into_iter()
-            .find(|&s| bool::from(key.ct_eq(self.key(s).as_bytes())))
+        SCOPES.into_iter().find(|&s| {
+            self.key(s)
+                .is_some_and(|k| bool::from(key.ct_eq(k.as_bytes())))
+        })
     }
     pub fn reject_credentials(&self, value: &Value) -> Result<(), AppError> {
         let contains = |s: &str| {
             self.scoped
                 .iter()
+                .flatten()
                 .chain(self.legacy.iter())
+                .chain(self.inactive_session.iter())
                 .any(|k| s.contains(k))
         };
         // A stopped legacy daemon may leave a file after startup. Only
@@ -326,19 +362,62 @@ fn missing_registration_between_metadata_check_and_open_is_absent() -> Result<()
 
 #[cfg(all(test, windows))]
 #[test]
+fn paired_cold_restore_accepts_only_database_files_before_protecting_directory() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("data");
+    fs::create_dir(&dir)?;
+    // Force the initialization path even when TEMP is already private.
+    let icacls = PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot")?)
+        .join("System32/icacls.exe");
+    ensure!(
+        std::process::Command::new(icacls)
+            .arg(&dir)
+            .args(["/grant", "*S-1-5-19:(OI)(CI)R"])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(verify_dir(&dir).is_err());
+    for name in MAIN_FILES
+        .into_iter()
+        .chain(SESSION_FILES.into_iter().skip(1))
+    {
+        fs::File::create_new(dir.join(name))?;
+    }
+    assert!(prepare_dir(&dir).is_err());
+    let sidecar = dir.join(SESSION_FILES[0]);
+    fs::hard_link(dir.join(MAIN_FILES[0]), &sidecar)?;
+    assert!(prepare_dir(&dir).is_err());
+    fs::remove_file(&sidecar)?;
+    fs::File::create_new(sidecar)?;
+    for name in ["session.token", "unrelated"] {
+        let file = dir.join(name);
+        fs::File::create_new(&file)?;
+        assert!(prepare_dir(&dir).is_err());
+        assert!(verify_dir(&dir).is_err());
+        fs::remove_file(file)?;
+    }
+    prepare_dir(&dir)?;
+    verify_dir(&dir)?;
+    for name in MAIN_FILES.into_iter().chain(SESSION_FILES) {
+        assert!(open_regular(&dir.join(name))?.is_some());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
 fn restored_files_with_explicit_nonprivate_access_are_rejected_before_use() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path().join("data");
     prepare_dir(&dir)?;
     let icacls = PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot")?)
         .join("System32/icacls.exe");
-    for name in [
-        "sitrepd.sqlite",
-        "sitrepd.sqlite-wal",
-        "sitrepd.sqlite-shm",
-        "sitrepd.sqlite-journal",
-        "daemon.log",
-    ] {
+    for name in MAIN_FILES
+        .into_iter()
+        .chain(SESSION_FILES)
+        .chain(["daemon.log", "session.token"])
+    {
         let file = dir.join(name);
         fs::File::create_new(&file)?;
         // Grant an unrelated principal (Local Service) read access only to

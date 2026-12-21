@@ -77,7 +77,7 @@ sitrepd purge-history --confirm --port <port> --data-dir <dir> --dry-run
 sitrepd purge-history --confirm --port <port> --data-dir <dir>
 ```
 
-`purge-history` 即使搭配 `--dry-run` 也必须传入 `--confirm`。命令仅删除 `sitrepd.sqlite`、`sitrepd.sqlite-wal` 和 `sitrepd.sqlite-shm`，保留分权令牌。
+`purge-history` 即使搭配 `--dry-run` 也必须传入 `--confirm`。命令会删除 `sitrepd.sqlite` 及其 `-wal`、`-shm` 文件，以及存在的 `session-links.sqlite` 及其 `-wal`、`-shm`、`-journal` 文件，保留分权令牌。
 
 `sitrepd doctor --json` 在 `security` 下列出 `tokens`（仅表示是否存在）、`permissions`、`git_excluded`、`managed_conflicts` 相对路径、`backups_count`、`read_auth`、`legacy_write_token` 与 `privacy` 字段。输出不包含令牌值或备份内容。
 
@@ -169,6 +169,16 @@ Sitrepd 作为单账户本地守护进程运行在 `127.0.0.1`。数据目录在
 
 在 `.sitrepd/config.json` 的 `privacy` 对象中设置 `policy`，可选 `allow_files`、`allow_detail`、`detail_max`、`evidence_max` 和 `retention_days`。编辑后运行 `sitrepd privacy apply`。项目由任务首次 `start` 确定。服务端、已登记项目和可选 `X-Sitrepd-Privacy` 请求头中最严格的规则生效。任一规则禁用字段即禁用，长度上限按 UTF-16 码元取最小值。`retention_days` 仅供 `doctor` 展示，不删除历史。服务拒绝违规事件，不改写原文。策略收紧后，原样重试已提交事件仍返回 `duplicate: true`。
 
+## 会话回溯
+
+会话回溯默认关闭。工作区的 `.sitrepd/config.json` 可包含 `"session_trace": {"enabled": false, "allow_read_query": false}`。运行 `sitrepd enable --session-trace` 开启定位。加 `--allow-session-query` 可单独授权只读查询。用 `--dry-run` 预览。`--no-allow-session-query` 仅撤销查询，`--no-session-trace` 同时关闭两项。`sitrepd disable` 停止追踪并保留历史。
+
+服务端在 `serve`、`up` 或 `restart` 时接受 `--session-trace` 或 `SITREPD_SESSION_TRACE=1`。只读查询还需 `--allow-session-query` 或 `SITREPD_ALLOW_SESSION_QUERY=1`。`start` 和 `begin` 新启动的托管服务会沿用工作区授权。没有工作区设置时可单独在服务端启用。CLI 和 MCP 遵守当前工作区的显式限制。要在整个服务上撤销授权，请清除相应环境变量，用所需参数重新启动托管服务或重新运行前台 `serve`。
+
+`sitrepd doctor --json` 的 `session_trace.state` 和 `session_trace.server` 分别显示本地与服务端状态。`security.tokens.session` 显示独立凭据 `session.token` 是否存在，`security.permissions` 列出凭据和会话库文件的权限检查结果。诊断不显示令牌值或会话 ID。
+
+关联元数据独立存于 `session-links.sqlite`（首次有效关联时创建，WAL 模式，`synchronous=FULL`，版本 1）。引用为 `sref_` 加 32 位小写十六进制字符。查询会重新核对 `task_id`、`event_id`、`seq`、`received_at` 和 `subagent`。遇到 `SESSION_EVENT_MISMATCH` 时，请从同一离线快照恢复两个数据库及其附属文件。
+
 ## SQLite WAL 存储与版本控制
 
 SQLite 运行在 `WAL` 日志模式并启用 `synchronous = FULL`。每次写入都在单个 `BEGIN IMMEDIATE` 事务（1 秒 `busy_timeout`）中依次校验幂等性与版本、追加事件并更新任务快照，提交成功后才返回回执。
@@ -181,6 +191,8 @@ SQLite 运行在 `WAL` 日志模式并启用 `synchronous = FULL`。每次写入
 
 停止写入，通过 `sitrepd down`（托管模式）或前台 `Ctrl+C` 正常关闭服务并确认进程退出。若曾异常中断，先用原目录启动一次再正常关闭。务必将数据库与可能存在的 `-wal`、`-shm` 伴随文件一并复制，避免在运行中只复制主文件。参见 [SQLite WAL 文件说明](https://www.sqlite.org/wal.html#the_wal_file)。
 
+若启用会话回溯，请在同一停机窗口备份两库及附属文件，备份目录仅限所有者访问。
+
 ```sh
 # Linux，按实际路径设置 data。备份与恢复都使用新的私有目录（权限 0700）
 (
@@ -190,8 +202,14 @@ data="$HOME/.local/share/sitrepd"
 test -f "$data/sitrepd.sqlite"
 backup=$(mktemp -d "$HOME/sitrepd-backup.XXXXXX")
 cp -p "$data"/sitrepd.sqlite* "$backup/"
+if test -f "$data/session-links.sqlite"; then
+  cp -p "$data"/session-links.sqlite* "$backup/"
+fi
 restored=$(mktemp -d "$HOME/sitrepd-restore.XXXXXX")
 cp -p "$backup"/sitrepd.sqlite* "$restored/"
+if test -f "$backup/session-links.sqlite"; then
+  cp -p "$backup"/session-links.sqlite* "$restored/"
+fi
 sitrepd serve --data-dir "$restored" --port 4318
 )
 ```

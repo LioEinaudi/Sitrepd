@@ -9,6 +9,7 @@ use std::{
 use crate::{
     client::Client,
     security::auth::{self, Scope},
+    session::Trace,
     transport::Connection,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -152,7 +153,7 @@ fn detach_pipes() {
     }
 }
 
-fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>) -> Result<Child> {
+fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>, trace: Trace) -> Result<Child> {
     auth::prepare_dir(&endpoint.data_dir).context("请检查 --data-dir 权限。")?;
     let mut log = fs::OpenOptions::new();
     let mut command = Command::new(env::current_exe()?);
@@ -169,6 +170,16 @@ fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>) -> Result<Chil
         detach_pipes();
         // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         command.creation_flags(0x00000008 | 0x00000200);
+    }
+    // Forward only the resolved grants, including explicit workspace denials.
+    command
+        .env_remove("SITREPD_SESSION_TRACE")
+        .env_remove("SITREPD_ALLOW_SESSION_QUERY");
+    if trace.enabled {
+        command.env("SITREPD_SESSION_TRACE", "1");
+        if trace.allow_read_query {
+            command.env("SITREPD_ALLOW_SESSION_QUERY", "1");
+        }
     }
     if let Some(policy) = privacy {
         command.env("SITREPD_PRIVACY", policy);
@@ -198,13 +209,18 @@ fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>) -> Result<Chil
 }
 
 pub async fn ensure_daemon(endpoint: &Endpoint) -> Result<Value> {
-    ensure_with_stale(endpoint, 1800, None).await
+    ensure_tracing(endpoint, None).await
+}
+
+pub async fn ensure_tracing(endpoint: &Endpoint, trace: Option<Trace>) -> Result<Value> {
+    ensure_with_stale(endpoint, 1800, None, trace).await
 }
 
 async fn ensure_with_stale(
     endpoint: &Endpoint,
     stale: u64,
     privacy: Option<&str>,
+    trace: Option<Trace>,
 ) -> Result<Value> {
     if let Some(info) = get_health(endpoint).await? {
         ensure!(
@@ -219,7 +235,11 @@ async fn ensure_with_stale(
             "daemon.json 数据目录不匹配。"
         );
     }
-    let mut child = launch(endpoint, stale, privacy)?;
+    let trace = match trace {
+        Some(policy) => policy,
+        None => Trace::server(&Args::default())?,
+    };
+    let mut child = launch(endpoint, stale, privacy, trace)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         // Observe exit first. A refusal seen before a rival binds can be stale
@@ -557,7 +577,11 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let options = Args::parse(
         args,
         &strings,
-        if start { &["open", "no-open"] } else { &[] },
+        if start {
+            &["open", "no-open", "session-trace", "allow-session-query"]
+        } else {
+            &[]
+        },
     )?;
     ensure!(
         options.pos.is_empty() && options.get("workspace") != Some(""),
@@ -576,10 +600,16 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             matches!(policy, None | Some("standard" | "strict" | "minimal")),
             "Invalid --privacy"
         );
+        let trace = Trace::server(&options)?;
         if command == "restart" {
             stop(&endpoint, true).await?;
         }
-        print_health(&ensure_with_stale(&endpoint, stale, policy).await?);
+        let info = ensure_with_stale(&endpoint, stale, policy, Some(trace)).await?;
+        ensure!(
+            !trace.enabled || Trace::health(&info) == trace,
+            "Session policy differs. Use sitrepd restart with the intended flags."
+        );
+        print_health(&info);
         show_dashboard(&address, options.has("open"));
     } else {
         stop(&endpoint, false).await?;

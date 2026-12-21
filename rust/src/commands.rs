@@ -281,6 +281,9 @@ fn report_options(command: &str, args: &[String]) -> Result<Args> {
         "files",
         "base-version",
         "event-id",
+        "session-host",
+        "native-session-id",
+        "turn-id",
         "parent",
         "subagent",
         "outcome",
@@ -521,6 +524,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
     } else {
         None
     };
+    let native;
     let ack = if start {
         raw["base_version"] = fixed.unwrap_or(0).into();
         if requested.is_none() {
@@ -531,7 +535,9 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         }
         raw = parse_event(&raw)?;
         let config = crate::project::read(&workspace::root(ws)?)?;
-        daemon::ensure_daemon(&client.endpoint).await?;
+        let trace = crate::session::Trace::workspace(config.as_ref(), &client.endpoint);
+        let health = daemon::ensure_tracing(&client.endpoint, trace).await?;
+        native = crate::session::capture(&opts, trace, &health)?;
         if !opts.has("project") {
             let mut project = config
                 .filter(|c| c.enabled && c.privacy.is_some() && c.matches(&client.endpoint))
@@ -551,7 +557,17 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         }
         submit(&client, raw.clone(), None, false, false).await?
     } else {
-        online(&client).await?;
+        native = if crate::session::requested(&opts) {
+            let cfg = crate::project::read(&workspace::tracking_root(ws)?)?;
+            let trace = crate::session::Trace::workspace(cfg.as_ref(), &client.endpoint);
+            let health = daemon::get_health(&client.endpoint)
+                .await?
+                .context("Service offline")?;
+            crate::session::capture(&opts, trace, &health)?
+        } else {
+            online(&client).await?;
+            None
+        };
         update_defaults(&mut raw);
         let dir = stage.and_then(|_| workspace::root(ws).ok());
         let result = update(&client, raw.take(), binding, dir.as_deref()).await?;
@@ -560,6 +576,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         }
         result.receipt
     };
+    crate::session::post_commit(&client, &ack, native).await;
     println!("{ack}");
     if opts.has("subagent") && !opts.has("parent") {
         eprintln!(

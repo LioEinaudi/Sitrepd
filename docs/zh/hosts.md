@@ -178,7 +178,7 @@ sitrepd rollback
 
 ### 发现和使用 MCP 工具
 
-三个宿主都只需发送一次 `tools/list` 请求，确认同一页响应中包含 `report_event`、`get_task`、`begin_task`、`report_update` 和 `get_handoff` 这五个工具。
+默认配置下，三个宿主都只需发送一次 `tools/list` 请求，确认同一页响应中包含 `report_event`、`get_task`、`begin_task`、`report_update` 和 `get_handoff` 这五个工具。
 
 1. 调用 `begin_task`，传入 `goal`、`next` 和 `actor`。如果适配器在项目外启动，请指定 `workspace`。返回 `disabled` 或 `not_enabled` 时停止上报。若返回 `needs_intent` 且 `reason` 为 `goal_mismatch`，先核对目标，再用返回的任务 ID 设置 `expect_task`，将 `intent` 设为 `continue`、`new` 或 `parallel` 后重新调用。
 2. 调用 `report_update`，传入自己的 `actor`、事件类型 `type`、正文 `text` 及该类型的[必填字段](./protocol.md)。支持 `progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 和 `finish`。省略 `base_version` 时，适配器会读取版本并在版本冲突时有限重试。
@@ -187,6 +187,18 @@ sitrepd rollback
 `report_update` 和 `get_handoff` 需要传入 `task_id`，或显式指定已绑定到同一服务上某个任务的 `workspace`。显式 ID 优先。并行工作建议固定 ID，子代理上报必须传入 `task_id`。
 
 要验证持久化，请向隔离服务提交一条测试事件并用 `get_task` 读回。若写入时出现 `DELIVERY_UNCONFIRMED` 或“未送达”，在相同端口和数据目录下用 `sitrepd status` 核对服务状态，检查自动启动选项和客户端对数据目录的读取权限。首次写入可能已经成功，恢复连接后请用**相同的任务 ID、事件 ID 和内容**重试。排查时不要打印 凭据内容。
+
+## 可选会话回溯与 MCP 工具
+
+在[启用会话回溯](cli.md#可选会话回溯)后，用 `--session-host` 为每次 CLI 上报选择宿主。主干、子代理和后续会话的事件可分别关联。显式 `--native-session-id` 优先，继承的环境变量可能仍指向旧会话。
+
+- `codex` 可读取 [CODEX_THREAD_ID](https://github.com/openai/codex/blob/main/codex-rs/exec-server/README.md)。
+- `claude` 可读取 [CLAUDE_CODE_SESSION_ID](https://code.claude.com/docs/en/env-vars)。
+- `agy` 和 `generic` 需要显式传入 ID。
+
+默认 MCP 仍只列出五个工具。用 `sitrepd mcp --enable-session-tools` 或 `SITREPD_ENABLE_SESSION_TOOLS=1` 在同一页增加只读工具 `locate_session` 和 `query_session`。两者都接收 `task_id` 和 `event_id`，使用独立的 `session.token`，并遵守服务端和 MCP 当前工作区的限制。查询还需单独授权，内置宿主会返回 `unsupported` 和定位信息。MCP 不提供恢复或续跑工具。
+
+MCP 会话工具的输出会向已授权宿主暴露私有会话信息，严禁将其粘贴进 Sitrepd 上报内容。会话关联字段不会出现在 v1 数据库、任务 API、常规 resume、交接记录、Web 界面或 `doctor` 输出中。
 
 ## 持续防断报追踪与跨 Agent 接力
 

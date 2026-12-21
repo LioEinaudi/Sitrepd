@@ -334,12 +334,17 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         ));
     }
 
-    match service {
-        Service::Cli(_) => {
-            daemon::ensure_daemon(&client.endpoint).await?;
+    let reporting = match service {
+        Service::Cli(opts) => {
+            let trace = crate::session::Trace::workspace(config.as_ref(), &client.endpoint);
+            let health = daemon::ensure_tracing(&client.endpoint, trace).await?;
+            Some((opts, trace, health))
         }
-        Service::Mcp(_) => client.prepare_write().await?,
-    }
+        Service::Mcp(_) => {
+            client.prepare_write().await?;
+            None
+        }
+    };
     let mut event = req.event;
     if let Some(p) = &pointer {
         let current = match client.get(&p.task_id, None).await {
@@ -420,6 +425,11 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         ]);
         result
     };
+    // A read-only handoff from begin creates no event and needs no native context.
+    let native = match reporting {
+        Some((opts, trace, health)) => crate::session::capture(opts, trace, &health)?,
+        None => None,
+    };
     let receipt = match client.report(&event).await {
         Ok(receipt) => receipt,
         Err(err) if err.code == "DELIVERY_UNCONFIRMED" => {
@@ -437,6 +447,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         }
         Err(err) => return Err(err.into()),
     };
+    crate::session::post_commit(client, &receipt, native).await;
     let duplicate = receipt["duplicate"] == true;
     // A delayed retry must never overwrite a later unrelated binding.
     let bind = intent != "parallel" && (!duplicate || previous == Some(&id));
@@ -512,6 +523,9 @@ pub async fn run(args: &[String]) -> Result<()> {
             "intent",
             "expect-task",
             "request-id",
+            "session-host",
+            "native-session-id",
+            "turn-id",
         ],
         &["open", "no-open", "json", "prompt"],
     )?;

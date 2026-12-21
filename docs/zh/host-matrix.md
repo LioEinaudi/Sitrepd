@@ -51,14 +51,14 @@ Hook 列只标注 Sitrepd 能写入的提醒配置。宿主是否实际触发取
 
 ### 信任、连续性与会话
 
-所有适配器都用 `task_id` 或 `--task` 续接 Sitrepd 任务。捕获宿主原生会话 ID、定位和查询宿主会话、生成原生恢复提示都属于后续 P2 规划。
+所有适配器都用 `task_id` 或 `--task` 续接 Sitrepd 任务。可选会话回溯默认关闭，通过 `--session-host` 与 `--native-session-id` 为每次显式 CLI 上报独立建立关联。Sitrepd 不扫描私有文件，不存储逐字稿，不执行宿主程序，并禁止自动恢复或自动续跑。内置宿主暂无受支持的只读查询接口，查询时返回 `unsupported` 及位置与原因。
 
 | 宿主 | 信任边界 | 任务连续性 | 主动上报与漏报风险 | 原生会话 |
 | --- | --- | --- | --- | --- |
-| Claude Code | `Doc-Compatible` 需通过工作区与项目 MCP 审批 | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` 提醒后仍需 Agent 上报 | `Unsupported` `task_id` 续接任务 |
-| Codex CLI | `Doc-Compatible` 需信任项目才会加载 `.codex/config.toml` 与 `.codex/hooks.json` | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` 异步 `Stop` 提醒可能丢失 | `Unsupported` `task_id` 续接任务 |
-| Antigravity (`agy`) | `Doc-Compatible` 需用 `agy mcp list` 核实启用状态并审阅全局命令 | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` 仅在会话开始时提醒 | `Unsupported` `task_id` 续接任务 |
-| Generic (`--generic`) | `Verified Live` 本地分权令牌，拦截高置信度密钥 | `Verified Live` CLI 与 MCP 共享任务绑定 | `Unsupported` 没有托管提醒，依赖 Agent 执行指令 | `Unsupported` `task_id` 续接任务 |
+| Claude Code | `Doc-Compatible` 需通过工作区与项目 MCP 审批 | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` 提醒后仍需 Agent 上报 | 显式 ID 或 `CLAUDE_CODE_SESSION_ID`，手动提示 [`claude --resume <id>`](https://code.claude.com/docs/en/cli-reference) |
+| Codex CLI | `Doc-Compatible` 需信任项目才会加载 `.codex/config.toml` 与 `.codex/hooks.json` | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` 异步 `Stop` 提醒可能丢失 | 显式 ID 或 `CODEX_THREAD_ID`，手动提示 [`codex resume <id>`](https://developers.openai.com/codex/cli/reference/) |
+| Antigravity (`agy`) | `Doc-Compatible` 需用 `agy mcp list` 核实启用状态并审阅全局命令 | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` 仅在会话开始时提醒 | 仅显式 ID，可定位，无恢复提示 |
+| Generic (`--generic`) | `Verified Live` 本地分权令牌，拦截高置信度密钥 | `Verified Live` CLI 与 MCP 共享任务绑定 | `Unsupported` 没有托管提醒，依赖 Agent 执行指令 | 仅显式 ID，可定位，无恢复提示 |
 | OpenCode（通过 `--generic`） | `Doc-Compatible` `allow` / `ask` / `deny` | `Doc-Compatible` 同一工作区通过 CLI 或 MCP 续接 | `Doc-Compatible` 依赖指令，工具可能延迟出现 | `Unsupported` 忽略 MCP 会话元数据 |
 | DeepSeek Harness（`dsh`，通过 `--generic`） | `Doc-Compatible` 按会话审批，补丁需可信 | `Doc-Compatible` 工作目录变化时指定 `workspace` | `Doc-Compatible` 依赖指令，上下文预算可能挤掉规则 | `Unsupported` 未接入桥接插件的 `session_id` |
 
@@ -157,7 +157,7 @@ CLI 与 MCP 在本地自动读取令牌，查询用 `read.token`，写入用 `re
 
 - 真实会话中出现可复现的漏报问题，且可通过稳定、显式启用的生命周期提醒修复。
 - 存在无法通过手动配置清晰表达的工作区解析或策略映射冲突。
-- P2 阶段明确立项后，出现经用户同意且稳定的原生会话对接需求。
+- 需要用户明确同意的宿主专属会话功能，且通用适配器的显式 ID 无法满足需求。
 
 [en-doc]: ../host-matrix.md
 [hosts-zh]: hosts.md

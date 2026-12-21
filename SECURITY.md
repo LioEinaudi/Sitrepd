@@ -23,6 +23,14 @@ Before sending a scoped credential, native clients verify `GET /api/auth/proof` 
 
 For upgrade steps and privacy policies, see [Operations](docs/operations.md#security--trust-boundary).
 
+### Session Traceability
+
+Session tracing is off by default. On server opt-in, Sitrepd creates a separate owner-private `session.token` protected by Unix `0700` directory and `0600` file permissions or owner-private Windows ACLs. Only `session.token` authorizes `POST /api/session-links`, `GET /api/session-links`, and `GET /api/session-links/{ref}`, and clients verify a same-connection HMAC server proof before sending it. Requests authenticated with `read`, `report`, `admin`, or Web credentials (including cookie plus tab proof) are denied.
+
+Link metadata is isolated in `session-links.sqlite` and excluded from the v1 database, task APIs, ordinary resume, handoffs, Web UI, and `doctor` output, while legacy `event.session` remains a stage fallback only. Secret scanning rejects `session.token` in new events and rejects suspicious session IDs. Processes running as the same OS user can ordinarily read these files. Keep `session.token` and offline backups private and never paste private session tool output into reports.
+
+Location reveals native identifiers. A read-only query needs a separate `allow_read_query` grant and host support. Sitrepd never scans private session files or stores transcripts. It can print a validated manual resume hint on request. Automatic resume and continuation are forbidden.
+
 ## User security guidance
 
 ### Pinned release verification
@@ -39,7 +47,7 @@ Project mutations snapshot under Git-excluded `.sitrepd/backups/<id>/` (`manifes
 
 ### Rollback and separate history purge
 
-`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` restores project files only and refuses all changes when post-change hashes or expected absence mismatch. `uninstall` leaves backups, daemon, binary, and SQLite data intact. Deleting SQLite history is a separate offline step. Stop the managed daemon with `sitrepd down`, then run `sitrepd purge-history --confirm` with the same explicit `--port` and `--data-dir`. `purge-history` requires `--confirm` even with `--dry-run`, deletes only `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm`, preserves scoped tokens, and never runs automatically.
+`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` restores project files only and refuses all changes when post-change hashes or expected absence mismatch. `uninstall` leaves backups, daemon, binary, and SQLite data intact. Deleting SQLite history is a separate offline step. Stop the managed daemon with `sitrepd down`, then run `sitrepd purge-history --confirm` with the same explicit `--port` and `--data-dir`. `purge-history` requires `--confirm` even with `--dry-run`, deletes `sitrepd.sqlite` with its WAL and SHM files and any `session-links.sqlite` with its WAL, SHM and rollback journal, preserves scoped tokens, and never runs automatically.
 
 ---
 
@@ -68,6 +76,14 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 
 升级流程与隐私策略详见[运维文档](docs/zh/operations.md#安全与信任边界)。
 
+### 会话回溯
+
+会话回溯默认关闭。服务端开启会话回溯后，Sitrepd 会创建独立且仅所有者可访问的 `session.token`，在 Unix 下使用 `0700` 目录与 `0600` 文件权限，在 Windows 下使用仅所有者可访问的 ACL。仅 `session.token` 可授权访问 `POST /api/session-links`、`GET /api/session-links` 与 `GET /api/session-links/{ref}`，且客户端在发送前会校验同连接 HMAC 服务端证明。使用 `read`、`report`、`admin` 或 Web 凭据（含 cookie 与 tab proof）的请求均会被拒绝。
+
+关联元数据隔离存储在 `session-links.sqlite` 中，不进入 v1 数据库、任务 API、常规 resume、交接记录、Web 界面及 `doctor` 输出，旧版 `event.session` 仅作为阶段回退字段保留。敏感信息扫描会拒绝新事件中的 `session.token` 以及可疑的会话 ID。在本地操作系统信任边界内，同一系统用户通常可读取私有文件，因此请妥善保管 `session.token` 与离线备份，并避免将私有会话工具输出粘贴进上报内容。
+
+定位会返回原生会话标识。只读查询还需单独授权 `allow_read_query` 并由宿主提供支持。Sitrepd 不扫描私有会话文件，不存储会话原文。仅在明确请求时打印经过校验的手动恢复提示，禁止自动恢复或续跑。
+
 ## 用户安全指引
 
 ### 固定版本与来源校验
@@ -84,4 +100,4 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 
 ### 回滚与历史清理
 
-`sitrepd rollback` 仅恢复项目文件，默认选择最新快照，可用 `--list` 查看列表、`--id` 选择快照、`--dry-run` 预览。如果有文件在操作后被修改，或已删除的文件重新出现，整次回滚会中止。`sitrepd uninstall` 保留备份、守护进程、程序和 SQLite 历史。删除历史须单独执行 `sitrepd purge-history --confirm`，与 `sitrepd down` 使用相同的 `--port` 和 `--data-dir`。该命令仅限离线执行，预览也需 `--confirm`，仅删除 `sitrepd.sqlite`、`sitrepd.sqlite-wal` 与 `sitrepd.sqlite-shm`，保留分权令牌。
+`sitrepd rollback` 仅恢复项目文件，默认选择最新快照，可用 `--list` 查看列表、`--id` 选择快照、`--dry-run` 预览。如果有文件在操作后被修改，或已删除的文件重新出现，整次回滚会中止。`sitrepd uninstall` 保留备份、守护进程、程序和 SQLite 历史。删除历史须单独执行 `sitrepd purge-history --confirm`，与 `sitrepd down` 使用相同的 `--port` 和 `--data-dir`。该命令仅限离线执行，预览也需 `--confirm`，删除 `sitrepd.sqlite` 及其 WAL、SHM 文件，以及存在的 `session-links.sqlite` 及其 WAL、SHM 文件与回滚日志，保留分权令牌。

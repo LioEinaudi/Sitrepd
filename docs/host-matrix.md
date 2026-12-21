@@ -51,14 +51,14 @@ The hook column covers reminder configuration written by Sitrepd. Actual dispatc
 
 ### Trust, Continuity, and Sessions
 
-All adapters use `task_id` or `--task` for Sitrepd handoff. Capturing host session IDs, locating or querying native sessions and generating native resume hints remain future P2 work.
+All adapters use `task_id` or `--task` for Sitrepd handoff. Optional session traceability is off by default and links explicit CLI reports independently via `--session-host` and `--native-session-id`. Sitrepd performs no private file scanning, transcript storage, or host execution, and forbids automatic resume or continuation. Built-in hosts currently have no supported read-only query API and return `unsupported` with location and reason.
 
 | Host | Trust | Continuity | Unprompted reporting and gaps | Native sessions |
 | --- | --- | --- | --- | --- |
-| Claude Code | `Doc-Compatible` Requires workspace and project MCP approval | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` Reminders still require agent action | `Unsupported` `task_id` for handoff |
-| Codex CLI | `Doc-Compatible` Requires a trusted project for `.codex/config.toml` and `.codex/hooks.json` | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` Async `Stop` reminder can be lost | `Unsupported` `task_id` for handoff |
-| Antigravity (`agy`) | `Doc-Compatible` Verify enabled server with `agy mcp list` and review the global command | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` Start reminder only | `Unsupported` `task_id` for handoff |
-| Generic (`--generic`) | `Verified Live` Local scoped tokens and high-confidence secret rejection | `Verified Live` CLI and MCP share a task binding | `Unsupported` No managed reminder, relies on rules | `Unsupported` `task_id` for handoff |
+| Claude Code | `Doc-Compatible` Requires workspace and project MCP approval | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` Reminders still require agent action | Explicit ID or `CLAUDE_CODE_SESSION_ID`, manual [`claude --resume <id>`](https://code.claude.com/docs/en/cli-reference) |
+| Codex CLI | `Doc-Compatible` Requires a trusted project for `.codex/config.toml` and `.codex/hooks.json` | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` Async `Stop` reminder can be lost | Explicit ID or `CODEX_THREAD_ID`, manual [`codex resume <id>`](https://developers.openai.com/codex/cli/reference/) |
+| Antigravity (`agy`) | `Doc-Compatible` Verify enabled server with `agy mcp list` and review the global command | `Doc-Compatible` `begin` / `get_handoff` | `Doc-Compatible` Start reminder only | Locate by explicit ID only. No resume hint. |
+| Generic (`--generic`) | `Verified Live` Local scoped tokens and high-confidence secret rejection | `Verified Live` CLI and MCP share a task binding | `Unsupported` No managed reminder, relies on rules | Locate by explicit ID only. No resume hint. |
 | OpenCode (via `--generic`) | `Doc-Compatible` `allow` / `ask` / `deny` | `Doc-Compatible` CLI or MCP in the same workspace | `Doc-Compatible` Rules only, tools may arrive late | `Unsupported` MCP session metadata ignored |
 | DeepSeek Harness (`dsh`, via `--generic`) | `Doc-Compatible` Per-session approvals, trusted patch required | `Doc-Compatible` Pass `workspace` when directories differ | `Doc-Compatible` Rules only, byte limits can omit them | `Unsupported` Bridge `session_id` unused |
 
@@ -157,7 +157,7 @@ Revisit a dedicated adapter only when one of three conditions is demonstrated in
 
 - Reproducible missed reports in live sessions that a stable, opt-in lifecycle reminder can fix.
 - Workspace or permission conflicts that manual configuration cannot resolve.
-- A need for stable native session integration with explicit user consent when P2 is scoped.
+- A need for host-specific session support beyond explicit Generic IDs, with user consent.
 
 [zh-doc]: zh/host-matrix.md
 [hosts-en]: hosts.md

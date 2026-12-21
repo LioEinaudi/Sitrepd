@@ -77,7 +77,7 @@ sitrepd purge-history --confirm --port <port> --data-dir <dir> --dry-run
 sitrepd purge-history --confirm --port <port> --data-dir <dir>
 ```
 
-`purge-history` requires `--confirm` even with `--dry-run`. It deletes only `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm`, preserving scoped tokens.
+`purge-history` requires `--confirm` even with `--dry-run`. It deletes `sitrepd.sqlite` with its `-wal` and `-shm` files and any `session-links.sqlite` with its `-wal`, `-shm` and `-journal` files, preserving scoped tokens.
 
 In `sitrepd doctor --json`, `security` includes `tokens` (presence only), `permissions`, `git_excluded`, `managed_conflicts` relative paths, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`. Output omits token values and backup contents.
 
@@ -148,7 +148,7 @@ In each tracked repository, run `sitrepd install-skill --project .` and `sitrepd
 
 Sitrepd runs on `127.0.0.1` as a single-account local daemon. Under the data directory, Unix sets `0700` on the directory and `0600` on each token file, while Windows applies restricted ACLs. Other processes under the same OS user can ordinarily read user-owned files. Keep keys out of config, URLs, logs, prompts, tool arguments, events and Git.
 
-Three scoped files separate local authority. `read.token` reads `/api/tasks`, `/api/tasks/{id}` and `/api/health/full`. `report.token` posts to `/api/events`. `admin.token` manages shutdown, web pairing approval or revocation and privacy policy updates. Clients verify `GET /api/auth/proof` on the same direct HTTP/1.1 connection before sending credentials. Approval also requires proof of Read access.
+Three default credentials separate local authority. `read.token` reads `/api/tasks`, `/api/tasks/{id}` and `/api/health/full`. `report.token` posts to `/api/events`. `admin.token` manages shutdown, web pairing approval or revocation and privacy policy updates. Clients verify `GET /api/auth/proof` on the same direct HTTP/1.1 connection before sending credentials. Approval also requires proof of Read access.
 
 On desktop, run `sitrepd open`, confirm the browser code matches the terminal, and press Enter. Over SSH or noninteractive shells, forward the same loopback port, open the URL, and run `sitrepd pair <CODE>` on the host within 120 seconds. Sessions last up to 12 hours or until daemon restart, and reload requires pairing.
 
@@ -169,6 +169,16 @@ To report a security vulnerability privately, see [SECURITY.md](../SECURITY.md).
 
 The `privacy` object in `.sitrepd/config.json` takes `policy` and optional `allow_files`, `allow_detail`, `detail_max`, `evidence_max` and `retention_days`. Run `sitrepd privacy apply` after editing. A task keeps its original `start` project. The strictest of the server floor, registered project and optional `X-Sitrepd-Privacy` header applies. Any denial wins and the smallest length cap applies in UTF-16 code units. `doctor` shows `retention_days` as metadata only. No history is deleted. Rejected events never change stored payloads. Exact retries of accepted events still return `duplicate: true` after policy tightening.
 
+## Session Traceability
+
+Session tracing is off by default. The optional workspace setting in `.sitrepd/config.json` is `"session_trace": {"enabled": false, "allow_read_query": false}`. Run `sitrepd enable --session-trace` to allow location. Add `--allow-session-query` to grant read-only queries. Preview changes with `--dry-run`. Use `--no-allow-session-query` to revoke queries only or `--no-session-trace` to revoke both. `sitrepd disable` stops tracking and preserves history.
+
+Enable tracing on `serve`, `up` or `restart` with `--session-trace` or `SITREPD_SESSION_TRACE=1`. Queries additionally require `--allow-session-query` or `SITREPD_ALLOW_SESSION_QUERY=1`. When `start` or `begin` launches a managed daemon, it forwards the workspace grants. A server can opt in without a workspace setting. CLI and MCP honor explicit restrictions in their current workspace. To revoke access across the service, unset the relevant environment variables and restart the managed daemon or relaunch foreground `serve` with the desired flags.
+
+In `sitrepd doctor --json`, `session_trace.state` and `session_trace.server` show the local and server settings. `security.tokens.session` reports whether the separate `session.token` exists. `security.permissions` covers credentials and session files. Diagnostics omit token values and native IDs.
+
+The first valid link creates `session-links.sqlite` (WAL mode, `synchronous=FULL`, schema 1). References use `sref_` plus 32 lowercase hex digits. Lookups recheck `task_id`, `event_id`, `seq`, `received_at` and `subagent`. On `SESSION_EVENT_MISMATCH`, restore both databases and their companion files from a matching offline snapshot.
+
 ## SQLite WAL Storage & Schema Versioning
 
 SQLite runs in `WAL` journal mode with `synchronous = FULL`. Every write executes inside a single `BEGIN IMMEDIATE` transaction (1-second `busy_timeout`) that checks idempotency and version, appends the event, and updates the task snapshot atomically before returning a receipt.
@@ -181,6 +191,8 @@ Schema versioning uses `PRAGMA user_version` (currently `1`, where empty databas
 
 Stop incoming writes, shut down Sitrepd cleanly (`sitrepd down` for a managed daemon or `Ctrl+C` in foreground mode), and verify the process has exited. If it crashed earlier, start once against the same directory and shut down cleanly first. Always copy the database together with any companion `-wal` and `-shm` files rather than copying only the main file while live. See the [SQLite WAL documentation](https://www.sqlite.org/wal.html#the_wal_file).
 
+Back up `sitrepd.sqlite` and `session-links.sqlite` together from the same offline point, including their sidecar files, and store the backup privately.
+
 ```sh
 # Linux — adjust `data` to your actual data directory.
 # Both backup and restore use fresh private directories (mode 0700).
@@ -191,8 +203,14 @@ data="$HOME/.local/share/sitrepd"
 test -f "$data/sitrepd.sqlite"
 backup=$(mktemp -d "$HOME/sitrepd-backup.XXXXXX")
 cp -p "$data"/sitrepd.sqlite* "$backup/"
+if test -f "$data/session-links.sqlite"; then
+  cp -p "$data"/session-links.sqlite* "$backup/"
+fi
 restored=$(mktemp -d "$HOME/sitrepd-restore.XXXXXX")
 cp -p "$backup"/sitrepd.sqlite* "$restored/"
+if test -f "$backup/session-links.sqlite"; then
+  cp -p "$backup"/session-links.sqlite* "$restored/"
+fi
 sitrepd serve --data-dir "$restored" --port 4318
 )
 ```

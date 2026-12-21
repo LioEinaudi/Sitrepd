@@ -49,6 +49,11 @@ impl ServerHandler for Adapter {
                 Ok(e) => self.client.report(&e).await,
                 Err(e) => Err(e),
             },
+            name @ ("locate_session" | "query_session")
+                if self.tools.iter().any(|t| t.name == name) =>
+            {
+                crate::session::tool(&self.client, name == "query_session", args).await
+            }
             "get_task" => {
                 let id = args["task_id"].as_str().unwrap_or_default();
                 let cursor = args.get("after_seq").and_then(safe_integer);
@@ -101,17 +106,42 @@ fn failure(value: Value, verified_id: Option<&str>) -> CallToolResult {
 }
 
 pub async fn run(argv: &[String]) -> Result<()> {
-    let args = Args::parse(argv, &["port", "data-dir"], &["auto-start"])?;
+    let args = Args::parse(
+        argv,
+        &["port", "data-dir"],
+        &["auto-start", "enable-session-tools"],
+    )?;
     ensure!(
         args.pos.is_empty(),
-        "用法 sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]"
+        "用法 sitrepd mcp [--auto-start] [--enable-session-tools] [--port 4317] [--data-dir 目录]"
     );
     ensure!(args.get("data-dir") != Some(""), "请指定非空数据目录。");
     let endpoint = Endpoint::resolve(args.get("port"), args.get("data-dir"), None)?;
     let auto = args.has("auto-start") || std::env::var("SITREPD_AUTO_START").as_deref() == Ok("1");
+    let mut tools: Vec<Tool> = serde_json::from_str(include_str!("tools.json"))?;
+    if args.has("enable-session-tools")
+        || std::env::var("SITREPD_ENABLE_SESSION_TOOLS").as_deref() == Ok("1")
+    {
+        for (name, description) in [
+            (
+                "locate_session",
+                "Locate a private native session for one committed event.",
+            ),
+            (
+                "query_session",
+                "Request a separately authorized read-only session query.",
+            ),
+        ] {
+            tools.push(serde_json::from_value(json!({
+                "name":name,"description":description,"annotations":{"readOnlyHint":true},
+                "inputSchema":{"type":"object","additionalProperties":false,"required":["task_id","event_id"],
+                "properties":{"task_id":{"type":"string"},"event_id":{"type":"string"}}}
+            }))?);
+        }
+    }
     Adapter {
         client: Client::new(endpoint, auto),
-        tools: serde_json::from_str(include_str!("tools.json"))?,
+        tools,
     }
     .serve(rmcp::transport::stdio())
     .await?

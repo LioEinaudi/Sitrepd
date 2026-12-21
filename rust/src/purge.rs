@@ -8,9 +8,8 @@ use std::{
     time::Duration,
 };
 
-// This command is scoped to the WAL-mode database and these two sidecars.
-// Do not expand the deletion set by globbing or removing rollback journals,
-// credentials or similarly named files in the data directory.
+// Keep the original v1 allowlist. The separate session history also
+// includes its rollback journal. Never glob or delete credentials.
 const HISTORY: [&str; 3] = ["sitrepd.sqlite", "sitrepd.sqlite-wal", "sitrepd.sqlite-shm"];
 const BUSY: &str =
     "History is in use or the endpoint cannot be verified offline. Run sitrepd down first.";
@@ -108,6 +107,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     ensure!(opts.pos.is_empty(), "Unexpected positional argument");
     let ep = Endpoint::resolve(opts.get("port"), opts.get("data-dir"), None)?;
     let dir = &ep.data_dir;
+    let history = HISTORY.into_iter().chain(security::auth::SESSION_FILES);
     ensure!(
         !security::unsafe_diagnostic(&dir.to_string_lossy()),
         "Sensitive directory name withheld."
@@ -115,7 +115,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     ensure!(
         opts.has("confirm"),
         "Requires --confirm to delete {} in {}",
-        HISTORY.join(", "),
+        history.clone().collect::<Vec<_>>().join(", "),
         dir.display()
     );
 
@@ -128,12 +128,11 @@ pub async fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     check_dir(dir)?;
-    let targets = HISTORY
-        .iter()
+    let targets = history
         .map(|name| Target::pin(dir.join(name)))
         .collect::<Result<Vec<_>>>()?;
     // Check the whole set before the first unlink. Holding the database lock
-    // until both sidecars are gone also excludes servers on other ports.
+    // until all sidecars are gone also excludes servers on other ports.
     check_dir(dir)?;
     for target in &targets {
         target.check()?;

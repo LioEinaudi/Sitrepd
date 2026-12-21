@@ -1,8 +1,8 @@
-sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo] [--privacy minimal|standard|strict]
+sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo] [--privacy minimal|standard|strict] [--session-trace [--allow-session-query]]
 sitrepd serve --temp --demo --seed [--lang zh|en] [--port 4317] [--stale-seconds 1800]
   --lang 仅选择演示数据语言，默认 zh。界面默认英文，可在画布右上角切换。
-sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录] [--privacy minimal|standard|strict]
-sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录] [--privacy minimal|standard|strict]
+sitrepd up [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录] [--privacy minimal|standard|strict] [--session-trace [--allow-session-query]]
+sitrepd restart [--open | --no-open] [--stale-seconds 1800] [--port 4317] [--data-dir 目录] [--privacy minimal|standard|strict] [--session-trace [--allow-session-query]]
 sitrepd down [--port 4317] [--data-dir 目录]
 sitrepd open [--task <id>] [--port <port>] [--data-dir <dir>]
 sitrepd pair <CODE> [--port <port>] [--data-dir <dir>]
@@ -10,7 +10,7 @@ sitrepd privacy apply [--workspace <dir>] [--port <port>] [--data-dir <dir>]
   桌面端核对配对码后按 Enter。SSH 用户在服务主机运行 pair。仅 --temp --demo --seed 允许匿名读取。
   SITREPD_PRIVACY 设置服务端隐私下限（默认 standard）。enable --privacy 保存项目策略，离线时请在上线后运行 privacy apply。
 sitrepd status [--workspace 目录] [--port 4317] [--data-dir 目录] [--json]
-sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--force] [--privacy minimal|standard|strict]
+sitrepd enable [--workspace <dir>] [--project <name>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--force] [--privacy minimal|standard|strict] [--session-trace | --no-session-trace] [--allow-session-query | --no-allow-session-query]
   启用项目追踪，写入 .sitrepd/config.json 并更新托管指令。--hooks 默认配置三个宿主。
   --agents 选 Codex CLI，--claude 选 Claude Code，--agy 选 Antigravity（建议 --actor agy）。
   --generic 为读取 AGENTS.md 的其他宿主启用追踪。加 --hooks 时提示沿用项目指令，不写入 Hook。
@@ -22,7 +22,7 @@ sitrepd uninstall [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--dry-
 sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]
   仅恢复项目文件，默认回滚最新快照，文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚
 sitrepd purge-history --confirm [--port <port>] [--data-dir <dir>] [--dry-run]
-  仅限离线删除 sitrepd.sqlite、sitrepd.sqlite-wal 与 sitrepd.sqlite-shm，预览也需传入 --confirm，请与 down 使用相同的 --port 和 --data-dir，保留分权令牌
+  离线删除 sitrepd.sqlite 及其 -wal、-shm 和可选的 session-links.sqlite 及其 -wal、-shm、-journal，预览也需传入 --confirm，请与 down 使用相同的 --port 和 --data-dir，保留分权令牌
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
   主 Agent 开始实质工作时调用。运行中目标不同则 auto 返回 needs_intent 和 goal_mismatch。
   使用建议命令时保留 --expect-task，绑定 ID 变化时返回 binding_changed。
@@ -64,7 +64,19 @@ sitrepd finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
   带 --subagent 却漏写 --parent 时仅在 stderr 提示。子代理不得 finish、ask 或 answer（403 SUBAGENT_FORBIDDEN）。
   用 progress 记录阶段成果，--subtopic 切换阶段，decision 用 --detail 说明取舍。续报可加 --json 获取回执。
   从 problem 用 --parent <问题ID> 分叉，resolve 用 --parent <方案ID> 挂接成功方案，--ref 指向原问题。
-sitrepd mcp [--auto-start] [--port 4317] [--data-dir 目录]
+会话回溯默认关闭。启用后，start、创建事件的 begin 和所有续报命令均可加
+  --session-host <codex|claude|agy|generic> [--native-session-id <id>] [--turn-id <id>]
+  省略 ID 时仅读取所选宿主的 CODEX_THREAD_ID 或 CLAUDE_CODE_SESSION_ID。agy 和 generic 需显式 ID。
+sitrepd session list --task <id> [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+sitrepd session locate [--task <id>] --event <event_id> [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+sitrepd session locate --ref <session_ref> [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+sitrepd session query --task <id> --event <event_id> [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+sitrepd session resume-hint --task <id> --event <event_id> [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
+  需要独立的 session.token。query 需另行授权，内置宿主返回 unsupported。
+  仅记录显式关联，不扫描私有会话文件，不存储会话原文，不自动恢复或续跑宿主会话。
+
+sitrepd mcp [--auto-start] [--enable-session-tools] [--port 4317] [--data-dir 目录]
+  --enable-session-tools 仅增加只读工具 locate_session 和 query_session。默认仍为五个工具。
 sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <dir>] [--dry-run] [--force]
   默认同步三个宿主的 agent-report Skill。Antigravity 全局目录为 ~/.gemini/config/skills。
   --generic 同步 .agents/skills/agent-report/SKILL.md，与 Codex 及项目级 Antigravity 共用，只同步一次。
