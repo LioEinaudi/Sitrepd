@@ -101,10 +101,11 @@ pub fn install(args: &[String]) -> Result<()> {
     let project = options.get("project");
     let root = if let Some(p) = project {
         ensure!(!p.trim().is_empty(), "--project 目录不能为空。");
-        crate::security::config_guard::directories(&absolute(Path::new(p))?)?;
+        let selected = absolute(Path::new(p))?;
+        crate::security::config_guard::directories(&selected)?;
         let dir = crate::workspace::root(Some(p))?;
         ensure!(
-            !crate::config::same_dir(&dir, &home()?),
+            crate::config::same_dir(&dir, &selected) || !crate::config::same_dir(&dir, &home()?),
             "Project resolves to the home directory. Select a separate workspace or omit --project for global Skills."
         );
         dir

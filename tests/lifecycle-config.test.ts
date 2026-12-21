@@ -122,10 +122,16 @@ test('nested project installs keep private metadata and rollback in the Git root
   assert.ok(!existsSync(skill(root)));
 });
 
+test('project discovery cannot implicitly widen a nested install to a home dotfiles repo', async t => {
+  const { home, git, install } = await fixture(t);
+  await git('init', '-q', home);
+  await assert.rejects(install(), /home directory/);
+  assert.ok(!existsSync(skill(home)));
+});
+
 test('uninstall from the home directory still requires opt-in to remove global Skills', async t => {
   const { home, cli } = await fixture(t);
   const paths = ['.agents', '.claude', '.gemini/config'].map(name => skill(home, name));
-  await assert.rejects(cli('install-skill', '--project', home), /home directory/);
   await cli('install-skill');
   await cli('uninstall', '--workspace', home);
   for (const path of paths) assert.equal(read(path), bundled);
