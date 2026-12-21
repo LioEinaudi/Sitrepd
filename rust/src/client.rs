@@ -11,6 +11,36 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DeliveryOutcome {
+    NotSent,
+    Confirmed,
+    Unconfirmed,
+    Rejected,
+    ConfirmedWithWarning,
+}
+
+impl DeliveryOutcome {
+    pub(crate) fn failure(error: &AppError) -> Self {
+        match error.code.as_str() {
+            "DELIVERY_UNCONFIRMED" => Self::Unconfirmed,
+            "NOT_SENT"
+            | "SERVICE_OFFLINE"
+            | "SERVICE_UNAVAILABLE"
+            | "READ_FAILED"
+            | "PENDING_DELIVERY" => Self::NotSent,
+            _ => Self::Rejected,
+        }
+    }
+    pub(crate) fn confirmed(warning: bool) -> Self {
+        if warning {
+            Self::ConfirmedWithWarning
+        } else {
+            Self::Confirmed
+        }
+    }
+}
 pub struct Client {
     pub endpoint: Endpoint,
     auto_start: bool,
@@ -39,20 +69,19 @@ impl Client {
     }
     /// High-level writers may need to read a version before their first POST.
     /// Check the configured service before accessing its write credential.
-    pub(crate) async fn prepare_write(&self) -> Result<(), AppError> {
+    pub(crate) async fn prepare_write(&self) -> Result<Value, AppError> {
         if self.auto_start {
             daemon::ensure_daemon(&self.endpoint)
                 .await
-                .map_err(|_| AppError::new(503, "SERVICE_UNAVAILABLE", "无法确认本地服务。"))?;
+                .map_err(|_| AppError::new(503, "SERVICE_UNAVAILABLE", "无法确认本地服务。"))
         } else {
-            self.require_online().await?;
+            self.require_online().await
         }
-        Ok(())
     }
 
-    pub(crate) async fn require_online(&self) -> Result<(), AppError> {
+    pub(crate) async fn require_online(&self) -> Result<Value, AppError> {
         match daemon::get_health(&self.endpoint).await {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(health)) => Ok(health),
             Ok(None) => Err(AppError::new(
                 503,
                 "SERVICE_OFFLINE",
@@ -161,13 +190,14 @@ impl Client {
         scope: Scope,
         path: &str,
         body: Option<&Value>,
+        dispatched: &mut bool,
     ) -> Result<(hyper::StatusCode, Value), AppError> {
         let exchange = async {
             let Some(mut connection) = Connection::connect(self.endpoint.port).await? else {
                 return Ok::<_, anyhow::Error>(None);
             };
             connection
-                .authorized(&self.endpoint, scope, path, body)
+                .exchange(&self.endpoint, scope, path, body, dispatched)
                 .await
                 .map(Some)
         };
@@ -196,7 +226,7 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, AppError> {
-        let (status, value) = self.send(scope, path, body).await?;
+        let (status, value) = self.send(scope, path, body, &mut false).await?;
         if status.is_success() {
             Ok(value)
         } else {
@@ -215,11 +245,12 @@ impl Client {
         } else {
             Scope::Read
         };
+        let mut dispatched = false;
         for delay in [0, 150, 450] {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let (status, data) = match self.send(scope, path, body).await {
+            let (status, data) = match self.send(scope, path, body, &mut dispatched).await {
                 Ok(value) => value,
                 Err(e) => {
                     if bootstrap && e.code == "SERVICE_OFFLINE" && delay != 450 {
@@ -237,7 +268,9 @@ impl Client {
                 return Ok(data);
             }
         }
-        Err(if body.is_some() {
+        Err(if body.is_some() && !dispatched {
+            AppError::new(503, "NOT_SENT", "未提交，请核对服务与凭据后重试。")
+        } else if body.is_some() {
             AppError::new(
                 503,
                 "DELIVERY_UNCONFIRMED",
@@ -252,6 +285,7 @@ impl Client {
 fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
     let e = &data["error"];
     if let (Some(code), Some(message)) = (e["code"].as_str(), e["message"].as_str())
+        && !matches!(code, "DELIVERY_UNCONFIRMED" | "NOT_SENT")
         && optional(e, "version", Value::is_u64)
         && !crate::security::unsafe_diagnostic(code)
         && !crate::security::unsafe_diagnostic(message)

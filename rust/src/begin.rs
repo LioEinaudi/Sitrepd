@@ -440,6 +440,9 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 "Start delivery unconfirmed. Check this task ID before retrying to avoid a duplicate.",
                 "resume --compact",
             );
+            out["delivery"] = json!(crate::client::DeliveryOutcome::Unconfirmed);
+            out["queued"] = false.into();
+            out["retryable"] = true.into();
             out["code"] = err.code.into();
             out["event_id"] = event["event_id"].clone();
             out["base_version"] = event["base_version"].clone();
@@ -534,7 +537,14 @@ pub async fn run(args: &[String]) -> Result<()> {
     let open = options.has("open");
     let out = execute(req, &root, Service::Cli(&options))
         .await
-        .unwrap_or_else(|e| problem("error", &e.to_string(), &root));
+        .unwrap_or_else(|e| {
+            let mut out = problem("error", &e.to_string(), &root);
+            if let Some(app) = e.downcast_ref::<AppError>() {
+                out["delivery"] = json!(crate::client::DeliveryOutcome::failure(app));
+                out["code"] = json!(app.code);
+            }
+            out
+        });
     if out["action"] == "error"
         && crate::security::auth::any_string(&out, &|s| {
             crate::security::unsafe_task_diagnostic(s, verified_error_id(&out))
