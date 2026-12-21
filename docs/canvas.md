@@ -16,7 +16,7 @@ The embedded web UI provides a read-only browser view organized into three level
 | **Top-Left HUD** | Click the menu button or press `Ctrl+B` / `⌘B` to toggle the **Projects & tasks** drawer (expand or collapse by project, click a project title for its task map, click a task row directly for its canvas, with legacy and ungrouped tasks under **Standalone**). In L2, click the project breadcrumb to return to the Project Task Map. Click the title for overview details, and click the unread badge (`+N new ✓`) to mark rendered nodes read. |
 | **Top-Right HUD** | The interface opens in English by default. The top-right `中` / `EN` toggle saves your choice in `localStorage` under `sitrepd:lang`, syncs across tabs, and never translates agent reports. In L2, open **Problems** or **Decisions** and click any row to locate its node. Click the gear icon to reorder or toggle modules or enable **Q&A**. Light/dark theme follows the OS by default and remembers manual toggles per browser. |
 | **Bottom-Left HUD** | Click Sitrepd to open the built-in shortcut guide. |
-| **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight troubleshooting & decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
+| **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight issues, methods and decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
 
 ## Condensed and Full Views
@@ -27,7 +27,9 @@ For example, “Completed Pattern Rewrite”, “Passed 50 tests” and “Measu
 
 Each group previews the latest original title alongside the sequence range, total updates and unread count. Click to expand it in place. Open any original node in L3 or click **Collapse** on the first node to regroup. Keyboard navigation and record jumps automatically reveal hidden targets.
 
-Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues and decisions independently in either view. Switching views leaves the stored history and read cursor unchanged.
+Look for the fuchsia wrench labeled **Method**. In the inspector, select a method or jump to its measured result. Direct `progress` children show **Result** even before an `outcome` is recorded. Condensed view keeps both nodes separate. The Decisions panel lists only `decision` events. When a problem closes, the canvas can show an earlier unmarked method with no children as dropped. This inference never changes stored outcomes or handoff history.
+
+Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues, methods, results and decisions in either view. Switching views leaves the stored history and read cursor unchanged.
 
 ## Stages, Durations & Live Polling
 

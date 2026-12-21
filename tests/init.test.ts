@@ -45,7 +45,7 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
   assert.ok(points.length >= 10 && points.length <= 14);
   for (const term of ['Why this task?', 'What did we decide', 'What did we try', 'What shipped',
     'What does the next agent need?', '--subtopic', '--detail', 'decision', '--parent <problem_id>',
-    '--outcome dropped', 'resolve --ref <problem_id> --evidence', '--subagent <name> --parent <dispatch_event_id>',
+    'method', '--parent <method_id>', '--outcome dropped', 'resolve --ref <problem_id> --evidence', '--subagent <name> --parent <dispatch_event_id>',
     'sitrepd ask', 'goal_mismatch', '--intent parallel', '--expect-task', 'your own `--actor`',
     'commits', 'pushes', 'CI polling', 'raw JSON', 'session resumes', 'tool calls', '2–4 nodes']) {
     assert.ok(block.includes(term), term);

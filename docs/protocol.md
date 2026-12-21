@@ -47,8 +47,8 @@ All nine fields below are optional. Except for legacy `session` (accepted over H
 | `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Strongly recommended (2–4 sentences) for key milestones, problems, decisions, fixes, and completion. Shown in the L3 Node Inspector as plain text. |
 | `files` | All | Array of up to 20 self-reported path strings (each up to 256 UTF-16 code units, non-whitespace, CLI `--files a,b`). Pure text only with zero disk probing. |
 | `parent_id` | All except `start` | `event_id` of an already committed event in the same task (CLI `--parent`). Parallel options attach to the same `problem` or dispatch node, and execution results attach to their respective option. Distinct from cross-task `parent_task`. |
-| `subagent` | `progress`, `decision`, `problem`, `resolve` only | Display name of the sub-agent executing a branch (CLI `--subagent`, which requires an explicit `--task` or `SITREPD_TASK` and never infers an ID from a shared pointer). Reuse the same name on both the sub-task start and its result node. Setting `subagent` on `ask`, `answer`, or `finish` returns HTTP `403` `SUBAGENT_FORBIDDEN`. Setting it on `start` returns HTTP `400` `INVALID_EVENT`. |
-| `outcome` | `progress`, `decision`, `problem`, `resolve` only | `"adopted"` marks an accepted path, and `"dropped"` marks a dead-end path (CLI `--outcome`). `resolve` defaults to `"adopted"`, so a sub-agent `resolve` omitting `outcome` is treated as adopted and does not remain in active branches. Explicitly setting `"dropped"` on a `resolve` prevents canvas fan-in while still closing the referenced `problem`. |
+| `subagent` | `progress`, `decision`, `problem`, `method`, `resolve` only | Display name of the sub-agent executing a branch (CLI `--subagent`, which requires an explicit `--task` or `SITREPD_TASK` and never infers an ID from a shared pointer). Reuse the same name on both the sub-task start and its result node. Setting `subagent` on `ask`, `answer`, or `finish` returns HTTP `403` `SUBAGENT_FORBIDDEN`. Setting it on `start` returns HTTP `400` `INVALID_EVENT`. |
+| `outcome` | `progress`, `decision`, `problem`, `method`, `resolve` only | `"adopted"` marks an accepted path, and `"dropped"` marks a dead-end path (CLI `--outcome`). `resolve` defaults to `"adopted"`, so a sub-agent `resolve` omitting `outcome` is treated as adopted and does not remain in active branches. Explicitly setting `"dropped"` on a `resolve` prevents canvas fan-in while still closing the referenced `problem`. |
 
 `actor` and `subagent` are self-declared labels and provide no authentication. In the CLI, use your own `--actor` and a stable `--subagent NAME`. Pin the task with `--task` or `SITREPD_TASK`. Supply `--parent DISPATCH_EVENT_ID` to attach the branch to its dispatch on the canvas. `parent_id` is optional. Omitting `--parent` on a branch report produces a CLI reminder on stderr after delivery.
 
@@ -69,12 +69,17 @@ Write `text` as a one-sentence canvas **Summary** (recommended 10–25 Chinese c
 |---|---|---|---|
 | `start` | Goal and acceptance criteria | `next`, optional `project`, optional `parent_task` | Created, `running` |
 | `progress` | Concrete milestone or branch result | `next` | Unchanged |
-| `problem` | Failed attempt and observed symptom | `next` | Unchanged, adds to `open_problems` |
+| `problem` | Observable obstacle to resolve | `next` | Unchanged, adds to `open_problems` |
+| `method` | A distinct technique actually tried | `next` | Unchanged |
 | `resolve` | Fix applied | `next`, `ref`, `evidence` | Unchanged, closes the referenced `problem` |
 | `decision` | Chosen direction and shareable rationale | `next` | Unchanged |
 | `ask` | Specific question requiring a human decision | `next` | `waiting` |
 | `answer` | Actual reply received in the original host session | `next`, `ref` | `running` |
 | `finish` | Final conclusion | `result` required (`done`, `failed`, `cancelled`), `evidence` required for `done` and optional otherwise (`next` forbidden) | `done`, `failed`, or `cancelled`, `next` cleared to `null` |
+
+Use `text` to name the technique and `detail` for shareable constraints. Branch alternatives from the same problem or dispatch. Attach each measured `progress` result to its method via `parent_id`. Link `resolve` to the successful result, or directly to the method when verification already describes the result. Its `ref` identifies the original problem.
+
+Both MCP reporting tools accept `method` with the same fields as `progress`. It requires `text` and `next`, allows `parent_id`, `subagent` and `outcome`, and rejects `ref`, `evidence`, `result`, `project` and `parent_task`. This ninth v1 event type needs no SQLite migration or backfill. Older validators reject `method` during writes and replay. Upgrade the client and daemon first. Sitrepd never converts these events to another type.
 
 State-machine rules apply on every write.
 
@@ -88,9 +93,9 @@ State-machine rules apply on every write.
 
 After `ask`, the main agent must wait for a real reply in the original session before submitting `answer`. Use the latest `version` and set `ref` to `pending_ask.event_id`, even when a branch has updated `last_event`. The main agent can also end the task as `failed` or `cancelled`.
 
-While waiting, the service rejects main-trunk `progress`, `problem`, `decision` and `resolve` events, a second `ask`, and `finish` with `result: "done"`. These writes return `409 WAITING_FOR_ANSWER` once they pass the version and parent checks.
+While waiting, the service rejects main-trunk `progress`, `problem`, `method`, `decision` and `resolve` events, a second `ask`, and `finish` with `result: "done"`. These writes return `409 WAITING_FOR_ANSWER` once they pass the version and parent checks.
 
-The service still accepts valid `progress`, `problem`, `decision` and `resolve` events carrying `subagent`. They advance `version` and update `last_event`, `updated_at`, `subagent_states`, and the shared `open_problems` and `problem_counts` as applicable. They preserve `status`, `pending_ask`, and the main agent's `actor`, `next` and `subtopic`.
+The service still accepts valid `progress`, `problem`, `method`, `decision` and `resolve` events carrying `subagent`. They advance `version` and update `last_event`, `updated_at`, `subagent_states`, and the shared `open_problems` and `problem_counts` as applicable. They preserve `status`, `pending_ask`, and the main agent's `actor`, `next` and `subtopic`.
 
 `ask`, `answer`, and `finish` with `subagent` return `403 SUBAGENT_FORBIDDEN` without changing state or version. The SQLite v1 schema and the `report_event` and `get_task` schemas stay unchanged.
 
@@ -163,7 +168,7 @@ When `begin` returns a compact `handoff` for a running task, it includes a top-l
 - **`--json` (default & `--full`)** — Adds `recent` (latest 5 non-`start` full summaries), `active_subagents` (open branches excluding `adopted`/`dropped` and sub-agent `resolve` omitting `outcome`, which defaults to `adopted`), `handoff_command`, `ended`, `follow_up_hint`, and `notice` (above 30 events in default mode).
 - **`--compact --json`** — Returns `mode` (`"compact"`), `active_subagents`, `full_command`, `follow_up_hint`, and the [compact handoff fields](#compact-handoff-fields) below.
 - **`follow_up_hint`** — `{ parent_task, project, command, untrack_command }` (`project` is `null` for Standalone). Present as an object only for an ended task matching the pointer on this service with no positional ID, including a matching `SITREPD_TASK`. Otherwise the value is `null`.
-- **Single command block** — For a running task, `--compact` shows `progress --prompt` as a milestone example. See the [CLI reference](cli.md) for reporting a decision, problem, or fix. While waiting, record a real reply with `answer --ref`. For an ended task, the command is `start --parent-task` when `follow_up_hint` is available and read-only `resume --full` otherwise.
+- **Single command block** — For a running task, `--compact` shows `progress --prompt` as a milestone example. See the [CLI reference](cli.md) for reporting a decision, problem, method, or fix. While waiting, record a real reply with `answer --ref`. For an ended task, the command is `start --parent-task` when `follow_up_hint` is available and read-only `resume --full` otherwise.
 - **Caller identity** — `begin` and `resume --compact --actor NAME` pin the caller's identity on generated report commands. In JSON, `prompt_actor` identifies that caller when a command pins an actor. `actor` still identifies the last main-trunk reporter. `resume --compact` without `--actor` leaves the identity for the caller to enter.
 - **`--prompt` and scripts** — Generated `progress` and `answer` commands pin `--task`. A generated `start` pins `--parent-task` and creates a new ID. With `--prompt`, these three commands read actor, text and next step on separate nonblank lines. With `--actor` supplied, they read just text and next step. `begin --prompt` always reads three lines for actor, goal and next step. Scripts should omit `--prompt` and pass `--actor`, text and `--next` directly.
 - **Service pinning and `-b64` flags** — Commands generated by `--compact` pin `--port` and `--data-dir` and preserve explicit `--workspace`. Keep any `-b64` arguments for paths, project names and actor names verbatim. Non-compact templates include non-default `--port` / `--data-dir` and explicit cross-workspace `--workspace`, replacing unsafe paths or special-character project names with placeholders while keeping raw `project` in JSON (`follow_up_hint.project`).
@@ -180,11 +185,13 @@ Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` an
 - `key_decisions` and `resolved_problems` independently select up to 8 recent adopted decisions and 8 resolutions, including dropped resolutions that still closed a problem. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
 - Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count excluded entries.
 - `dropped` keeps up to 8 recent rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
+- Only explicitly adopted methods count as milestones. A method marked `dropped` appears in `dropped`. An unmarked method remains in `active_subagents` when it is the latest report on that branch. Only decisions enter `key_decisions`.
+- Results on accepted and dropped paths and their resolutions can include `context` with up to two ancestors, each with up to 120 characters of text. This identifies the nearest method and its enclosing problem. A resolution keeps the problem in `reference` when it matches `ref`, leaving room for the method and result. The budget can omit `context`. Full JSON retains every original event.
 - `stage_summary` groups events by stage name. `progress_count` counts adopted milestones excluding answers, `resolved_count` counts all resolutions, and `latest` summarizes the latest adopted conclusion.
 
 `recent` selects up to `N` adopted milestones, newest first within each tier, then displays them in ascending `seq` order. It includes `detail`, `evidence` and `files` when available and space permits. `omitted_adopted` counts every adopted milestone outside `recent`, including those shown in other sections.
 
-1. Prefer `decision`, `resolve`, `finish`, substantive detailed progress, non-empty `files` and adopted branch results received after the pending `ask`.
+1. Prefer explicitly adopted `method` events, `decision`, `resolve`, `finish`, substantive detailed progress, non-empty `files` and adopted branch results received after the pending `ask`.
 2. Ordinary progress comes next. Consecutive identical reports in one stage and branch count once here. Common English and Chinese polling titles differing in counters, case or punctuation also keep only the latest report, even when `detail` changes. Different numeric results or details under a non-polling title remain distinct.
 3. Raw JSON polling and earlier copies of plain non-polling updates can fill spare slots. Earlier polling copies and repeated detailed reports never fill those slots.
 

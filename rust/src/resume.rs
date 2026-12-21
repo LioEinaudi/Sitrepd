@@ -24,7 +24,7 @@ pub use markdown::markdown;
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
-pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，`problem` / `resolve` 记问题与修复。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
+pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，实际尝试的不同 `method` 用 `--parent` 指向同一 `problem` 或派发节点，实测结果用子节点 `progress` 标记 `adopted` 或 `dropped`。验证后将 `resolve` 挂到成功结果，用 `--ref` 指向原问题并附 `--evidence`。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {

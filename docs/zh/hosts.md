@@ -181,7 +181,7 @@ sitrepd rollback
 默认配置下，三个宿主都只需发送一次 `tools/list` 请求，确认同一页响应中包含 `report_event`、`get_task`、`begin_task`、`report_update` 和 `get_handoff` 这五个工具。
 
 1. 调用 `begin_task`，传入 `goal`、`next` 和 `actor`。如果适配器在项目外启动，请指定 `workspace`。返回 `disabled` 或 `not_enabled` 时停止上报。若返回 `needs_intent` 且 `reason` 为 `goal_mismatch`，先核对目标，再用返回的任务 ID 设置 `expect_task`，将 `intent` 设为 `continue`、`new` 或 `parallel` 后重新调用。
-2. 调用 `report_update`，传入自己的 `actor`、事件类型 `type`、正文 `text` 及该类型的[必填字段](./protocol.md)。支持 `progress`、`decision`、`problem`、`resolve`、`ask`、`answer` 和 `finish`。省略 `base_version` 时，适配器会读取版本并在版本冲突时有限重试。
+2. 调用 `report_update`，传入自己的 `actor`、事件类型 `type`、正文 `text` 及该类型的[必填字段](./protocol.md)。支持 `progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer` 和 `finish`。省略 `base_version` 时，适配器会读取版本并在版本冲突时有限重试。
 3. 调用 `get_handoff` 默认获取精简简报。将 `mode` 设为 `full` 可读取完整事件，按 `after_seq` 增量读取请用 `get_task`。
 
 `report_update` 和 `get_handoff` 需要传入 `task_id`，或显式指定已绑定到同一服务上某个任务的 `workspace`。显式 ID 优先。并行工作建议固定 ID，子代理上报必须传入 `task_id`。
@@ -247,11 +247,11 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [-
 - **建单与续单** — `start` 忽略 `SITREPD_TASK`，未传 `--task` 时生成新 ID。续报前请更新旧的任务变量。`start` 可以沿用匹配指针的 `project`。如需关联同服务上的已有任务，须显式传入 `--parent-task`。双方都指定项目时项目名必须一致。任务内事件分叉用 `--parent`。
 - **保留共享绑定** — `start` 和 `use` 从 `--workspace` 或当前目录向上查找最近的 Git 根目录，并在根目录写入 `.sitrepd/current.json`。仓库外直接使用所选目录。并行任务用 `start --no-bind --task <新ID>` 保留原指针。
 - **核对历史** — `sitrepd resume --compact` 和 MCP `get_handoff` 共用 14,000 个 UTF-16 码元的简报上限。超出预算时，查看 `notice` 和 `omitted_*` 计数。需要全部事件时，用 `sitrepd resume --full --json`、省略 `recent` 与 `actor` 的 `get_handoff`（`mode="full"`），或不带 `after_seq` 的 `get_task`。
-- **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
+- **按精简简报接力** — 运行中给出的 `progress --prompt` 是里程碑示例。报告决策、问题、方法或修复时，保留任务与服务参数，去掉 `--prompt`，改用 `decision`、`problem`、`method` 或 `resolve` 并显式填写正文、`--actor`、`--next` 和必填选项。待答时收到真实回复后再提交 `answer --ref`。已结案任务匹配工作区绑定且未传位置 ID 时，会给出 `start --parent-task`，仅有新工作时才执行。其他已结案任务给出只读的 `resume --full`。
 - **保留生成的参数** — 原样保留服务、工作区、任务或父任务以及 `-b64` 参数。`begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文与下一步两行。否则先读执行者，共三行。`begin --prompt` 始终读取执行者、目标与下一步三行。非交互会话请去掉 `--prompt` 并显式传参。JSON 字段见[协议 v1](./protocol.md)。
 - **共享一个 `running` 任务** — 各宿主须指向同一服务。CLI 续报时固定 `--task`，用 `--actor codex`、`--actor claude-code` 或 `--actor agy` 标明各自身份。CLI 固定任务后上报新事件若省略执行者，默认使用 `agent`。通过 MCP 续报时固定 `task_id`，每次调用 `report_update` 或 `report_event` 都要传入自己的 `actor`。
-- **子代理上报** — 主 Agent 先在主干记录派发。分支保留 `--task`、服务参数及上报者自己的 `--actor`，用 `--subagent <名称> --parent <派发事件ID>` 关联派发节点。CLI 也允许用会话独立的 `SITREPD_TASK` 固定任务。子代理只能上报 `progress`、`problem`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会收到 HTTP `403 SUBAGENT_FORBIDDEN`。服务仅校验声明的字段，不认证身份。
-- **等待决策** — 主 Agent 先提交 `ask` 再等待，仅在**原宿主会话**收到真实答复后才提交 `answer --ref <id>`。`waiting` 期间只有分支可提交上述四类事件。它们推进版本并更新问题与分支状态，保持 `waiting`、`pending_ask` 和主干的 `actor`、`next`、`subtopic` 不变。`resume --compact` 优先展示待答期间收到的已采纳分支成果，画布继续显示待答问题。分支遗留的未解问题仍会阻止 `done`。
+- **子代理上报** — 主 Agent 先在主干记录派发。分支保留 `--task`、服务参数及上报者自己的 `--actor`，用 `--subagent <名称> --parent <派发事件ID>` 关联派发节点。CLI 也允许用会话独立的 `SITREPD_TASK` 固定任务。子代理只能上报 `progress`、`problem`、`method`、`decision`、`resolve`。给 `ask`、`answer`、`finish` 加 `subagent` 会收到 HTTP `403 SUBAGENT_FORBIDDEN`。服务仅校验声明的字段，不认证身份。
+- **等待决策** — 主 Agent 先提交 `ask` 再等待，仅在**原宿主会话**收到真实答复后才提交 `answer --ref <id>`。`waiting` 期间只有分支可提交上述五类事件。它们推进版本并更新问题与分支状态，保持 `waiting`、`pending_ask` 和主干的 `actor`、`next`、`subtopic` 不变。`resume --compact` 优先展示待答期间收到的已采纳分支成果，画布继续显示待答问题。分支遗留的未解问题仍会阻止 `done`。
 - **保持 `running` 与结案时机** — 迭代中保留 `running`，只上报实质变化，避免每轮开新任务。只在用户明确确认结案、验收收尾或明确开启下个独立大阶段时才提交 `finish`（`done` 需 `--evidence`）。
 - **解除绑定** — 运行 `sitrepd untrack` 只会移除经过校验的 `.sitrepd/current.json` 指针，项目规则、任务状态、历史记录和本地服务都会保留。显式指定目标任务（包括在 CLI 中使用 `SITREPD_TASK`）的上报仍可送达。
 
@@ -320,9 +320,10 @@ sitrepd disable
 | --- | --- |
 | 目标与验收 | 主 Agent 用 `begin` 或手动 `start` 写明目标、验收条件和第一步。 |
 | 阶段成果 | 用 `progress` 记录实质变化，切换阶段时设置 `--subtopic`。关键节点用 `--detail` 写 2–4 句背景、改动和实测数据。 |
-| 关键取舍 | 单独报 `decision`，在 `--detail` 说明选择和理由。 |
-| 问题与尝试 | 先报 `problem`，每种方案用 `--parent <problem_id>` 从同一问题分叉。写明放弃原因并标记 `--outcome dropped`。 |
-| 修复与风险 | 将 `resolve` 用 `--parent <attempt_id>` 挂到成功方案下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。未解风险保留为开放的 `problem`，交代 `--next`。 |
+| 关键取舍 | 有重要取舍时才报 `decision`，在 `--detail` 说明选择和可公开的理由。结果标记已说清取舍时可省略。 |
+| 问题与方法 | 用 `problem` 记录可观察的障碍。每种实际尝试且有实质差异的 `method` 都用 `--parent` 指向同一问题或派发节点。`text` 写明方法，`detail` 补充可共享的约束。跳过未尝试的设想、重复操作和内部推理。 |
+| 实测结果 | 用 `progress --parent <method_id>` 记录各自的实测结果。采纳时标 `--outcome adopted`，放弃时标 `--outcome dropped` 并说明原因。 |
+| 修复与风险 | 用 `--parent` 将 `resolve` 挂到成功结果下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。复测已涵盖完整结果时可直接挂到方法下。未解风险保留为开放的 `problem`，交代 `--next`。 |
 | 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
 | 验证与结案 | 重复测试和性能数据汇总一次。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
 | 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过审核开始、恢复会话、CI 轮询、原始 JSON、工具调用和读文件。 |
@@ -355,10 +356,10 @@ sitrepd start \
 在 Claude Code 中，将以下提示词里的 `<DRILL_DIR>` 替换为上面打印的实际路径。若宿主需要绝对路径，请将命令中的 `sitrepd` 换成同一可执行文件的完整路径。Codex CLI 请将开头的 `/agent-report` 换成 `$agent-report`。在 Antigravity 中，请让 Agent 使用 `agent-report` Skill 并传入 `--actor agy`。这是独立的一次性练习，因此提示词明确授权 Agent 在验证后结案。
 
 ```text
-/agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 Sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），请用原生 CLI 命令 sitrepd，所有命令都显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318，每次写入另加 --task roster-drill。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 sitrepd resume roster-drill --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别汇报两个方案、各自的结果和最终依据，完成后提交 finish。
+/agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 Sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），请用原生 CLI 命令 sitrepd，所有命令都显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318，每次写入另加 --task roster-drill。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 sitrepd resume roster-drill --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别用 method 汇报两个方案，用 progress 汇报各自的结果，最后用 resolve 提交复测依据，完成后提交 finish。
 ```
 
-打开 [`http://127.0.0.1:4318/?task=roster-drill`](http://127.0.0.1:4318/?task=roster-drill) 在 L2 任务执行画布核对阶段框（阶段标题只显示名称和时间，SVG 虚线按节点紧致包边）和两条方案。练习任务未指定项目，在按项目展开和折叠的抽屉中归入**独立任务**（点项目标题进入 L1 项目任务树，点任务行直接进 L2 画布）。在 L1 点击项目卡片可进入画布，点眼睛按钮或右键可预览摘要。在 L2 点左上角项目面包屑返回 L1，`Esc` 优先关闭浮窗，再按一次适配全图，再按一次返回项目树。页面也支持 `?project=<name>`、`?project=<name>&task=<id>` 与旧 `?task=<id>`（同时传入时任务优先）。两个方案都应指向同一问题，各自的结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点在 L3 节点详情核对复测依据及可选的 `detail`、`files`，确认只有成功路径合流至完成节点。
+打开 [`http://127.0.0.1:4318/?task=roster-drill`](http://127.0.0.1:4318/?task=roster-drill) 在 L2 任务执行画布核对阶段框（阶段标题只显示名称和时间，SVG 虚线按节点紧致包边）和两条方案。练习任务未指定项目，在按项目展开和折叠的抽屉中归入**独立任务**（点项目标题进入 L1 项目任务树，点任务行直接进 L2 画布）。在 L1 点击项目卡片可进入画布，点眼睛按钮或右键可预览摘要。在 L2 点左上角项目面包屑返回 L1，`Esc` 优先关闭浮窗，再按一次适配全图，再按一次返回项目树。页面也支持 `?project=<name>`、`?project=<name>&task=<id>` 与旧 `?task=<id>`（同时传入时任务优先）。两个 `method` 都应指向同一问题，各自的 `progress` 结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点在 L3 节点详情核对复测依据及可选的 `detail`、`files`，确认只有成功路径合流至完成节点。
 
 演练结束后，在原 shell 中使用同一变量关闭该独立端口的托管服务，之后按需自行保留或清理该唯一临时路径。
 

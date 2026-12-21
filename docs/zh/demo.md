@@ -71,6 +71,16 @@ sitrepd replay demo/project-zh.ndjson --port 4318 --data-dir .sitrepd/walkthroug
 
 原样重放会返回原始序号，沿用事件 ID 改动内容会产生冲突。回放遇错即停，已确认的行保留。
 
+## 独立回放两种方法
+
+保持上面的隔离服务运行，在仓库根目录使用支持 `method` 的客户端和守护进程回放 [method.ndjson](../../demo/method.ndjson)。这七条事件不随 `--seed` 加载。
+
+```sh
+sitrepd replay demo/method.ndjson --port 4318 --data-dir .sitrepd/walkthrough
+```
+
+打开 [method-latency](http://127.0.0.1:4318/?task=method-latency) 对比两条路径。订单历史的 p95 原为 800 ms。增加索引后仍需 736 ms，结果标为 `dropped`。批量读取降至 280 ms，结果标为 `adopted`。12 项分页测试通过，三次复测均低于 300 ms，最后一条 `resolve` 关闭原问题。
+
 ## 查看状态与交接简报
 
 演练过程中或回放完成后，可在终端二使用统一 CLI 查看服务状态或输出结构化交接简报。

@@ -19,6 +19,20 @@ const GLOBAL: &str = ".local/share/sitrepd/managed-skills.json";
 const BACKUPS: &str = ".sitrepd/backups";
 const GLOBAL_BACKUPS: &str = ".local/share/sitrepd/skill-backups";
 
+// SHA-256 of fenced blocks, including both marker strings and using LF.
+// v0.3.0/v0.3.1 and v0.4.0 respectively.
+pub(crate) const SHIPPED_BLOCKS: [&str; 2] = [
+    "c575fca9e39216c65097143576d9cad91087adb1e910b13bfdad25e64642e8bb",
+    "dc4028f6d061b60db6d6d0cf78448507f58137c64c37f9bcd6c7443dd78f2b8b",
+];
+
+// Exact LF bytes in v0.3.0/v0.3.1, v0.4.0 and the pre-method bundle (6981c2a).
+pub(crate) const SHIPPED_SKILLS: [&str; 3] = [
+    "68b9fe5d63174bb087c73d598a1d412539c32031d8f015707a7a104a2c2ffc3f",
+    "d0c9d9469bcbf652e431c0245a4ff92908411703ee95fb79266e1f7c3c057f1e",
+    "3d72a872d079f0f44a34fb52787f8d1aefa3f4d60a036e826842601524e6282f",
+];
+
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

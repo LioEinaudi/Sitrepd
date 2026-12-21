@@ -76,6 +76,16 @@ Line numbers are 1-based and inclusive. Omit `--from` and `--to` to replay an en
 
 Replaying identical bytes returns the original `seq` with `duplicate: true`, while reusing an `event_id` with modified fields triggers `EVENT_ID_CONFLICT`. Replay stops on the first error while keeping all previously acknowledged lines intact.
 
+## Replay two methods side by side
+
+Leave the isolated service above running. From the repository root, replay [method.ndjson](method.ndjson) with a client and daemon that support `method`. These seven events are separate from `--seed`.
+
+```sh
+sitrepd replay demo/method.ndjson --port 4318 --data-dir .sitrepd/walkthrough
+```
+
+Open [method-latency](http://127.0.0.1:4318/?task=method-latency) to compare the two paths. Order history started at 800 ms p95. The index reached 736 ms (`dropped`) and batched reads reached 280 ms (`adopted`). The final `resolve` closes the problem after 12 pagination tests passed and three repeat runs stayed below 300 ms.
+
 ## Handover Brief & CLI Inspection
 
 At any point during or after the walkthrough, inspect the service status or print a structured handover brief from **Terminal 2** using the unified CLI.

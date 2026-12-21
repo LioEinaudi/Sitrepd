@@ -12,7 +12,7 @@ import { executable, startService, TestClient } from '../../dist/tests/backend.j
 
 const run = promisify(execFile);
 const expected = {
-  'running resume --compact': '37237637d0c3071fc22453e6e85674a094706fdcdee42d6f2cafe16e83aceb9b',
+  'running resume --compact': '7304d7db93c70bf41f020b0e47477f3d671ff9d6eef7ffb3ea8a576cc2b4ef59',
   'running brief --recent=3 --json': '576d73a655c7e40798fb94331ebdb3ea35f2415a04578261f17eec08bc42b23a',
   'running resume --json': 'acb9ebc8efb607b6114c09056da0dce1748a7530e3665f08a41601393427dab4',
   'running resume --full': '303877e92513257be2feddcd9b44c195d1a706f6f85cfc457f877fe14e48b60e',
