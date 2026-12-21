@@ -31,6 +31,14 @@ Link metadata is isolated in `session-links.sqlite` and excluded from the v1 dat
 
 Location reveals native identifiers. A read-only query needs a separate `allow_read_query` grant and host support. Sitrepd never scans private session files or stores transcripts. It can print a validated manual resume hint on request. Automatic resume and continuation are forbidden.
 
+## Visualization Disclosure and Host Trust
+
+`sitrepd export` always runs locally. Only an explicit live `sitrepd visualize` run can invoke an external host. The host may send graph structure and optional `--prompt` text (up to 500 characters, controls and bidi stripped) to its provider. Sitrepd never sends raw historical prose, event IDs, paths, session metadata, or output paths. Never place secrets in `--prompt`. These commands do not use session APIs, outbox data, or direct database reads.
+
+`--agent codex` and `--agent agy` are preview only. Live execution with `--agent claude` or `--agent generic` requires setting `SITREPD_CLAUDE_VISUALIZER_SHA256` or `SITREPD_VISUALIZER_SHA256`, respectively, to the hex SHA-256 digest of an independently vetted, tool-isolated native executable.
+
+Each pin verifies binary identity only. A private empty working directory and cleared environment do not form an OS sandbox. Operators must ensure the host cannot read project files, credentials, or session history, and has no ambient hooks, MCP servers, tools, or command execution. The local renderer inserts approved prose, escapes all output, emits static CSP HTML with no scripts or remote resources, and never opens artifacts.
+
 ## Outbox Trust Boundary
 
 Pending semantic facts in `<data_dir>/outbox/` are stored unencrypted on disk inside an owner-private directory (`0700` directory and `0600` files on Unix, private Windows DACL). Keep `<data_dir>` outside Git repositories and exclude `<data_dir>/outbox/` from backups and cold restores.
@@ -89,6 +97,14 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 关联元数据隔离存储在 `session-links.sqlite` 中，不进入 v1 数据库、任务 API、常规 resume、交接记录、Web 界面及 `doctor` 输出，旧版 `event.session` 仅作为阶段回退字段保留。敏感信息扫描会拒绝新事件中的 `session.token` 以及可疑的会话 ID。在本地操作系统信任边界内，同一系统用户通常可读取私有文件，因此请妥善保管 `session.token` 与离线备份，并避免将私有会话工具输出粘贴进上报内容。
 
 定位会返回原生会话标识。只读查询还需单独授权 `allow_read_query` 并由宿主提供支持。Sitrepd 不扫描私有会话文件，不存储会话原文。仅在明确请求时打印经过校验的手动恢复提示，禁止自动恢复或续跑。
+
+## 可视化信息披露与宿主信任边界
+
+`sitrepd export` 始终在本地运行。仅在显式运行非预览模式的 `sitrepd visualize` 时才会调用外部宿主。宿主可能把图结构与可选 `--prompt` 文本（上限 500 字符，剥离控制字符和双向文本控制字符）发往提供商。Sitrepd 绝不发送原始历史正文、事件 ID、路径、会话元数据或输出路径。切勿在 `--prompt` 中放入机密信息。这两个命令不调用会话 API，不读取待补报队列，也不直连数据库。
+
+`--agent codex` 与 `--agent agy` 仅支持预览。实时运行 `--agent claude` 或 `--agent generic` 需分别把 `SITREPD_CLAUDE_VISUALIZER_SHA256` 或 `SITREPD_VISUALIZER_SHA256` 设为经过独立审查且工具隔离的原生可执行文件的十六进制 SHA-256 摘要。
+
+两种摘要都只验证二进制文件身份。私有空工作目录和清空后的环境变量不构成操作系统沙箱。运维人员必须自行确认宿主无法读取项目文件、凭据或会话历史，也没有环境 Hook、MCP、工具或命令执行权限。本地渲染器负责回填已批准正文并转义全部输出，生成无脚本无远程资源的静态 CSP HTML，且绝不自动打开产物。
 
 ## 待送达简报的安全边界
 

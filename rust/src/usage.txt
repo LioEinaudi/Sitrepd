@@ -21,6 +21,18 @@ sitrepd uninstall [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--dry-
   移除项目 hooks、围栏内的指令、Skill、配置与指针，保留其余内容、备份、守护进程、二进制和 SQLite，传入 --global-skills 时一并移除全局 Skill
 sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]
   仅恢复项目文件，默认回滚最新快照，文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚
+sitrepd export [--task <id>] [--workspace <path>] [--port <port>] [--data-dir <dir>]
+               [--nodes <spec>]... [--subtree <node>]... [--stage <name>]... [--subtopic <name>]... [--segment <n>]...
+               [--no-context | --with-context] [--format json|md] [--out <path>] [--force] [--preview | --dry-run]
+sitrepd visualize [--task <id>] [--workspace <path>] [--port <port>] [--data-dir <dir>]
+                  [--nodes <spec>]... [--subtree <node>]... [--stage <name>]... [--subtopic <name>]... [--segment <n>]...
+                  [--no-context | --with-context] --agent <claude|codex|agy|generic> [--command <path>]
+                  --format html|md [--out <path>] [--force] [--preview | --dry-run] [--prompt <text>] [--timeout <1-600>]
+  选择与上下文  至少选择一项（如 --nodes 3-8,12 或 --subtree @e11）并连接已认证的在线本地守护进程，默认 --no-context，可用 --with-context 补充关联节点。
+  预览与输出    非 --preview/--dry-run 模式需要扩展名匹配的 --out，预览模式仅输出检查结果与估算，不启动进程也不写文件。
+  隐私与按需    export 始终本地运行，仅显式 visualize 调用外部规划器，宿主可能把图结构与可选 --prompt 发往提供商。
+  codex 和 agy 仅预览。请先核实原生宿主隔离，再为 claude 设置 SITREPD_CLAUDE_VISUALIZER_SHA256，为 generic 设置 SITREPD_VISUALIZER_SHA256 并用 --command 指定绝对路径。
+
 sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
   核对原数据库和任务，按序处理待送达的简报，不改绑也不自动启动服务。
 sitrepd purge-history --confirm [--port <port>] [--data-dir <dir>] [--dry-run]

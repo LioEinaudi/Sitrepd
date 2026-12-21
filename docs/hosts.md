@@ -56,6 +56,38 @@ If your host supports Skills, run `sitrepd install-skill --generic --project .` 
 
 `sitrepd enable --generic --hooks` succeeds with a notice and leaves hook settings untouched. The agent follows the project instructions and reports explicitly through the CLI or MCP. For MCP, configure the host to launch `sitrepd mcp` over stdio manually.
 
+## External Layout Planners
+
+Only an explicit live `sitrepd visualize` run can invoke an external host. `sitrepd export` stays local.
+
+### Planner Readiness and Host Profiles
+
+`--agent codex` and `--agent agy` support `--preview` only. `--agent claude` invokes native `claude` with tools disabled, restricted safe mode, and a fixed system prompt. `--agent generic` requires `--command` pointing to an absolute native executable with no arguments, shell, or scripts.
+
+### Pin Approval and Isolation Requirements
+
+After independently verifying isolation, set `SITREPD_CLAUDE_VISUALIZER_SHA256` for Claude or `SITREPD_VISUALIZER_SHA256` for the generic profile to the approved native executable’s hexadecimal SHA-256 digest. The pin verifies executable identity only. The host may send the graph structure and optional `--prompt` preference to its provider. Historical prose stays local.
+
+The operator must verify that the host has no filesystem access to the project, credentials, or session history, and no ambient hooks, MCP servers, tools, or command execution. A private empty working directory and cleared environment are distinct from an OS sandbox. The host owns provider authentication. Missing binaries or unapproved isolation fail closed with `AGENT_UNAVAILABLE` or `AGENT_ISOLATION_UNSUPPORTED`.
+
+### Stdin and Response Protocol
+
+Generic hosts receive a fixed instruction followed by the framed payload on stdin.
+
+```text
+BEGIN_SITREPD_UNTRUSTED_DATA_V1 <UTF8_BYTE_LENGTH>
+<single-line JSON sitrepd.visualization-input.v1>
+END_SITREPD_UNTRUSTED_DATA_V1
+```
+
+Stdout must be one JSON object with schema `sitrepd.view.v1`, `layout` (`timeline`, `tree`, or `comparison`), and `sections` (1 to 32 items). Each section contains `title` (up to 120 plain characters), `summary` (up to 500 plain characters), and `nodes` (an array of sequences). Every input sequence must be covered once. Unknown fields or invalid coverage return `AGENT_INVALID_RESPONSE`.
+
+```json
+{"schema":"sitrepd.view.v1","layout":"timeline","sections":[{"title":"Overview","summary":"Single step summary.","nodes":[7]}]}
+```
+
+The local renderer inserts approved prose and escapes all output. HTML output uses a static CSP with no scripts or remote resources. Markdown output is escaped. Sitrepd never opens generated artifacts.
+
 ## Configure the MCP Adapter
 
 Merge the [Claude Code example](../examples/claude/.mcp.json) or [Codex example](../examples/codex/.codex/config.toml) into the **project you want to track**, preserving existing entries. For **Antigravity (`agy`)**, merge the [stdio example](../examples/agy/mcp_config.json) into the global `~/.gemini/config/mcp_config.json` file under `mcpServers`. Use the server key `sitrepd`, set `command` to `sitrepd` and set `args` to `["mcp"]`. If the host has a different `PATH` from your terminal, use the absolute executable path as `command`, such as `/opt/bin/sitrepd` or `C:/Tools/sitrepd.exe`. Keep each argument separate.

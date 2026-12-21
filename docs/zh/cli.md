@@ -106,6 +106,48 @@ sitrepd privacy apply --workspace .
 
 示例使用默认端点。自定义服务须在每条命令中指定同一 `--port` 和 `--data-dir`。配对码有效期为 120 秒。未指定项目名时，首次设置项目策略会生成 `workspace-` 开头的项目标识。
 
+## 导出与可视化节点
+
+`sitrepd export` 与 `sitrepd visualize` 都要求显式指定选择器，并连接已认证的在线本地守护进程。两个命令都不会自动启动守护进程，也不会猜测目标任务。
+
+### 任务与连接解析
+
+`--task` 优先于 `SITREPD_TASK`，`SITREPD_TASK` 优先于匹配的工作区指针。可通过 `--workspace` 指定工作区。`--port` 与 `--data-dir` 优先于环境变量和默认值。仅在未固定任务时，才会先于默认值回退到工作区指针。
+
+### 选择器与上下文
+
+选择器支持重复传入，合并去重后按 `seq` 顺序输出。
+
+- `--nodes '3-8,12,15'` 或 `--nodes '@e07,@42'` 按序号范围或事件 ID 选择节点。
+- `--subtree '@e11'` 或数字序号仅沿父节点链接展开。
+- `--stage <name>` 或 `--subtopic <name>` 按阶段名称选择。名称区分大小写。若主干为 `A → B → A`，`--stage A` 会返回 `AMBIGUOUS_STAGE` 并列出 `1` 和 `3`。
+- `--segment 1` 按阶段分段选择。较晚上报的子节点仍归属原分段。
+
+上下文默认使用 `--no-context`。指定 `--with-context` 会补充所选问题的解决记录和提问的答复，以及与所选方法或决策直接关联的进展和解决记录。随后递归回溯父节点和引用，并补充起始目标。输出会标注选中节点与上下文节点及原因。系统拒绝隐式导出整个任务。
+
+### 格式、预览与提示词
+
+`sitrepd export` 支持 `--format json|md`（默认 `json`），始终在本地运行，不调用代理或大模型。JSON 采用 `sitrepd.export.v1`，标注不可信历史和自声明执行者，且仅保留已包含节点之间的链接。
+
+`sitrepd visualize` 必须指定 `--agent` 与 `--format html|md`。除非指定 `--preview`（别名 `--dry-run`），两个命令都要求 `--out` 且扩展名与格式一致。
+
+JSON 预览报告版本、选中项、字节与 UTF-16 估算、`ceil(bytes/4)` Token 估算、隐私状态和输出状态。可视化预览还会给出宿主就绪状态、参数数组、固定指令和完整标准输入，不启动外部进程，也不写入文件。
+
+`visualize` 支持可选 `--prompt` 设置布局偏好，上限 500 字符，自动剥离控制字符与双向文本控制字符。切勿在 `--prompt` 中填写机密信息。
+
+### 限额与隐私
+
+限额为总计 256 个节点、32 个额外上下文节点、256 KiB 本地导出、64 KiB 封装后的规划请求以及 1 MiB 可视化输出。超出限额时返回 `EXPORT_TOO_LARGE`，绝不截断。
+
+Sitrepd 执行严格隐私底线，同时受守护进程策略、原项目策略和本地限制约束。遇到不安全内容会返回 `EXPORT_PRIVACY_BLOCKED`。系统不做静默脱敏，也不提供 `--redact` 选项。
+
+正式运行前请先查看[宿主隔离与批准条件](./hosts.md#外部布局规划器)。宿主可能向模型提供商发送图结构和偏好文本。`codex` 和 `agy` 仅支持预览。`claude` 和 `generic` 需要批准，后者还需 `--command <原生程序绝对路径>`。`--timeout` 默认 180 秒，可设为 1–600 秒。仅在确认可覆盖原文件时传入 `--force`。
+
+```sh
+sitrepd export --task my-task --nodes '3-8,12,15' --with-context --format md --out report.md
+sitrepd visualize --task my-task --subtree '@e11' --agent codex --format html --preview
+```
+
 ## 项目追踪
 
 项目追踪在最近的 Git 根目录（若不在仓库内则为指定目录）写入 `.sitrepd/config.json`（版本 1，包含 `enabled` 以及可选的 `project`、`port` 和绝对路径 `data_dir`）。每个 worktree 拥有独立的配置与 `.sitrepd/current.json` 绑定，Git 公共目录的 `info/exclude` 会忽略 `/.sitrepd/`。

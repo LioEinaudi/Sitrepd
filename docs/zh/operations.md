@@ -169,6 +169,28 @@ Sitrepd 作为单账户本地守护进程运行在 `127.0.0.1`。数据目录在
 
 在 `.sitrepd/config.json` 的 `privacy` 对象中设置 `policy`，可选 `allow_files`、`allow_detail`、`detail_max`、`evidence_max` 和 `retention_days`。编辑后运行 `sitrepd privacy apply`。项目由任务首次 `start` 确定。服务端、已登记项目和可选 `X-Sitrepd-Privacy` 请求头中最严格的规则生效。任一规则禁用字段即禁用，长度上限按 UTF-16 码元取最小值。`retention_days` 仅供 `doctor` 展示，不删除历史。服务拒绝违规事件，不改写原文。策略收紧后，原样重试已提交事件仍返回 `duplicate: true`。
 
+## 导出与可视化运维
+
+### 输出保护与安全发布
+
+`--out` 要求已存在的普通父目录，且扩展名与 `--format` 一致。Sitrepd 拒绝符号链接、联接点、硬链接、设备文件、路径穿越，以及受保护的数据目录、Git 目录或托管配置路径。
+
+内容先写入私有暂存文件，再次校验目标身份后原子发布。目标已存在时返回 `EXPORT_OUTPUT_CONFLICT`。请更换路径，或仅在目标为普通单链接文件时传入 `--force`。
+
+### 超时与取消
+
+`sitrepd visualize` 支持 `--timeout` 1 到 600 秒（默认 180 秒）。按 `Ctrl+C` 可取消运行。触发超时或输出上限（stdout 1 MiB 或 stderr 64 KiB）时，系统会终止受控进程树，保持已有目标文件不变，并隐藏 stderr。
+
+### 错误码与恢复方式
+
+- `AMBIGUOUS_STAGE` 表示存在精确重名阶段。改用 `--segment` 或 `--nodes` 精确指定。
+- `EXPORT_TOO_LARGE` 表示超出节点数或体积上限且不会截断。缩小选择范围或保持 `--no-context`。
+- `EXPORT_PRIVACY_BLOCKED` 表示内容触及守护进程、原项目或本地隐私底线。移除受限节点或核对适用的隐私策略。
+- `EXPORT_OUTPUT_CONFLICT` 表示目标路径已存在。更换新路径，或对普通单链接文件加上 `--force`。
+- `AGENT_UNAVAILABLE` 与 `AGENT_ISOLATION_UNSUPPORTED` 表示宿主缺失、仅支持预览或未通过[对应宿主的摘要校验](./hosts.md#外部布局规划器)。改用 `--preview`，或在确认隔离后锁定已批准的可执行文件。
+- `AGENT_INVALID_RESPONSE` 表示 stdout 不是单个合法的 `sitrepd.view.v1` 对象或未精确覆盖全部序号。检查预览 stdin 与原生程序的协议实现。
+- `AGENT_TIMEOUT` 与 `AGENT_OUTPUT_LIMIT` 表示超出 `--timeout` 或输出上限。缩小图谱范围，或将 `--timeout` 调高至最多 600 秒。
+
 ## 会话回溯
 
 会话回溯默认关闭。工作区的 `.sitrepd/config.json` 可包含 `"session_trace": {"enabled": false, "allow_read_query": false}`。运行 `sitrepd enable --session-trace` 开启定位。加 `--allow-session-query` 可单独授权只读查询。用 `--dry-run` 预览。`--no-allow-session-query` 仅撤销查询，`--no-session-trace` 同时关闭两项。`sitrepd disable` 停止追踪并保留历史。
