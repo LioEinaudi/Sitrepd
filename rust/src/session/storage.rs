@@ -79,6 +79,8 @@ fn open(dir: &Path, write: bool) -> Result<Option<Connection>, AppError> {
     let access = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
+        // SQLite can rebuild the WAL index in our writable private directory
+        // while the database connection itself stays read-only.
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
     let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
@@ -215,9 +217,6 @@ pub(super) fn find(
     event: Option<&str>,
     reference: Option<&str>,
 ) -> Result<Vec<Location>, AppError> {
-    let Some(db) = open(dir, false)? else {
-        return Ok(Vec::new());
-    };
     let args = [task, event.or(reference)];
     let (filter, values) = match (task, event, reference) {
         (_, None, Some(_)) => (
@@ -227,6 +226,9 @@ pub(super) fn find(
         (Some(_), Some(_), None) => ("task_id = ?1 AND event_id = ?2", &args[..]),
         (Some(_), None, None) => ("task_id = ?1 ORDER BY seq", &args[..1]),
         _ => return Err(AppError::new(400, "INVALID_QUERY", "无效的会话查询")),
+    };
+    let Some(db) = open(dir, false)? else {
+        return Ok(Vec::new());
     };
     let mut stmt = db.prepare(&format!("{SELECT} WHERE {filter}"))?;
     stmt.query_map(rusqlite::params_from_iter(values), Location::decode)?
@@ -259,6 +261,12 @@ mod tests {
         let post = |store: &Store| link(dir, store, "t", "e", &native);
         let list = |store: &Store| find(dir, store, Some("t"), None, None);
         assert_eq!(post(&store).unwrap_err().code, "SESSION_EVENT_NOT_FOUND");
+        for event in [None, Some("e")] {
+            assert!(matches!(
+                find(dir, &store, None, event, None),
+                Err(e) if e.code == "INVALID_QUERY"
+            ));
+        }
         assert!(list(&store)?.is_empty());
         assert!(
             auth::SESSION_FILES
@@ -295,6 +303,41 @@ mod tests {
         let restored = Store::open(&main, true)?;
         assert!(matches!(list(&restored), Err(e) if e.code == "SESSION_EVENT_MISMATCH"));
         assert_eq!(post(&restored).unwrap_err().code, "SESSION_EVENT_MISMATCH");
+        Ok(())
+    }
+
+    #[test]
+    fn first_read_only_lookup_recovers_uncheckpointed_wal_without_shm() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("data");
+        let restored = tmp.path().join("restored");
+        auth::prepare_dir(&dir)?;
+        auth::prepare_dir(&restored)?;
+        let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
+        store.report(
+            &json!({"type":"start", "v":1, "task_id":"t", "event_id":"e",
+            "actor":"test", "base_version":0, "text":"start", "next":"verify"}),
+        )?;
+        let native = NativeSessionContext {
+            host: "generic".into(),
+            native_session_id: "example-id".into(),
+            turn_id: None,
+        };
+        link(&dir, &store, "t", "e", &native)?;
+
+        // Snapshot the committed frames before the writer checkpoints on close.
+        let writer = open(&dir, true)?.unwrap();
+        writer.execute_batch(
+            "PRAGMA wal_autocheckpoint = 0; UPDATE session_links SET turn_id = 'in-wal';",
+        )?;
+        for name in ["session-links.sqlite", "session-links.sqlite-wal"] {
+            auth::write_private(&restored.join(name), &fs::read(dir.join(name))?)?;
+        }
+        drop(writer);
+        assert!(fs::metadata(restored.join("session-links.sqlite-wal"))?.len() > 32);
+        assert!(!restored.join("session-links.sqlite-shm").exists());
+        let links = find(&restored, &store, Some("t"), Some("e"), None)?;
+        assert_eq!(links[0].native.turn_id.as_deref(), Some("in-wal"));
         Ok(())
     }
 
