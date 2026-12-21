@@ -122,6 +122,8 @@ test('agy manages one named hook and preserves other hooks and pre-existing empt
   write(agy, changed);
   assert.ok(check('outdated').commands.some((s: string) => s.includes('enable --hooks --agy --dry-run')));
   enable('--agy');
+  assert.deepEqual(json(agy), changed);
+  enable('--agy', '--force');
   assert.deepEqual(json(agy), expected);
   assert.match(cli('disable', '--remove-hooks', '--dry-run'), /hooks\.json/);
   assert.deepEqual(json(agy), expected);
@@ -267,7 +269,7 @@ test('Claude and Codex reminders ignore stdin and pointer text, never contact th
   for (const name of ['resume', 'compact', 'stop']) assert.equal(cli('hook', name), '');
 });
 
-test('legacy, duplicate and partially edited hooks upgrade without disturbing user handlers', async t => {
+test('legacy and duplicate hooks upgrade automatically, but edited handlers require force', async t => {
   const { enable, doctor, cli, codex, claude } = await fixture(t);
   const old = { type: 'command', command: 'sitrepd hook session-start --managed-v1', timeout: 3 };
   const own = { type: 'command', command: 'sitrepd hook resume --managed-v1 --workspace elsewhere' };
@@ -288,6 +290,8 @@ test('legacy, duplicate and partially edited hooks upgrade without disturbing us
   assert.equal(report.hook_checkpoints.codex.stop, 'outdated');
   assert.ok(report.commands.some((line: string) => line.includes('enable --hooks --agents --dry-run')));
   enable('--agents');
+  assert.deepEqual(json(codex), edited);
+  enable('--agents', '--force');
   assert.equal(read(codex), baseline);
   const duplicate = json(codex);
   duplicate.hooks.Stop.push(duplicate.hooks.Stop[1]);

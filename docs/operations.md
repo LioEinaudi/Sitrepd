@@ -4,6 +4,100 @@ English | [简体中文](zh/operations.md)
 
 This guide covers managed daemon operations, remote SSH access, upgrades, local security boundaries, SQLite WAL storage, cold backups, and MCP transport retries.
 
+## Install a pinned version or try the binary directly
+
+`v0.4.0` is a published example tag with `SHA256SUMS.txt`. It predates the attestation flag and the new lifecycle commands. Use a source build to use the new commands until a new release is published.
+
+### Pinned installer scripts
+
+Download and inspect the pinned script before running it.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+less install.sh
+sh install.sh --version v0.4.0
+```
+
+```powershell
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Get-Content install.ps1
+.\install.ps1 -Version v0.4.0
+```
+
+The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installers exit before extraction if `gh` is unavailable or verification fails.
+
+### Without an installer script
+
+Manual release download and checksum verification in a fresh directory (Linux `x86_64` example).
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  cd "$work"
+  tag=v0.4.0
+  base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
+  archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/SHA256SUMS.txt"
+  awk -v name="*$archive" '$2 == name' SHA256SUMS.txt | sha256sum --check --strict
+  # gh attestation verify "$archive" --repo LioEinaudi/Sitrepd
+  tar -xzf "$archive"
+  "./${archive%.tar.gz}/sitrepd" --help
+)
+```
+
+For an attested release, change `tag` and uncomment the `gh attestation verify` line to verify provenance before extraction.
+
+Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
+
+```sh
+brew install LioEinaudi/tap/sitrepd
+```
+
+```sh
+npm ci && npm run build
+```
+
+The built binary is at `rust/target/release/sitrepd` (`sitrepd.exe` on Windows).
+
+## Safe recovery and history purge
+
+Start with `sitrepd install-skill --project .` and `sitrepd enable` in the repository. Preview removal with `sitrepd uninstall --dry-run`. `sitrepd uninstall` keeps the daemon and history intact. Only `--global-skills` includes global Skills.
+
+Project mutations snapshot under Git-excluded `.sitrepd/backups/<id>/` with `manifest.json` and raw originals (`0700`/`0600` on Unix or Windows private ACL), tracked by `.sitrepd/managed.json`. Global Skill backups stay under `~/.local/share/sitrepd/skill-backups/` with `managed-skills.json` in the parent directory. Raw originals may contain secrets and must stay private.
+
+Use `sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` to restore project files from the latest or named snapshot. Rollback refuses all changes when post-change hashes or expected absence mismatch.
+
+History deletion is offline and never runs automatically. Stop the managed daemon first, then preview and purge using the same explicit `--port` and `--data-dir`.
+
+```sh
+sitrepd down --port <port> --data-dir <dir>
+sitrepd purge-history --confirm --port <port> --data-dir <dir> --dry-run
+sitrepd purge-history --confirm --port <port> --data-dir <dir>
+```
+
+`purge-history` requires `--confirm` even with `--dry-run`. It deletes only `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm`, preserving scoped tokens.
+
+In `sitrepd doctor --json`, `security` includes `tokens` (presence only), `permissions`, `git_excluded`, `managed_conflicts` relative paths, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`. Output omits token values and backup contents.
+
+## Repository Security Settings Checklist
+
+Maintainers can configure these protections in GitHub. The workflow does not change repository settings.
+
+- Enable [Immutable Releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+- Use a tag ruleset to restrict `v*` tag creation to trusted publishers and block tag updates and deletions.
+- Protect `main` with required PR review and passing CI.
+- Enable Secret Scanning and Push Protection.
+- Enable Dependabot alerts and security updates.
+
+## CI and release job notes
+
+- All GitHub Actions are pinned to commit SHAs.
+- CI runs `cargo metadata --locked --offline` to check that external Rust dependencies for the build platform come from `crates.io`. CI runs no advisory scan.
+- Pushing a `v*` tag verifies `SHA256SUMS.txt` before isolated build provenance attestation over release archives and the manifest, then verifies again before publish.
+- Release publishing runs `gh release create --draft --verify-tag` to upload assets across multiple API requests, followed by `gh release edit --draft=false`.
+
 ## Managed Daemon & SSH Tunneling
 
 Stop any foreground demo (`Ctrl+C`) before reusing its port. For a custom service, supply its `--port` and `--data-dir` on every command. `status` can fall back to a workspace pointer, while `up`, `restart`, and `down` cannot.
@@ -38,15 +132,14 @@ Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace 
 
 Make a [cold backup](#cold-backup--restore) before upgrading. The CLI will only send a legacy shutdown request if the PID, port, data directory and start time match the private `daemon.json` record.
 
-Re-run the one-line installer (`install.sh` / `install.ps1`), run `brew upgrade sitrepd`, or extract the new release archive, and update any MCP host that previously used a Node entry point to [run the native adapter](hosts.md#configure-the-mcp-adapter). For a managed daemon using a custom endpoint, pass the same `--port` and `--data-dir` as before:
+Re-run the pinned installer (`install.sh` / `install.ps1`), run `brew upgrade sitrepd`, or extract the new release archive, and update any MCP host that previously used a Node entry point to [run the native adapter](hosts.md#configure-the-mcp-adapter). For a managed daemon using a custom endpoint, pass the same `--port` and `--data-dir` as before:
 
 ```sh
 sitrepd restart
 sitrepd status
-sitrepd install-skill --all
 ```
 
-Run `sitrepd init` in each tracked repository to refresh the fenced instruction block, then restart the host session and refresh the browser to load the new adapter and UI.
+In each tracked repository, run `sitrepd install-skill --project .` and `sitrepd init` to refresh the Skill and fenced instructions. If you installed the Skill globally, update it once with `sitrepd install-skill` instead. Restart the host session and refresh the browser to load the new adapter and UI.
 
 - `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.
 - `GET /api/health/full` requires `read.token` or `admin.token` and adds `pid`, `port`, `data_dir`, `instance`, `started_at`, `privacy_policy` and privacy metadata.

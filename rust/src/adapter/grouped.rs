@@ -39,6 +39,12 @@ fn managed(item: &Value) -> Option<(Checkpoint, bool)> {
     RULES.iter().find(|c| c.0 == name).map(|&c| (c, keep_empty))
 }
 
+fn custom_group(group: &Value) -> bool {
+    group
+        .as_object()
+        .is_none_or(|fields| fields.keys().any(|k| k != "hooks" && k != "matcher"))
+}
+
 impl GroupedHooks {
     fn handler(&self, name: &str, keep_empty: bool) -> Value {
         // Preserve a pre-existing empty event array on removal, without storing
@@ -98,6 +104,7 @@ impl HookDriver for GroupedHooks {
                         continue;
                     };
                     checks[name] = if checks[name] == "missing"
+                        && !custom_group(group)
                         && event == kind
                         && group.get("matcher").and_then(Value::as_str) == matcher
                         && *entry == self.handler(name, keep_empty)
@@ -118,6 +125,43 @@ impl HookDriver for GroupedHooks {
             "outdated"
         };
         (status, checks)
+    }
+
+    fn can_remove_on_fallback(&self) -> bool {
+        // disableAllHooks prevents installation, but exact owned commands can
+        // still be removed without touching the host setting.
+        true
+    }
+
+    fn customized(&self, doc: &Value) -> bool {
+        // A single unfiltered SessionStart was shipped before checkpoint
+        // routing. Duplicate exact handlers also remain recognizable.
+        let mut found = std::collections::BTreeSet::new();
+        let mut legacy = false;
+        for event in EVENTS {
+            for group in doc["hooks"][event].as_array().into_iter().flatten() {
+                for item in group["hooks"].as_array().into_iter().flatten() {
+                    let Some(((name, kind, matcher), keep)) = managed(item) else {
+                        continue;
+                    };
+                    let actual = group.get("matcher").and_then(Value::as_str);
+                    if event != kind
+                        || *item != self.handler(name, keep)
+                        || (actual != matcher && !(name == "session-start" && actual.is_none()))
+                        || custom_group(group)
+                    {
+                        return true;
+                    }
+                    legacy |= name == "session-start" && actual.is_none();
+                    found.insert(name);
+                }
+            }
+        }
+        if legacy {
+            found.len() != 1
+        } else {
+            !found.is_empty() && found.len() != CHECKPOINTS.len()
+        }
     }
 
     fn merge(
@@ -189,11 +233,6 @@ impl HookDriver for GroupedHooks {
 
     fn removal_label(&self) -> &'static str {
         "SessionStart and Stop hooks"
-    }
-
-    fn can_remove_on_fallback(&self) -> bool {
-        // Grouped settings can disable all hooks without changing ownership.
-        true
     }
 
     fn reminder(&self, name: &str, pointer: bool) -> Option<Value> {

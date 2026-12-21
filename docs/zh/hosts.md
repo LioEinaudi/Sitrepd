@@ -26,7 +26,7 @@ Linux 和 macOS 使用原生可执行文件 `sitrepd`，Windows 使用 `sitrepd.
 1. 暂停写入，停服后做好[冷备](./operations.md#停机备份与恢复)。替换程序前请关闭宿主启动的适配器进程。
 2. 安装新版本，用 `sitrepd restart` 启动托管服务，或用 `sitrepd serve` 在前台运行。
 3. 用 `sitrepd status` 核对结果。`up` 和 `status` 都会显示 `/api/health/full` 返回的版本 `version` 和构建指纹 `build`。原生版本在编译时嵌入 SHA-256 指纹，取前 12 位小写十六进制字符。任一值缺失或与 CLI 不匹配时会提示重启。
-4. 按下文更新 MCP 启动命令，执行 `sitrepd install-skill --all`，并在各个已追踪的仓库中用 `sitrepd init` 刷新已有围栏指令。然后重开宿主会话，刷新已打开的画布。
+4. 按下文更新 MCP 启动命令，执行 `sitrepd install-skill --project .`，并在各个已追踪的仓库中用 `sitrepd init` 刷新已有围栏指令。然后重开宿主会话，刷新已打开的画布。
 
 ### 桌面和 SSH 访问
 
@@ -119,15 +119,44 @@ SITREPD_AUTO_START = "1"
 
 ### 安装或同步 `agent-report` Skill
 
-在任意目录运行以下命令，即可为三个宿主同步内嵌的 `agent-report` Skill。
+建议在项目根目录配置 Sitrepd，使 Skill、hooks 和备份与用户主目录隔离。
 
 ```sh
-sitrepd install-skill --all
+sitrepd install-skill --project .
+sitrepd enable
+sitrepd doctor
 ```
+
+`install-skill --project .` 使用最近的 Git 根目录，在 Git 仓库外则使用当前目录。仅在需要全局安装时省略 `--project .`。
+
+`init`、`enable`、`disable`、`install-skill` 和 `uninstall` 均支持 `--dry-run` 与 `--force`。执行 `--force` 前请先用 `--dry-run` 检查待修改内容。
+
+#### 冲突处理
+
+Sitrepd 在 `.sitrepd/managed.json` 中记录文件归属哈希，用来保护已自定义的项目文件。
+
+- 已改动的 Skill 或自定义围栏内的指令会触发冲突并停止自动覆盖。
+- 损坏或重复的围栏需要手动修复。
+- 当宿主配置存在歧义或已被修改时，可选 hooks 会自动回退。
+- `--force` 会先备份，再替换已修改的 Skill 或格式完整的围栏。对 Hook 只处理能识别的托管项。
+
+#### 本地备份与回滚
+
+托管配置变更前会在已被 Git 忽略的 `.sitrepd/backups/<id>/` 下生成快照，内含 `manifest.json` 与原始文件。原始文件可能包含密钥，请保持该目录私有（Unix 使用 `0700`/`0600`，Windows 使用私有 ACL）。全局 Skill 备份单独存放在 `~/.local/share/sitrepd/skill-backups/`，其父目录保存 `managed-skills.json`。
+
+可按以下方式列出快照、预览恢复并本地回滚项目文件。
+
+```sh
+sitrepd rollback --list
+sitrepd rollback --dry-run
+sitrepd rollback
+```
+
+`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` 仅恢复项目文件，默认使用最新快照。当文件内容与操作后的哈希不符或已删除的文件重新出现时，命令会拒绝全部回滚。
 
 - **宿主筛选** — `sitrepd install-skill` 默认使用 `--all`。可用 `--claude`、`--codex`、`--agy`、`--generic` 选择一个或多个宿主。
 - **项目级目录** — 指定 `--project <目录>` 时，Claude Code 使用 `<目录>/.claude/skills/agent-report/SKILL.md`。Codex CLI、Antigravity 和 Generic 共用 `<目录>/.agents/skills/agent-report/SKILL.md`，同一路径只写入和输出一次。`sitrepd start --project <项目名>` 使用逻辑项目名。
-- **安全更新** — 命令按目标显示 `installed`、`updated` 或 `up-to-date`。`install-skill` 仅安装或更新同名 `SKILL.md` 文件，不改动其他 Skill、宿主配置或项目指令（`AGENTS.md` / `CLAUDE.md`），也不会启动追踪。
+- **安全更新** — 命令按目标显示 `installed`、`updated`、`up-to-date`，预览时也可显示 `conflict`。`install-skill` 仅安装或更新同名 `SKILL.md` 文件，不改动其他 Skill、宿主配置或项目指令（`AGENTS.md` / `CLAUDE.md`），也不会启动追踪。
 
 | 宿主 | MCP 配置文件 | 全局 [Skill](../../skills/agent-report/SKILL.md) 路径 | 使用 Skill |
 |---|---|---|---|
@@ -159,7 +188,7 @@ sitrepd install-skill --all
 
 ## 持续防断报追踪与跨 Agent 接力
 
-安装二进制后，在项目目录运行 `sitrepd install-skill`，用 `sitrepd enable --dry-run` 预览并用 `sitrepd enable` 启用。运行 `sitrepd doctor` 核对配置后开启新会话。仅主 Agent 在开始实质工作时调用 `sitrepd begin` 或 `begin_task` 并检查 `action`。普通问答与闲聊跳过上报。即使有[项目指令](../../examples/project-instructions.md)也可能漏报。`untrack` 仅解绑，关闭追踪用 `disable`。
+安装二进制后，在项目目录运行 `sitrepd install-skill --project .`，用 `sitrepd enable --dry-run` 预览并用 `sitrepd enable` 启用。运行 `sitrepd doctor` 核对配置后开启新会话。仅主 Agent 在开始实质工作时调用 `sitrepd begin` 或 `begin_task` 并检查 `action`。普通问答与闲聊跳过上报。即使有[项目指令](../../examples/project-instructions.md)也可能漏报。`untrack` 仅解绑，关闭追踪用 `disable`。
 
 若 `doctor` 显示围栏为 `outdated`，先用 `sitrepd init --dry-run` 预览，再用 `sitrepd init` 仅刷新围栏，或用 `sitrepd enable` 同时启用追踪。若服务版本或构建指纹与 CLI 不符，请按 `doctor` 给出的参数执行 `sitrepd restart`，在原端口和数据目录重启托管服务。
 
@@ -188,7 +217,7 @@ Antigravity 从 `.agents` 目录运行 `sitrepd hook session-start --host agy --
 ### 初始化项目指令（`sitrepd init`）
 
 ```sh
-sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run]
+sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]
 ```
 
 - **目录定位** — 从 `--workspace <目录>` 或当前目录向上寻找最近的 Git 根目录。无 Git 仓库时使用所选目录。
@@ -220,7 +249,7 @@ sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [-
 
 ```sh
 # 可选
-sitrepd install-skill --all
+sitrepd install-skill --project .
 sitrepd enable --dry-run
 sitrepd enable
 ```
@@ -323,7 +352,7 @@ sitrepd start \
 sitrepd down --data-dir "$drill/data" --port 4318
 ```
 
-若只想暂停某项目的自动上报，请在该项目执行 `sitrepd disable`。如需移除宿主接入，先执行 `sitrepd disable --remove-hooks`，再删除本次加入的 MCP 条目、已安装的 Skill（全局或项目目录）、`<!-- sitrepd:begin -->` 到 `<!-- sitrepd:end -->` 间的围栏指令及工作区指针，然后重开会话。服务数据保留在本机目录。
+若只想暂停自动上报，请在项目内执行 `sitrepd disable`。如需移除项目接入，先用 `sitrepd uninstall --dry-run` 预览，再运行 `sitrepd uninstall`。仅在需要同时移除全局 Skill 时加 `--global-skills`。手动移除自行添加的 MCP 条目后重开会话。守护进程与 SQLite 历史保留。
 
 ## 开发自测范围
 

@@ -1,12 +1,72 @@
 //! Read-only inspection. An offline service cannot prove that a binding is
 //! stale. Host configuration also cannot prove a hook has been trusted.
 use crate::{
-    adapter::AdapterRegistry, args::Args, client::Client, commands, config::BUILD, daemon, hooks,
-    project, resume, tracking, workspace,
+    adapter::AdapterRegistry,
+    args::Args,
+    client::Client,
+    commands,
+    config::BUILD,
+    daemon, hooks, lifecycle, project, resume,
+    security::{self, auth},
+    tracking, workspace,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{path::Path, sync::LazyLock};
+
+// Token diagnostics never parse credentials. Opening the regular file checks
+// its owner, mode / DACL and link count on the same handle.
+fn credentials(dir: &Path) -> (Value, Value, bool) {
+    let data = security::config_guard::directories(dir).and_then(|()| workspace::entry(dir));
+    let directory = match &data {
+        Ok(None) => "missing",
+        Ok(Some(m)) if m.is_dir() && auth::verify_dir(dir).is_ok() => "ok",
+        _ => "warning",
+    };
+    let mut tokens = json!({});
+    let mut permissions = json!({"data_dir":directory});
+    let accessible = matches!(data, Ok(Some(m)) if m.is_dir());
+    for scope in [auth::Scope::Read, auth::Scope::Report, auth::Scope::Admin] {
+        let name = scope.name();
+        let path = dir.join(format!("{name}.token"));
+        let (present, mode) = if accessible {
+            match workspace::entry(&path) {
+                Ok(None) => (false, "missing"),
+                Ok(Some(m)) if m.is_file() => {
+                    let ok = matches!(auth::open_regular(&path), Ok(Some(_)));
+                    (true, if ok { "ok" } else { "warning" })
+                }
+                _ => (false, "warning"),
+            }
+        } else {
+            (false, directory)
+        };
+        tokens[name] = present.into();
+        permissions[name] = mode.into();
+    }
+    let legacy = accessible
+        && matches!(workspace::entry(&dir.join("write.token")), Ok(Some(m)) if m.is_file());
+    (tokens, permissions, legacy)
+}
+
+fn git_excluded(root: &Path) -> &'static str {
+    let marker = root.join(".git");
+    match workspace::entry(&marker) {
+        Ok(None) => "not_git",
+        Ok(Some(m)) if m.is_dir() && matches!(workspace::entry(&marker.join("HEAD")), Ok(None)) => {
+            "not_git"
+        }
+        Ok(Some(_)) if workspace::check_private(root).is_ok() => "ok",
+        _ => "warning",
+    }
+}
+
+fn sensitive_field(text: &str) -> bool {
+    static CREDENTIAL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:cookie|token|secret|password|authorization|tab_proof|sitrepd_(?:ro|pair)_\d+)\s*[:=]|\bbearer\s+\S+").unwrap()
+    });
+    security::unsafe_diagnostic(text) || CREDENTIAL.is_match(text)
+}
 
 struct HostReport {
     instructions: Value,
@@ -82,10 +142,11 @@ fn inspect_hosts(
 
 pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut args = args.to_vec();
-    commands::decode_options(&mut args)?;
-    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &["json"])?;
+    commands::decode_options(&mut args).context("Invalid encoded option")?;
+    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &["json"])
+        .context("Invalid diagnostic options")?;
     ensure!(opts.pos.is_empty(), "Unexpected positional argument");
-    let root = workspace::tracking_root(opts.get("workspace"))?;
+    let root = workspace::tracking_root(opts.get("workspace")).context("Invalid workspace")?;
     let cfg = project::read(&root);
     let state = match &cfg {
         Ok(Some(c)) if c.enabled => "enabled",
@@ -115,7 +176,8 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     if state == "invalid" {
         tips.push("Check config.json permissions, format and version before enabling.");
     }
-    if state == "enabled" && workspace::check_private(&root).is_err() {
+    let git = git_excluded(&root);
+    if git == "warning" {
         tips.push("Check Git tracking and /.sitrepd/ exclusions.");
     }
     let info = daemon::get_health(&ep).await;
@@ -131,11 +193,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         }
     };
     let health = info.as_ref().ok().and_then(|i| i.as_ref());
-    let legacy = ep
-        .data_dir
-        .join("write.token")
-        .try_exists()
-        .unwrap_or(false);
+    let (tokens, permissions, legacy) = credentials(&ep.data_dir);
     if legacy {
         tips.push("Legacy write.token is inert on v2. Only explicit down/restart can use it for a verified v0.4.0 daemon.");
     }
@@ -200,12 +258,18 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     // A deterministic begin ID contains a SHA-256 digest. Only trust that
     // shape in the ID field after matching the authenticated task index.
     let id = pointer.as_ref().map(|p| p.task_id.as_str()).filter(|id| {
-        !crate::security::unsafe_diagnostic(id)
-            || (validity == "valid" && crate::security::request_task_id(id))
+        !sensitive_field(id) || (validity == "valid" && security::request_task_id(id))
     });
     let project = config.as_ref().and_then(|c| c.project.as_deref());
     // Manually edited bindings, legacy labels and suggested commands may
     // contain credentials even when the current server filters new writes.
+    let security = json!({
+        "actor_trust":"self_declared", "authorization":"report.token",
+        "tokens":tokens, "permissions":permissions, "legacy_write_token":legacy,
+        "git_excluded":git, "managed_conflicts":lifecycle::conflicts(&root),
+        "backups_count":security::config_guard::backups_count(&root),
+        "privacy":health.map(|h|&h["privacy"]), "read_auth":health.map(|h|&h["read_auth"])
+    });
     let diagnostic_inputs = json!([
         root,
         config,
@@ -213,10 +277,12 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         pointer.as_ref().map(|p| &p.data_dir),
         flags,
         repairs,
+        status,
+        security["managed_conflicts"],
         health
     ]);
     ensure!(
-        !crate::security::auth::any_string(&diagnostic_inputs, &crate::security::unsafe_diagnostic),
+        !auth::any_string(&diagnostic_inputs, &sensitive_field),
         "Sensitive diagnostic fields withheld. Check local workspace settings."
     );
     if validity == "valid"
@@ -229,7 +295,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             "config":{"state":state,"path":config_path,"project":project,"settings":config},
             "binding":{"state":validity,"path":pointer_path,"task_id":id,"status":status,
                 "port":pointer.as_ref().map(|p|p.port),"data_dir":pointer.as_ref().map(|p|&p.data_dir)},
-            "security":{"actor_trust":"self_declared","authorization":"report.token","legacy_write_token":legacy,"privacy":health.map(|h|&h["privacy"])},
+            "security":security,
             "service":{"read_auth":health.map(|h|&h["read_auth"]),"privacy_policy":health.map(|h|&h["privacy_policy"]),"state":service,"port":ep.port,"data_dir":ep.data_dir,
                 "version":health.map(|h|&h["version"]),"build":health.map(|h|&h["build"]),
                 "version_matches":version,"build_matches":build},
@@ -240,6 +306,12 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     }
     if command == "doctor" {
         println!("actor / subagent are self-declared. report.token authorizes writes.");
+        println!("tokens {tokens} · permissions {permissions} · legacy_write_token {legacy}");
+        println!(
+            "git_excluded {git} · backups_count {} · managed_conflicts {}",
+            security["backups_count"], security["managed_conflicts"]
+        );
+        println!("read_auth {}", security["read_auth"]);
         if let Some(h) = health {
             println!("Privacy {}", h["privacy"]);
         }
@@ -381,11 +453,13 @@ mod tests {
     fn registered_host_drives_plans_hooks_and_diagnostics() -> Result<()> {
         let registry = AdapterRegistry::new(&[&Mock]);
         let temp = tempfile::tempdir()?;
-        let root = temp.path();
+        let root = &temp.path().canonicalize()?;
         let flags = ["--mock".to_owned()];
         let project = registry.parse(Selection::Project, &flags, &[], &[])?;
         let hosts = registry.select(Selection::Project, &project);
-        tracking::instructions(root, &registry.instructions(&hosts), false, false)?;
+        let mut batch = security::config_guard::Batch::open(root, false, false, false)?;
+        tracking::plan(&mut batch, &registry.instructions(&hosts), false)?;
+        batch.commit("init")?;
         assert!(root.join("MOCK.md").is_file());
 
         let skill = registry.parse(Selection::Skill, &flags, &[], &[])?;
@@ -396,7 +470,9 @@ mod tests {
 
         let (cap, driver) = registry.hook(Some("mock")).unwrap();
         assert!(driver.reminder("resume", true).is_some());
-        hooks::configure(root, &hosts, true, false);
+        let mut batch = security::config_guard::Batch::open(root, false, false, false)?;
+        hooks::plan(&mut batch, &hosts, true, false)?;
+        batch.commit("enable")?;
         assert!(root.join(cap.config_path).is_file());
         let mut tips = vec![];
         let report = inspect_hosts(&registry, root, true, "", &mut tips, &mut vec![]);

@@ -1,72 +1,122 @@
 use crate::{
     adapter::{AdapterRegistry, Selection},
     config::absolute,
-    workspace,
+    security::config_guard::{Batch, State, hash},
 };
 use anyhow::{Context, Result, ensure};
+#[cfg(test)]
+use std::fs;
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
 
 const BUNDLE: &[u8] = include_bytes!("../../skills/agent-report/SKILL.md");
+// Exact LF bytes in the v0.3.0/v0.3.1 and v0.4.0 tags.
+const SHIPPED: [&str; 2] = [
+    "68b9fe5d63174bb087c73d598a1d412539c32031d8f015707a7a104a2c2ffc3f",
+    "d0c9d9469bcbf652e431c0245a4ff92908411703ee95fb79266e1f7c3c057f1e",
+];
 
-fn sync(root: &Path, host: &str) -> Result<()> {
-    let mut dir = root.to_owned();
-    // Validate every component of multi-level destinations.
-    for name in &Path::new(host).join("skills/agent-report") {
-        dir.push(name);
-        match workspace::entry(&dir)
-            .with_context(|| format!("Skill 目录必须是普通目录 {}", dir.display()))?
-        {
-            Some(info) => ensure!(info.is_dir(), "Skill 目录必须是普通目录 {}", dir.display()),
-            None => fs::create_dir_all(&dir)?,
-        }
-    }
-    let file = dir.join("SKILL.md");
-    let status = if let Some(info) = workspace::entry(&file)? {
-        ensure!(
-            workspace::single_file(&file, &info)?,
-            "Skill 目标必须是普通文件 {}",
-            file.display()
-        );
-        if fs::read(&file)? == BUNDLE {
-            println!("up-to-date {}", file.display());
-            return Ok(());
-        }
-        "updated"
-    } else {
-        "installed"
-    };
-    workspace::replace(&file, BUNDLE, 0o666)?;
-    println!("{status} {}", file.display());
-    Ok(())
+pub fn file(host: &str) -> String {
+    format!("{host}/skills/agent-report/SKILL.md")
 }
 
-pub fn install(args: &[String]) -> Result<()> {
-    let registry = AdapterRegistry::builtin();
-    let options = registry.parse(Selection::Skill, args, &["project"], &[])?;
-    ensure!(
-        options.pos.is_empty(),
-        "用法 sitrepd install-skill [宿主选项] [--all] [--project 目录]，详见 sitrepd --help"
-    );
-    let dir = if let Some(project) = options.get("project") {
-        ensure!(!project.trim().is_empty(), "--project 目录不能为空。");
-        PathBuf::from(project)
-    } else {
-        ["HOME", "USERPROFILE"]
+pub fn home() -> Result<PathBuf> {
+    absolute(
+        &["HOME", "USERPROFILE"]
             .into_iter()
             .filter_map(env::var_os)
             .find(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(env::home_dir)
-            .context("未找到用户目录。")?
+            .context("未找到用户目录。")?,
+    )
+}
+
+pub fn conflict(batch: &Batch, state: &State) -> bool {
+    let Some(bytes) = &state.bytes else {
+        return false;
     };
-    let root = absolute(&dir)?;
-    for host in registry.skill_dirs(&options) {
-        sync(&root, host)?;
+    if bytes == BUNDLE || batch.owns(&state.path, &hash(bytes)) {
+        return false;
     }
-    Ok(())
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return true;
+    };
+    let normalized = text.replace("\r\n", "\n");
+    normalized != std::str::from_utf8(BUNDLE).unwrap().replace("\r\n", "\n")
+        && !SHIPPED.contains(&hash(normalized.as_bytes()).as_str())
+}
+
+pub fn plan(batch: &mut Batch, hosts: &[&str], remove: bool) -> Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    for host in hosts {
+        let name = file(host);
+        let path = batch
+            .root
+            .join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let state = State::read(&batch.root, &name)?;
+        let conflict = conflict(batch, &state) && !batch.force;
+        let action = if remove { "remove" } else { "replace" };
+        ensure!(
+            !conflict || batch.dry,
+            "conflict: inspect {name} or rerun with --force to back up and {action} it"
+        );
+        let status = if conflict {
+            "conflict"
+        } else if remove {
+            batch.record(&name, None);
+            if state.bytes.is_none() {
+                continue;
+            }
+            dirs.push(path.parent().unwrap().to_owned());
+            batch.change(state, None);
+            "remove"
+        } else {
+            let status = match state.bytes.as_deref() {
+                Some(b) if b == BUNDLE => "up-to-date",
+                Some(_) => "updated",
+                None => "installed",
+            };
+            batch.record(&name, Some(BUNDLE));
+            batch.change(state, Some(BUNDLE.to_vec()));
+            status
+        };
+        batch.report(format!("{status} {}", path.display()));
+    }
+    Ok(dirs)
+}
+
+pub fn install(args: &[String]) -> Result<()> {
+    let registry = AdapterRegistry::builtin();
+    let options = registry.parse(Selection::Skill, args, &["project"], &["dry-run", "force"])?;
+    ensure!(
+        options.pos.is_empty(),
+        "用法 sitrepd install-skill [宿主选项] [--all] [--project 目录] [--dry-run] [--force]"
+    );
+    let project = options.get("project");
+    let root = if let Some(p) = project {
+        ensure!(!p.trim().is_empty(), "--project 目录不能为空。");
+        let selected = absolute(Path::new(p))?;
+        crate::security::config_guard::directories(&selected)?;
+        let dir = crate::workspace::root(Some(p))?;
+        ensure!(
+            crate::config::same_dir(&dir, &selected) || !crate::config::same_dir(&dir, &home()?),
+            "Project resolves to the home directory. Select a separate workspace or omit --project for global Skills."
+        );
+        dir
+    } else {
+        home()?
+    };
+    let mut batch = Batch::open(
+        &root,
+        project.is_none(),
+        options.has("dry-run"),
+        options.has("force"),
+    )?;
+    plan(&mut batch, &registry.skill_dirs(&options), false)?;
+    batch.commit("install-skill")
 }
 
 #[cfg(test)]
@@ -108,7 +158,7 @@ mod tests {
         fs::create_dir_all(&dir)?;
         fs::write(&other, b"original")?;
         fs::hard_link(&other, dir.join("SKILL.md"))?;
-        assert!(sync(temp.path(), ".agents").is_err());
+        assert!(State::read(&temp.path().canonicalize()?, &file(".agents")).is_err());
         assert_eq!(fs::read(other)?, b"original");
         Ok(())
     }

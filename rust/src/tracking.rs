@@ -1,14 +1,11 @@
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use crate::{
     adapter::{AdapterRegistry, InstructionTarget, Selection},
     args::Args,
     config::absolute,
+    security::config_guard::{Batch, State, hash},
     workspace,
 };
 
@@ -33,22 +30,17 @@ const BLOCK: &str = r#"<!-- sitrepd:begin -->
 - Call `finish` only when the user explicitly accepts, closes or starts a new independent major phase. For `done`, close all problems and supply `--evidence`.
 <!-- sitrepd:end -->"#;
 
-fn update(source: &str, file: &Path) -> Result<String> {
-    let nl = if source.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let block = BLOCK.replace('\n', nl);
+// SHA-256 of fenced blocks, including both marker strings and using LF.
+// v0.3.0/v0.3.1 and v0.4.0 respectively.
+const SHIPPED: [&str; 2] = [
+    "c575fca9e39216c65097143576d9cad91087adb1e910b13bfdad25e64642e8bb",
+    "dc4028f6d061b60db6d6d0cf78448507f58137c64c37f9bcd6c7443dd78f2b8b",
+];
+
+fn fence<'a>(source: &'a str, file: &Path) -> Result<Option<(&'a str, &'a str, &'a str)>> {
+    ensure!(!source.contains('\0'), "Invalid instruction file");
     if !source.contains(BEGIN) && !source.contains(END) {
-        let sep = if source.is_empty() || source == "\u{feff}" {
-            String::new()
-        } else if source.ends_with('\n') {
-            nl.to_owned()
-        } else {
-            nl.repeat(2)
-        };
-        return Ok(format!("{source}{sep}{block}{nl}"));
+        return Ok(None);
     }
     let marker = |text: &str| {
         source.matches(text).count() == 1
@@ -66,130 +58,137 @@ fn update(source: &str, file: &Path) -> Result<String> {
     ensure!(marker(BEGIN) && marker(END), "{}", error());
     let (prefix, rest) = source.split_once(BEGIN).with_context(error)?;
     let (_, suffix) = rest.split_once(END).with_context(error)?;
-    Ok(format!("{prefix}{block}{suffix}"))
+    let block = &source[prefix.len()..source.len() - suffix.len()];
+    Ok(Some((prefix, block, suffix)))
 }
 
-struct Plan {
-    file: PathBuf,
-    content: String,
-    mode: Option<u32>,
-    status: &'static str,
-}
-
-fn plan(file: PathBuf) -> Result<Plan> {
-    let info = workspace::entry(&file)?;
-    let mut source = String::new();
-    let mut mode = None;
-    if let Some(meta) = info {
-        ensure!(
-            workspace::single_file(&file, &meta)?,
-            "项目指令必须是普通文件，不能是链接 {}",
-            file.display()
-        );
-        let diagnostic = || format!("项目指令必须是 UTF-8 文本 {}", file.display());
-        source = fs::read_to_string(&file).with_context(diagnostic)?;
-        ensure!(!source.contains('\0'), "{}", diagnostic());
-        #[cfg(unix)]
-        let bits = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o777
-        };
-        #[cfg(windows)]
-        let bits = 0o666;
-        mode = Some(bits);
-    }
-    let content = update(&source, &file)?;
-    let status = if mode.is_none() {
-        "created"
-    } else if source == content {
-        "up-to-date"
+fn update(source: &str, file: &Path) -> Result<String> {
+    let nl = if source.contains("\r\n") {
+        "\r\n"
     } else {
-        "updated"
+        "\n"
     };
-    Ok(Plan {
-        file,
-        content,
-        mode,
-        status,
-    })
+    let block = BLOCK.replace('\n', nl);
+    if let Some((prefix, _, suffix)) = fence(source, file)? {
+        return Ok(format!("{prefix}{block}{suffix}"));
+    }
+    let sep = if source.is_empty() || source == "\u{feff}" {
+        String::new()
+    } else if source.ends_with('\n') {
+        nl.to_owned()
+    } else {
+        nl.repeat(2)
+    };
+    Ok(format!("{source}{sep}{block}{nl}"))
+}
+
+fn source(state: &State) -> Result<&str> {
+    std::str::from_utf8(state.bytes.as_deref().unwrap_or_default())
+        .context("项目指令必须是 UTF-8 文本")
+}
+
+pub fn instruction_status(file: &Path) -> &'static str {
+    let check = || -> Result<_> {
+        let state = State::read(
+            file.parent().context("Missing parent")?,
+            file.file_name()
+                .and_then(|n| n.to_str())
+                .context("Invalid instruction name")?,
+        )?;
+        Ok(match fence(source(&state)?, file)? {
+            None => "missing",
+            Some((_, s, _)) if s.replace("\r\n", "\n") == BLOCK => "current",
+            Some(_) => "outdated",
+        })
+    };
+    check().unwrap_or("invalid")
+}
+
+pub fn conflict(batch: &Batch, state: &State) -> Result<bool> {
+    let Some((_, text, _)) = fence(source(state)?, Path::new(&state.path))? else {
+        return Ok(false);
+    };
+    let normalized = text.replace("\r\n", "\n");
+    let digest = hash(normalized.as_bytes());
+    Ok(normalized != BLOCK
+        && !SHIPPED.contains(&digest.as_str())
+        && !batch.owns(&state.path, &digest))
+}
+
+pub fn validate_instructions(root: &Path, targets: &[InstructionTarget]) -> Result<()> {
+    for target in targets {
+        let state = State::read(root, target.file)?;
+        fence(source(&state)?, Path::new(target.file))?;
+    }
+    Ok(())
+}
+
+pub fn plan(batch: &mut Batch, targets: &[InstructionTarget], remove: bool) -> Result<()> {
+    for target in targets {
+        let name = target.file;
+        let file = batch.root.join(name);
+        let state = State::read(&batch.root, name)?;
+        let source = source(&state)?;
+        let prefix = if batch.dry { "[dry-run] " } else { "" };
+        if conflict(batch, &state)? && !batch.force {
+            ensure!(
+                batch.dry,
+                "conflict: inspect the edited fence in {name} or rerun with --force"
+            );
+            println!("{prefix}conflict {}", file.display());
+            continue;
+        }
+        let after = if remove {
+            batch.record(name, None);
+            let Some((head, _, tail)) = fence(source, &file)? else {
+                continue;
+            };
+            let remaining = format!("{head}{tail}");
+            batch.report(format!("remove fence {}", file.display()));
+            (!remaining.trim_start_matches('\u{feff}').trim().is_empty())
+                .then(|| remaining.into_bytes())
+        } else {
+            let text = update(source, &file)?;
+            let status = if source == text {
+                "up-to-date"
+            } else if state.bytes.is_some() {
+                "updated"
+            } else {
+                "created"
+            };
+            batch.report(format!("{status} {}", file.display()));
+            if batch.dry && status != "up-to-date" {
+                println!("{BLOCK}");
+            }
+            batch.record(name, Some(BLOCK.as_bytes()));
+            Some(text.into_bytes())
+        };
+        batch.change(state, after);
+    }
+    if !remove {
+        println!("项目指令文件可自行决定是否提交到 Git。");
+    }
+    Ok(())
 }
 
 pub fn init(args: &[String]) -> Result<()> {
     let registry = AdapterRegistry::builtin();
-    let options = registry.parse(Selection::Project, args, &["workspace"], &["dry-run"])?;
+    let options = registry.parse(
+        Selection::Project,
+        args,
+        &["workspace"],
+        &["dry-run", "force"],
+    )?;
     ensure!(
         options.pos.is_empty(),
-        "用法 sitrepd init [--workspace 目录] [宿主选项] [--dry-run]，详见 sitrepd --help"
+        "用法 sitrepd init [--workspace 目录] [宿主选项] [--dry-run] [--force]"
     );
     let root = workspace::tracking_root(options.get("workspace"))?;
-    let hosts = registry.select(Selection::Project, &options);
-    instructions(
-        &root,
-        &registry.instructions(&hosts),
-        options.has("dry-run"),
-        false,
-    )
-}
-
-pub fn instruction_status(file: &Path) -> &'static str {
-    match plan(file.to_owned()) {
-        Ok(p) if p.status == "up-to-date" => "current",
-        Ok(p) if p.mode.is_some() && fs::read_to_string(file).is_ok_and(|s| s.contains(BEGIN)) => {
-            "outdated"
-        }
-        Ok(_) => "missing",
-        Err(_) => "invalid",
-    }
-}
-
-fn instruction_plans(root: &Path, targets: &[InstructionTarget]) -> Result<Vec<Plan>> {
-    targets
-        .iter()
-        .map(|target| plan(root.join(target.file)))
-        .collect()
-}
-
-pub fn validate_instructions(root: &Path, targets: &[InstructionTarget]) -> Result<()> {
-    instruction_plans(root, targets).map(drop)
-}
-
-pub fn instructions(
-    root: &Path,
-    targets: &[InstructionTarget],
-    preview: bool,
-    full: bool,
-) -> Result<()> {
-    // Check every selected host file before modifying any of them.
-    let plans = instruction_plans(root, targets)?;
-    for Plan {
-        file,
-        content,
-        mode,
-        status,
-    } in plans
-    {
-        if !preview && status != "up-to-date" {
-            if let Some(mode) = mode {
-                workspace::replace(&file, content.as_bytes(), mode)?;
-            } else {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&file)?
-                    .write_all(content.as_bytes())?;
-            }
-        }
-        let prefix = if preview { "[dry-run] " } else { "" };
-        println!("{prefix}{status} {}", file.display());
-        if preview && full && status != "up-to-date" {
-            println!("{BLOCK}");
-        }
-    }
-    if preview && !full {
-        println!("\n{BLOCK}\n");
-    }
-    println!("项目指令文件可自行决定是否提交到 Git。");
-    Ok(())
+    let targets = registry.instructions(&registry.select(Selection::Project, &options));
+    validate_instructions(&root, &targets)?;
+    let mut batch = Batch::open(&root, false, options.has("dry-run"), options.has("force"))?;
+    plan(&mut batch, &targets, false)?;
+    batch.commit("init")
 }
 
 pub fn untrack(args: &[String]) -> Result<()> {
@@ -254,11 +253,12 @@ mod tests {
             let registry = AdapterRegistry::builtin();
             let opts = registry.parse(Selection::Project, &args, &[], &[])?;
             let hosts = registry.select(Selection::Project, &opts);
-            let plans = instruction_plans(root.path(), &registry.instructions(&hosts))?;
+            let plans = registry.instructions(&hosts);
+            validate_instructions(&root.path().canonicalize()?, &plans)?;
             assert!(
                 plans
                     .into_iter()
-                    .map(|p| p.file)
+                    .map(|p| root.path().join(p.file))
                     .eq(files.iter().map(|name| root.path().join(name)))
             );
         }

@@ -47,6 +47,30 @@ pub fn directory(path: &Path, initialize: bool) -> Result<()> {
     verify(&file, initialize)
 }
 
+// Replacement files inherit their directory's ACL, which may be broader
+// than the original file's ACL. Tighten it before writing any payload.
+pub fn protect_file(file: &File) -> Result<()> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    // SAFETY: reopen the same live handle for ACL operations without looking
+    // up a replaceable path. The returned handle is owned independently.
+    let handle = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            READ_CONTROL | WRITE_DAC,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: transfer the new valid handle to File exactly once.
+    let acl = unsafe { File::from_raw_handle(handle) };
+    verify(&acl, true)?;
+    verify(file, false)
+}
+
 // SAFETY: the caller must supply valid SIDs with lifetimes covering the call.
 unsafe fn expected_owner(owner: PSID, user: PSID, default_owner: PSID) -> bool {
     // An elevated token may create objects owned by Administrators. Only

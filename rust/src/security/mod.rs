@@ -1,8 +1,9 @@
 pub mod auth;
+pub mod config_guard;
 pub mod privacy;
 pub mod web;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 pub fn request_task_id(id: &str) -> bool {
     id.strip_prefix("begin-")

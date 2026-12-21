@@ -8,9 +8,11 @@ mod config;
 mod daemon;
 mod doctor;
 mod hooks;
+mod lifecycle;
 mod mcp;
 mod project;
 mod protocol;
+mod purge;
 mod replay;
 mod resume;
 mod security;
@@ -44,6 +46,9 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         "enable" | "disable" => project::configure(command == "enable", args).await,
+        "purge-history" => purge::run(args).await,
+        "uninstall" => lifecycle::uninstall(args).await,
+        "rollback" => lifecycle::rollback(args),
         "privacy" => project::privacy(args).await,
         "open" | "pair" => daemon::pair(command, args).await,
         "serve" => server::serve(args).await,

@@ -1,9 +1,32 @@
+<#
+.SYNOPSIS
+Install Sitrepd on Windows with required SHA256SUMS.txt verification.
+
+.PARAMETER Version
+Install a pinned release tag such as v0.4.0. Defaults to latest when omitted.
+
+.PARAMETER VerifyAttestation
+Verify GitHub build provenance with gh before extraction on attested releases. Fails before extraction if gh is unavailable or verification fails.
+
+.PARAMETER NoModifyPath
+Skip adding the install directory to the user PATH.
+
+.EXAMPLE
+.\install.ps1 -Version v0.4.0
+
+.EXAMPLE
+.\install.ps1 -Version $Tag -VerifyAttestation
+
+.EXAMPLE
+.\install.ps1 -Version v0.4.0 -NoModifyPath
+#>
 [CmdletBinding()]
 param(
   [string]$Version = $env:SITREPD_VERSION,
   [string]$InstallDir = $env:SITREPD_INSTALL_DIR,
   [string]$BaseUrl = $env:SITREPD_BASE_URL,
-  [switch]$NoModifyPath
+  [switch]$NoModifyPath,
+  [switch]$VerifyAttestation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +37,13 @@ try {
 
 $Repo = 'LioEinaudi/Sitrepd'
 $Target = 'x86_64-pc-windows-msvc'
+
+if ($VerifyAttestation) {
+  $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $gh) {
+    throw 'GitHub CLI (gh) is required for -VerifyAttestation.'
+  }
+}
 
 if (-not $NoModifyPath -and $env:SITREPD_NO_MODIFY_PATH -eq '1') {
   $NoModifyPath = $true
@@ -102,6 +132,13 @@ try {
   }
   if ($actualSha -ne $expectedSha) {
     throw "SHA-256 checksum mismatch for '$archive' (expected $expectedSha, got $actualSha)."
+  }
+
+  if ($VerifyAttestation) {
+    & $gh.Source attestation verify $archivePath --repo $Repo
+    if ($LASTEXITCODE -ne 0) {
+      throw "Attestation verification failed for '$archive'."
+    }
   }
 
   Add-Type -AssemblyName System.IO.Compression.FileSystem
