@@ -161,6 +161,7 @@ impl Index {
                 || event["seq"] != seq
                 || event["base_version"] != seq - 1
                 || (pos == 0) != (event["type"] == "start")
+                || (pos == 0 && event.get("subagent").is_some())
             {
                 return Err(InvalidSnapshot);
             }
@@ -456,6 +457,7 @@ mod tests {
     #[test]
     fn invalid_snapshots_are_rejected_before_selection() {
         for (pos, field, value) in [
+            (0, "subagent", json!("invalid-branch")),
             (1, "event_id", json!("e01")),
             (2, "task_id", json!("other")),
             (2, "seq", json!(4)),
@@ -500,7 +502,7 @@ mod tests {
         let index = Index::new("docs-move", demo()).unwrap();
         assert!(matches!(
             select(&index, &["--nodes=2-15", "--with-context"]),
-            Err(TooLarge)
+            Err(ExportError::WholeTaskRequiresSelection)
         ));
         assert_eq!(
             select(&index, &["--nodes=1-15", "--with-context"])
@@ -508,5 +510,22 @@ mod tests {
                 .len(),
             15
         );
+    }
+
+    #[test]
+    fn small_tasks_require_consent_for_full_history_but_allow_a_full_stage() {
+        let mut events = demo();
+        events.truncate(3);
+        events[1]["type"] = "method".into();
+        events[2]["type"] = "progress".into();
+        events[2]["subtopic"] = events[0]["subtopic"].clone();
+        events[2]["parent_id"] = "e02".into();
+        let index = Index::new("docs-move", events).unwrap();
+        assert!(matches!(
+            select(&index, &["--nodes=3", "--with-context"]),
+            Err(ExportError::WholeTaskRequiresSelection)
+        ));
+        let all = select(&index, &["--stage=Preparation", "--with-context"]).unwrap();
+        assert_eq!(sequences(&all, NodeRole::Selected), [1, 2, 3]);
     }
 }

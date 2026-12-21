@@ -41,12 +41,21 @@ impl Program {
         let filename = format!("{}{}", spec.program, std::env::consts::EXE_SUFFIX);
         let path = if let Some(path) = custom {
             validate_path(path, data_dir)?;
+            if workspace::entry(path)
+                .map_err(|_| IsolationUnsupported)?
+                .is_some_and(|m| !m.is_file())
+            {
+                return Err(IsolationUnsupported);
+            }
             path.to_owned()
         } else {
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                 .filter(|dir| dir.is_absolute())
                 .map(|dir| dir.join(&filename))
-                .find(|path| validate_path(path, data_dir).is_ok() && path.is_file())
+                .find(|path| {
+                    validate_path(path, data_dir).is_ok()
+                        && workspace::entry(path).is_ok_and(|m| m.is_some_and(|v| v.is_file()))
+                })
                 .unwrap_or_else(|| PathBuf::from(filename))
         };
         let mut approval = None;
@@ -190,7 +199,10 @@ impl NativeImage {
             }
             parents
         };
-        let handle = opts.open(path).map_err(|_| AgentUnavailable)?;
+        let handle = opts.open(path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => AgentUnavailable,
+            _ => IsolationUnsupported,
+        })?;
         let image = Self {
             path: path.to_owned(),
             handle,
@@ -518,6 +530,19 @@ mod tests {
         assert!(!dir.path().starts_with(sandbox.path()));
         crate::security::auth::verify_dir(dir.path()).unwrap();
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_symlink_is_an_isolation_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("planner");
+        assert!(matches!(NativeImage::open(&link), Err(AgentUnavailable)));
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &link).unwrap();
+        assert!(matches!(
+            NativeImage::open(&link),
+            Err(IsolationUnsupported)
+        ));
     }
 
     #[tokio::test]

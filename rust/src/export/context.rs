@@ -60,8 +60,10 @@ pub(super) fn expand(
             }
         }
         add(0, "goal", &mut pending)?;
+        // Explicit consent for the entire history is required independently
+        // of size, even on a two-node task. An explicit full stage is fine.
         if selected.len() < nodes.len() && nodes.len() == index.events.len() {
-            return Err(ExportError::TooLarge);
+            return Err(ExportError::WholeTaskRequiresSelection);
         }
     }
     Ok(nodes

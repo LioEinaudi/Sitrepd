@@ -33,6 +33,10 @@ pub(crate) enum ExportError {
     AmbiguousStage(Vec<usize>),
     #[error("EXPORT_TOO_LARGE")]
     TooLarge,
+    #[error(
+        "EXPORT_EXPLICIT_SELECTION_REQUIRED: context would include the entire task. Select all intended nodes explicitly or use --no-context."
+    )]
+    WholeTaskRequiresSelection,
     #[error("EXPORT_INVALID_SNAPSHOT")]
     InvalidSnapshot,
     #[error("TASK_REQUIRED")]

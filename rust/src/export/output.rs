@@ -254,11 +254,6 @@ fn validate_component(name: &str) -> Result<()> {
             stem.strip_prefix(prefix)
                 .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
         })
-        || (cfg!(windows)
-            && lower
-                .as_bytes()
-                .windows(2)
-                .any(|p| p[0] == b'~' && p[1].is_ascii_digit()))
         || matches!(
             lower.as_str(),
             ".git"
@@ -292,6 +287,17 @@ fn validate_component(name: &str) -> Result<()> {
 }
 
 fn validate_path(path: &Path) -> Result<()> {
+    // A destination leaf can be an 8.3 alias of a managed file. Parent
+    // aliases (common in TEMP) are expanded and checked again below.
+    if cfg!(windows)
+        && path.file_name().is_some_and(|name| {
+            name.as_encoded_bytes()
+                .windows(2)
+                .any(|p| p[0] == b'~' && p[1].is_ascii_digit())
+        })
+    {
+        return Err(InvalidOutput);
+    }
     for part in path.components() {
         match part {
             Component::Normal(name) => validate_component(name.to_str().ok_or(InvalidOutput)?)?,
@@ -378,6 +384,11 @@ impl Destination {
         outside_data_dir(dir, data_dir)?;
         config_guard::directories(dir).map_err(|_| InvalidOutput)?;
         let canonical = dir.canonicalize().map_err(|_| InvalidOutput)?;
+        for part in canonical.components() {
+            if let Component::Normal(name) = part {
+                validate_component(name.to_str().ok_or(InvalidOutput)?)?;
+            }
+        }
         let protected = data_dir.canonicalize().map_err(|_| InvalidOutput)?;
         outside_data_dir(&canonical, &protected)?;
         let parent = platform::open(dir, true).map_err(|_| InvalidOutput)?;
@@ -536,6 +547,11 @@ mod tests {
 
     #[test]
     fn protected_names_and_aliases_are_rejected_before_opening() {
+        #[cfg(windows)]
+        {
+            assert!(validate_path(Path::new(r"RUNNER~1\Temp\report.md")).is_ok());
+            assert!(validate_path(Path::new(r"Temp\CLAUDE~1.md")).is_err());
+        }
         for name in [
             "NUL.md",
             "com1.md",
@@ -557,5 +573,34 @@ mod tests {
         ] {
             assert!(validate_component(name).is_err(), "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_parent_paths_still_check_the_long_directory_name() -> anyhow::Result<()> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let root = tempfile::tempdir()?;
+        let data = tempfile::tempdir()?;
+        for (name, allowed) in [("ordinary user directory", true), (".sitrepd", false)] {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir)?;
+            let input: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+            let mut buf = [0u16; 1024];
+            // SAFETY: input is NUL-terminated, output is writable for the supplied count.
+            let n = unsafe { GetShortPathNameW(input.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+                as usize;
+            // Volumes without a short alias can return the original long name.
+            assert!(n > 0 && n < buf.len());
+            let alias = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+            let plan = check(&alias.join("file.md"), false, data.path());
+            if allowed {
+                plan?.publish(b"saved")?;
+                assert_eq!(fs::read(dir.join("file.md"))?, b"saved");
+            } else {
+                assert!(plan.is_err());
+            }
+        }
+        Ok(())
     }
 }
