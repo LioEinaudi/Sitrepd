@@ -301,6 +301,30 @@ function topology({ nodes, segments }: EventTree, scene: Layout) {
   };
 }
 
+test('a late adopted decision owns its merge and cannot move an earlier method across stages', () => {
+  const [start, problem, method, result] = fixture('demo/method.ndjson');
+  assert.ok(method.type === 'method' && result.type === 'progress');
+  const main = { ...result, parent_id: undefined, outcome: undefined };
+  for (const attached of [true, false]) {
+    const events: StoredEvent[] = [
+      start, problem, { ...method, subtopic: 'Beta', parent_id: attached ? 'p1' : undefined },
+      { ...main, subtopic: 'Gamma' },
+      { ...result, event_id: 'choice', type: 'decision', outcome: 'adopted', seq: 5, base_version: 4 },
+      { ...main, event_id: 'next', subtopic: 'Delta', seq: 6, base_version: 5 },
+    ];
+    const plan = createReplayPlan(events, 0, false);
+    for (const cursor of [4, 5, 6, 5, 4]) {
+      const { tree, scene } = plan.at(cursor);
+      const prefix = buildTree(events.slice(0, cursor));
+      assert.deepEqual(topology(tree, scene), topology(prefix, layoutTree(prefix)));
+      assert.equal(tree.nodes.get('m1')!.outcome, undefined);
+      assert.equal(tree.nodes.get('m1')!.segment.name, attached ? start.subtopic : 'Beta');
+      assert.deepEqual(links(scene, 'merge'), cursor === 6 ? [[5, 6]] : []);
+      assert.ok(links(scene, 'spine').some(([from, to]) => from === (attached ? 2 : 3) && to === 4));
+    }
+  }
+});
+
 test('回放逐帧往返与独立构建的历史前缀一致，晚到的分支延长原阶段', () => {
   const store = (rows: ReportEvent[]) => rows.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
   const method = fixture('demo/method.ndjson');

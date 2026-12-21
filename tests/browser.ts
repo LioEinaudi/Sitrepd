@@ -2362,7 +2362,15 @@ test('320px replay stays touch accessible, disposes on switch and clears all pri
     await page.locator('#replay-more').tap();
     await page.locator('#replay-pacing').selectOption('realtime');
     await page.locator('#replay-skip').tap();
-    await page.locator('#replay-more').tap();
+    const more = page.locator('#replay-more');
+    await page.touchscreen.tap(15, 158);
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    await more.tap();
+    await page.locator('#task-summary').tap();
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    await more.tap();
+    assert.ok(await page.locator('#task-popover').isHidden());
+    await more.tap();
     await page.locator('.node.playhead .node-open').tap();
     assert.ok((await box(await inspector(page, 'e02'))).bottom <= bar.y);
     await returnLive(page).tap();
@@ -2428,6 +2436,8 @@ test('replay cancels queued seeks across sessions, yields on simultaneous receip
   });
   await page.clock.runFor(1100);
   await checkReplay(page, 1, 50);
+  assert.equal(await page.locator('#map-scene .map-node').count(), 1);
+  assert.ok(await page.locator('#minimap').isVisible());
   await page.locator('#replay-pacing').selectOption('realtime');
   await page.locator('#replay-skip').uncheck();
   await playPause(page).click();

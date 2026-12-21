@@ -113,6 +113,7 @@ export class TreeCanvas {
   startReplay?: (cursor: number) => void;
 
   beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void) {
+    this.endReplay();
     this.closeInspector();
     this.camera.stop();
     this.events = events;
@@ -128,7 +129,8 @@ export class TreeCanvas {
     this.escapeArmed = false;
     this.clusters = new Map();
     this.elements.clear();
-    for (const id of ['tiles', 'links', 'frames', 'subtopics', 'map-scene']) byId(id).replaceChildren();
+    this.minimap.clear();
+    for (const id of ['tiles', 'links', 'frames', 'subtopics']) byId(id).replaceChildren();
     byId('view-mode').hidden = true;
     this.showReplayCursor(cursor, true);
   }
@@ -148,6 +150,9 @@ export class TreeCanvas {
     replay.cursor = cursor;
     this.year = cursor >= replay.yearChange;
     const { tree, scene } = replay.plan.at(cursor);
+    // A replacement plan owns new segment objects. Within a plan, legacy
+    // decision links stay in the same segment and labels never change.
+    if (this.tree !== tree) byId('subtopics').replaceChildren();
     this.tree = tree;
     this.scene = scene;
     this.bounds = scene.bounds;
@@ -187,7 +192,7 @@ export class TreeCanvas {
     this.tree = buildTree([]);
     this.scene = layoutTree(this.tree);
     this.bounds = this.scene.bounds;
-    this.minimap.draw(this.scene);
+    this.minimap.clear();
     this.camera.flyTo(0, 0, 1, false);
     for (const id of ['tiles', 'links', 'frames', 'subtopics']) byId(id).replaceChildren();
   }

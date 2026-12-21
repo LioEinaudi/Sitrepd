@@ -17,6 +17,7 @@ const canvas = new TreeCanvas(dismiss);
 let loading = true;
 
 function closePopups() {
+  document.getElementById('replay-more')?.setAttribute('aria-expanded', 'false');
   for (const panel of [taskInfo, guide, modulePanel]) {
     panel.hidden = true;
     document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(b => b.setAttribute('aria-expanded', 'false'));
@@ -230,7 +231,14 @@ export function mountReplay(timeline: Timeline, read: number, state: ReplayState
     more.setAttribute('aria-expanded', 'false');
     canvas.followReplay(true);
   };
-  more.onclick = () => more.setAttribute('aria-expanded', String(more.getAttribute('aria-expanded') !== 'true'));
+  more.onclick = () => {
+    const open = more.getAttribute('aria-expanded') !== 'true';
+    if (open) {
+      dismiss();
+      canvas.closeInspector();
+    }
+    more.setAttribute('aria-expanded', String(open));
+  };
 
   function translate() {
     const title = t('历史回放', 'Historical Replay');

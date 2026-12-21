@@ -107,8 +107,9 @@ function placeTree(tree: EventTree, folded: ReadonlySet<string>, narrow: boolean
     }
     t.parent.lanes += t.lanes;
     const { node } = t.tile;
-    // During replay a branch can be a leaf when the next root arrives,
-    // even if a later child eventually withdraws its merge.
+    // Adoption belongs to the source event itself (including the default
+    // for resolve). A later decision cannot adopt a previous event in v1.
+    // A source can be a leaf at the next root and gain a child later.
     if (node.outcome === 'adopted' && downstream &&
         (!node.children.length || (spineAt && node.children[0].event.seq > downstream.tile.node.event.seq))) {
       t.merge = downstream;
@@ -251,7 +252,7 @@ function reserveScene(tree: EventTree, narrow: boolean) {
         if (spineAt[target] > cursor) continue;
         edge.via = source.children.length ? top[source.event.seq] - rowGap / 4 : undefined;
       } else if (edge.kind === 'merge') {
-        if (source.children.length) continue;
+        if (source.outcome !== 'adopted' || source.children.length) continue;
       } else {
         edge.kind = source.children.length > 1 ? 'fork' : 'step';
       }
