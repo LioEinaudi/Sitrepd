@@ -48,9 +48,9 @@ fn validate(dir: &Path) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let mode = workspace::directory_component(p, dir)?
-                .context("missing ancestor")?
-                .mode();
+            let meta = workspace::directory_component(p, dir)?.context("missing ancestor")?;
+            ensure!(meta.uid() == 0 || meta.uid() == nix::unistd::geteuid().as_raw());
+            let mode = meta.mode();
             ensure!(mode & 0o022 == 0 || mode & 0o1000 != 0);
         }
     }
