@@ -17,6 +17,7 @@ mod replay;
 mod resume;
 mod security;
 mod server;
+mod session;
 mod skill;
 mod store;
 mod tracking;
@@ -52,6 +53,7 @@ async fn run() -> anyhow::Result<()> {
         "privacy" => project::privacy(args).await,
         "open" | "pair" => daemon::pair(command, args).await,
         "serve" => server::serve(args).await,
+        "session" => session::run(args).await,
         "begin" => begin::run(args).await,
         "status" | "doctor" => doctor::run(command, args).await,
         "up" | "down" | "restart" => daemon::run(command, args).await,

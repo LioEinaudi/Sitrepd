@@ -3,6 +3,7 @@
 mod agy;
 mod driver;
 mod grouped;
+mod session;
 
 use crate::args::Args;
 use agy::AgyHooks;
@@ -10,6 +11,9 @@ use anyhow::Result;
 pub use driver::{HookDriver, HookEdit};
 use grouped::GroupedHooks;
 use serde::Serialize;
+pub use session::{NativeSessionContext, SessionDriver, SessionQueryOutput};
+
+pub type SessionLocator = NativeSessionContext;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HostId {
@@ -17,6 +21,17 @@ pub enum HostId {
     Claude,
     Agy,
     Generic,
+}
+
+impl HostId {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+            Self::Generic => "generic",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -76,21 +91,10 @@ pub struct Capabilities {
     pub native_session: NativeSessionCapability,
 }
 
-/// Reserved for opt-in, read-only native context. No built-in driver yet.
-#[allow(dead_code)]
-pub trait SessionDriver {
-    fn native_session_id(&self) -> Option<String>;
-}
-
 pub trait HostAdapter: Sync {
     fn id(&self) -> HostId;
     fn name(&self) -> &'static str {
-        match self.id() {
-            HostId::Codex => "codex",
-            HostId::Claude => "claude",
-            HostId::Agy => "agy",
-            HostId::Generic => "generic",
-        }
+        self.id().name()
     }
     fn capabilities(&self) -> Capabilities;
     fn hooks(&self) -> Option<&dyn HookDriver> {
@@ -99,7 +103,6 @@ pub trait HostAdapter: Sync {
     fn hook_config(&self) -> Option<(HookCapability, &dyn HookDriver)> {
         Some((self.capabilities().hooks?, self.hooks()?))
     }
-    #[allow(dead_code)]
     fn session(&self) -> Option<&dyn SessionDriver> {
         None
     }
@@ -133,6 +136,9 @@ impl HostAdapter for GenericAdapter {
     fn default_host(&self) -> bool {
         false
     }
+    fn session(&self) -> Option<&dyn SessionDriver> {
+        Some(&HostId::Generic)
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             instruction_file: "AGENTS.md",
@@ -140,8 +146,8 @@ impl HostAdapter for GenericAdapter {
             skill_global_dir: ".agents",
             mcp: McpSupport::ManualStdio,
             hooks: None,
-            session_id: None,
-            native_session: NativeSessionCapability::default(),
+            session_id: self.id().session_id(),
+            native_session: self.id().native_session(),
         }
     }
 }
@@ -152,6 +158,9 @@ impl HostAdapter for CodexAdapter {
     }
     fn project_flag(&self) -> &'static str {
         "agents"
+    }
+    fn session(&self) -> Option<&dyn SessionDriver> {
+        Some(&HostId::Codex)
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -165,6 +174,8 @@ impl HostAdapter for CodexAdapter {
                 checkpoints: grouped::CHECKPOINTS,
                 private_git_exclude: None,
             }),
+            session_id: self.id().session_id(),
+            native_session: self.id().native_session(),
             ..GenericAdapter.capabilities()
         }
     }
@@ -183,6 +194,9 @@ impl HostAdapter for ClaudeAdapter {
     fn skill_order(&self) -> u8 {
         0
     }
+    fn session(&self) -> Option<&dyn SessionDriver> {
+        Some(&HostId::Claude)
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             instruction_file: "CLAUDE.md",
@@ -198,8 +212,8 @@ impl HostAdapter for ClaudeAdapter {
                 checkpoints: grouped::CHECKPOINTS,
                 private_git_exclude: Some("/.claude/settings.local.json"),
             }),
-            session_id: None,
-            native_session: NativeSessionCapability::default(),
+            session_id: self.id().session_id(),
+            native_session: self.id().native_session(),
         }
     }
     fn hooks(&self) -> Option<&dyn HookDriver> {
@@ -217,6 +231,9 @@ impl HostAdapter for AgyAdapter {
     fn skill_order(&self) -> u8 {
         2
     }
+    fn session(&self) -> Option<&dyn SessionDriver> {
+        Some(&HostId::Agy)
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             skill_global_dir: ".gemini/config",
@@ -230,6 +247,8 @@ impl HostAdapter for AgyAdapter {
                 checkpoints: &["session-start"],
                 private_git_exclude: None,
             }),
+            session_id: self.id().session_id(),
+            native_session: self.id().native_session(),
             ..GenericAdapter.capabilities()
         }
     }
@@ -293,6 +312,10 @@ impl AdapterRegistry {
 
     pub fn hosts(&self) -> &'static [Host] {
         self.hosts
+    }
+
+    pub fn find(&self, name: &str) -> Option<Host> {
+        self.hosts.iter().copied().find(|host| host.name() == name)
     }
 
     pub fn parse(
@@ -431,7 +454,7 @@ mod tests {
         }
         for host in registry.hosts() {
             assert_eq!(host.hooks().is_some(), host.capabilities().hooks.is_some());
-            assert!(host.session().is_none());
+            assert!(host.session().is_some());
         }
     }
 }

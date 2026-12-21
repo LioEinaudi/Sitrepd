@@ -224,7 +224,11 @@ impl Sessions {
                 }
                 self.failures.push(Instant::now());
                 let code = normalize(body["code"].as_str().unwrap_or_default())?;
-                let expected = auth::delegation(keys.key(Scope::Read), &code, port);
+                let expected = auth::delegation(
+                    keys.key(Scope::Read).ok_or_else(AppError::internal)?,
+                    &code,
+                    port,
+                );
                 if !headers
                     .get("x-sitrepd-read-proof")
                     .is_some_and(|v| bool::from(v.as_bytes().ct_eq(expected.as_bytes())))

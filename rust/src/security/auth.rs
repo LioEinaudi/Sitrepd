@@ -15,14 +15,23 @@ pub enum Scope {
     Read,
     Report,
     Admin,
+    Session,
 }
-const SCOPES: [Scope; 3] = [Scope::Read, Scope::Report, Scope::Admin];
+
+pub const SESSION_FILES: [&str; 4] = [
+    "session-links.sqlite",
+    "session-links.sqlite-wal",
+    "session-links.sqlite-shm",
+    "session-links.sqlite-journal",
+];
+const SCOPES: [Scope; 4] = [Scope::Read, Scope::Report, Scope::Admin, Scope::Session];
 impl Scope {
     pub fn name(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::Report => "report",
             Self::Admin => "admin",
+            Self::Session => "session",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -90,7 +99,11 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
         "sitrepd.sqlite-shm",
         "sitrepd.sqlite-journal",
         "daemon.log",
-    ] {
+        "session.token",
+    ]
+    .into_iter()
+    .chain(SESSION_FILES)
+    {
         let path = dir.join(name);
         if let Some(meta) = workspace::entry(&path)? {
             ensure!(meta.is_file());
@@ -203,17 +216,27 @@ pub fn credential(dir: &Path, name: &str) -> Result<Option<String>> {
 }
 
 pub struct Keys {
-    scoped: [String; 3],
+    scoped: [Option<String>; SCOPES.len()],
+    inactive_session: Option<String>,
     legacy: Option<String>,
     dir: PathBuf,
 }
 impl Keys {
     // Caller already holds the exclusive SQLite lock. Publish each file
     // without replacement, so interrupted initialization is recoverable.
-    pub fn init(dir: &Path) -> Result<Self> {
+    pub fn init(dir: &Path, trace: bool) -> Result<Self> {
         let legacy = credential(dir, "write")?;
-        let mut scoped = [String::new(), String::new(), String::new()];
+        // Keep a previous credential on the denylist even after opt-out.
+        let inactive_session = if trace {
+            None
+        } else {
+            credential(dir, "session")?
+        };
+        let mut scoped = [const { None }; SCOPES.len()];
         for scope in SCOPES {
+            if scope == Scope::Session && !trace {
+                continue;
+            }
             let name = scope.name();
             let key = match credential(dir, name)? {
                 Some(key) => key,
@@ -227,31 +250,37 @@ impl Keys {
                 }
             };
             ensure!(
-                legacy.as_ref() != Some(&key) && !scoped.contains(&key),
+                legacy.as_ref() != Some(&key)
+                    && inactive_session.as_ref() != Some(&key)
+                    && !scoped.iter().flatten().any(|k| k == &key),
                 "credentials must be independent"
             );
-            scoped[scope as usize] = key;
+            scoped[scope as usize] = Some(key);
         }
         Ok(Self {
             scoped,
+            inactive_session,
             legacy,
             dir: dir.to_path_buf(),
         })
     }
-    pub fn key(&self, scope: Scope) -> &str {
-        &self.scoped[scope as usize]
+    pub fn key(&self, scope: Scope) -> Option<&str> {
+        self.scoped[scope as usize].as_deref()
     }
     pub fn identify(&self, auth: &[u8]) -> Option<Scope> {
         let key = auth.strip_prefix(b"Bearer ")?;
-        SCOPES
-            .into_iter()
-            .find(|&s| bool::from(key.ct_eq(self.key(s).as_bytes())))
+        SCOPES.into_iter().find(|&s| {
+            self.key(s)
+                .is_some_and(|k| bool::from(key.ct_eq(k.as_bytes())))
+        })
     }
     pub fn reject_credentials(&self, value: &Value) -> Result<(), AppError> {
         let contains = |s: &str| {
             self.scoped
                 .iter()
+                .flatten()
                 .chain(self.legacy.iter())
+                .chain(self.inactive_session.iter())
                 .any(|k| s.contains(k))
         };
         // A stopped legacy daemon may leave a file after startup. Only
@@ -338,7 +367,11 @@ fn restored_files_with_explicit_nonprivate_access_are_rejected_before_use() -> R
         "sitrepd.sqlite-shm",
         "sitrepd.sqlite-journal",
         "daemon.log",
-    ] {
+        "session.token",
+    ]
+    .into_iter()
+    .chain(SESSION_FILES)
+    {
         let file = dir.join(name);
         fs::File::create_new(&file)?;
         // Grant an unrelated principal (Local Service) read access only to

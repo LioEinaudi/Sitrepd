@@ -8,6 +8,7 @@ use crate::{
     config::BUILD,
     daemon, hooks, lifecycle, project, resume,
     security::{self, auth},
+    session::Trace,
     tracking, workspace,
 };
 use anyhow::{Context, Result, ensure};
@@ -26,9 +27,16 @@ fn credentials(dir: &Path) -> (Value, Value, bool) {
     let mut tokens = json!({});
     let mut permissions = json!({"data_dir":directory});
     let accessible = matches!(data, Ok(Some(m)) if m.is_dir());
-    for scope in [auth::Scope::Read, auth::Scope::Report, auth::Scope::Admin] {
-        let name = scope.name();
-        let path = dir.join(format!("{name}.token"));
+    for name in ["read", "report", "admin", "session"]
+        .into_iter()
+        .chain(auth::SESSION_FILES)
+    {
+        let db = auth::SESSION_FILES.contains(&name);
+        let path = if db {
+            dir.join(name)
+        } else {
+            dir.join(format!("{name}.token"))
+        };
         let (present, mode) = if accessible {
             match workspace::entry(&path) {
                 Ok(None) => (false, "missing"),
@@ -41,7 +49,9 @@ fn credentials(dir: &Path) -> (Value, Value, bool) {
         } else {
             (false, directory)
         };
-        tokens[name] = present.into();
+        if !db {
+            tokens[name] = present.into();
+        }
         permissions[name] = mode.into();
     }
     let legacy = accessible
@@ -80,6 +90,7 @@ fn inspect_hosts(
     registry: &AdapterRegistry,
     root: &Path,
     enabled: bool,
+    trace: bool,
     ws: &str,
     tips: &mut Vec<&'static str>,
     repairs: &mut Vec<String>,
@@ -124,8 +135,8 @@ fn inspect_hosts(
             "mcp": caps.mcp,
             "hooks_supported": caps.hooks.is_some(),
             "hook_status": status,
-            "session_id_supported": caps.session_id.is_some(),
-            "native_session": caps.native_session,
+            "session_id_supported": trace && caps.session_id.is_some(),
+            "native_session": if trace { caps.native_session } else { Default::default() },
         });
     }
     if fallback {
@@ -194,6 +205,16 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     };
     let health = info.as_ref().ok().and_then(|i| i.as_ref());
     let (tokens, permissions, legacy) = credentials(&ep.data_dir);
+    let local = Trace::workspace(config.as_ref(), &ep);
+    let server = health.map(Trace::health);
+    let trace = local.or(server).unwrap_or_default();
+    let session = json!({"state":trace.state(),"server":server.map(Trace::state),
+        "sidecar":permissions[auth::SESSION_FILES[0]],"token":tokens["session"]});
+    if trace.enabled
+        && server.is_some_and(|s| !s.enabled || (trace.allow_read_query && !s.allow_read_query))
+    {
+        tips.push("The running service does not allow the configured session access. Check its launch flags.");
+    }
     if legacy {
         tips.push("Legacy write.token is inert on v2. Only explicit down/restart can use it for a verified v0.4.0 daemon.");
     }
@@ -246,6 +267,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         &AdapterRegistry::builtin(),
         &root,
         state == "enabled",
+        trace.enabled,
         &ws,
         &mut tips,
         &mut repairs,
@@ -296,6 +318,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             "binding":{"state":validity,"path":pointer_path,"task_id":id,"status":status,
                 "port":pointer.as_ref().map(|p|p.port),"data_dir":pointer.as_ref().map(|p|&p.data_dir)},
             "security":security,
+            "session_trace":session,
             "service":{"read_auth":health.map(|h|&h["read_auth"]),"privacy_policy":health.map(|h|&h["privacy_policy"]),"state":service,"port":ep.port,"data_dir":ep.data_dir,
                 "version":health.map(|h|&h["version"]),"build":health.map(|h|&h["build"]),
                 "version_matches":version,"build_matches":build},
@@ -312,6 +335,13 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             security["backups_count"], security["managed_conflicts"]
         );
         println!("read_auth {}", security["read_auth"]);
+        println!(
+            "Session trace {} · session.token {} · session-links.sqlite {} · server {}",
+            trace.state(),
+            tokens["session"],
+            permissions[auth::SESSION_FILES[0]],
+            server.map_or("unknown", Trace::state)
+        );
         if let Some(h) = health {
             println!("Privacy {}", h["privacy"]);
         }
@@ -397,6 +427,7 @@ mod tests {
             &AdapterRegistry::builtin(),
             root,
             true,
+            false,
             "",
             &mut vec![],
             &mut vec![],
@@ -475,7 +506,7 @@ mod tests {
         batch.commit("enable")?;
         assert!(root.join(cap.config_path).is_file());
         let mut tips = vec![];
-        let report = inspect_hosts(&registry, root, true, "", &mut tips, &mut vec![]);
+        let report = inspect_hosts(&registry, root, true, false, "", &mut tips, &mut vec![]);
         assert_eq!(report.instructions, json!({"mock":"current"}));
         assert_eq!(report.adapters["mock"]["hook_status"], "installed");
         assert_eq!(

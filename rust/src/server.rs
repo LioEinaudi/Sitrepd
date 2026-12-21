@@ -34,7 +34,7 @@ use crate::{
     config::{self, Endpoint},
     daemon::{Registration, stale_seconds},
     protocol::{AppError, MAX_BYTES, MAX_SAFE, valid_id},
-    replay,
+    replay, session,
     store::Store,
 };
 
@@ -45,6 +45,8 @@ const START_ERROR: &str =
 struct Server {
     port: u16,
     keys: Keys,
+    trace: session::Trace,
+    dir: std::path::PathBuf,
     public: Value,
     seeded: bool,
     sessions: Mutex<Sessions>,
@@ -278,7 +280,7 @@ impl Server {
         }
         let scope = scope.ok_or_else(invalid)?;
         let proof = auth::proof(
-            self.keys.key(scope),
+            self.keys.key(scope).ok_or_else(session::disabled)?,
             scope,
             &nonce.ok_or_else(invalid)?,
             self.port,
@@ -297,6 +299,31 @@ impl Server {
             || raw.contains('\\')
         {
             return Err(invalid());
+        }
+        if uri.path() == "/api/session-links" || uri.path().starts_with("/api/session-links/") {
+            self.trace.locate()?;
+            self.require(req.headers(), &[Scope::Session])?;
+            let dir = self.dir.clone();
+            let trace = self.trace;
+            let result = match *req.method() {
+                Method::POST if raw == "/api/session-links" => {
+                    let body = json_body(req).await?;
+                    self.keys.reject_credentials(&body)?;
+                    self.query(move |s| session::link(&dir, s, body)).await?
+                }
+                Method::GET => {
+                    let lookup = session::Lookup::parse(uri)?;
+                    self.query(move |s| lookup.execute(&dir, s, trace)).await?
+                }
+                _ => {
+                    return Err(AppError::new(
+                        405,
+                        "METHOD_NOT_ALLOWED",
+                        "Invalid session operation",
+                    ));
+                }
+            };
+            return Ok(json_response(&result));
         }
         if req.method() == Method::POST {
             if browser_route(raw) {
@@ -484,13 +511,25 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let opts = Args::parse(
         args,
         &["port", "data-dir", "stale-seconds", "lang", "privacy"],
-        &["temp", "seed", "demo", "daemon"],
+        &[
+            "temp",
+            "seed",
+            "demo",
+            "daemon",
+            "session-trace",
+            "allow-session-query",
+        ],
     )
     .map_err(|_| anyhow::anyhow!(START_ERROR))?;
     let temp = opts.has("temp");
     let seed = opts.has("seed");
     let demo = opts.has("demo");
     let daemon = opts.has("daemon");
+    let trace = if seed {
+        session::Trace::default()
+    } else {
+        session::Trace::server(&opts)?
+    };
     let lang = opts.get("lang");
     ensure!(
         lang.is_none() || (seed && matches!(lang, Some("zh" | "en"))),
@@ -544,7 +583,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         }
         result => result.context(START_ERROR)?,
     };
-    let keys = Keys::init(&endpoint.data_dir).context(START_ERROR)?;
+    let keys = Keys::init(&endpoint.data_dir, trace.enabled).context(START_ERROR)?;
     store.privacy = Registry::load(&endpoint.data_dir, floor).context(START_ERROR)?;
     let english = lang == Some("en");
     if seed {
@@ -565,10 +604,15 @@ pub async fn serve(args: &[String]) -> Result<()> {
         .as_object_mut()
         .unwrap()
         .extend(public.as_object().unwrap().clone());
+    if trace.enabled {
+        health["session_trace"] = json!(trace);
+    }
     let stop = Arc::new(Notify::new());
     let server = Arc::new(Server {
         port,
         keys,
+        trace,
+        dir: endpoint.data_dir.clone(),
         public,
         seeded: seed,
         sessions: Mutex::default(),
