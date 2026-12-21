@@ -306,6 +306,71 @@ struct Summary {
     blocked: usize,
     pending: usize,
     reasons: Vec<Value>,
+    #[serde(skip)]
+    manual: Option<ManualRetry>,
+}
+
+// A caller may explicitly resubmit the exact blocked fact after restoring
+// access. Keep the guard until receipt, so neither purge nor a second writer
+// can change the record between the policy check and acknowledgement.
+pub(crate) struct ManualRetry {
+    queue: Queue,
+    index: usize,
+}
+
+fn pending_delivery() -> AppError {
+    AppError::new(
+        409,
+        "PENDING_DELIVERY",
+        "请先用 sitrepd flush 和任务历史核对未确认的简报。",
+    )
+}
+
+impl ManualRetry {
+    pub(crate) async fn send(
+        mut self,
+        client: &Client,
+        root: &Path,
+        health: &Value,
+        state: &Value,
+        event: &Value,
+    ) -> Result<Value> {
+        let entry = &self.queue.records[self.index].entry;
+        let ep = &client.endpoint;
+        // Compare after CLI/MCP defaults have been applied. No automatic
+        // version adjustment or replay of an outbox body is possible here.
+        if *event != entry.event
+            || state["task_id"] != event["task_id"]
+            || state["version"] != event["base_version"]
+            || anchor(state) != entry.anchor
+            || database_id(&ep.data_dir).ok().as_ref() != Some(&entry.database)
+            || screen(root, ep, health, event, state["project"].as_str()).is_err()
+        {
+            return Err(pending_delivery().into());
+        }
+        let remaining = replay::remaining(entry, now()).map_err(|_| pending_delivery())?;
+        match tokio::time::timeout(remaining, client.report(event)).await {
+            Ok(Ok(receipt)) => {
+                // If cleanup fails, explicit flush can confirm the receipt
+                // from authenticated history. Never resend a confirmed fact.
+                let _ = self.queue.remove(self.index);
+                Ok(receipt)
+            }
+            Ok(Err(err)) if err.code != "DELIVERY_UNCONFIRMED" => Err(err.into()),
+            ambiguous => {
+                // The unchanged original remains blocked with its initial TTL.
+                Err(commands::Unconfirmed {
+                    queued: ambiguous.is_ok() && !entry.expired(now()),
+                    reason: "",
+                    verified_task: state["task_id"].as_str().map(str::to_owned),
+                    task_id: event["task_id"].as_str().unwrap().into(),
+                    event_id: event["event_id"].as_str().unwrap().into(),
+                    base_version: event["base_version"].as_u64().unwrap(),
+                }
+                .into())
+            }
+        }
+    }
 }
 
 async fn drain(
@@ -332,8 +397,17 @@ async fn drain(
         let outcome = if let Err(state) = replay::remaining(e, now()) {
             state
         } else if let Some(block) = e.blocked
-            && next.is_some()
+            && let Some(request) = next
         {
+            if matches!(block, Block::PrivacyBlocked | Block::Unauthorized)
+                && result.pending + result.blocked == 0
+                && eligible(request)
+                && request["event_id"] == e.event["event_id"]
+                && request["base_version"] == e.event["base_version"]
+            {
+                result.manual = Some(ManualRetry { queue, index: i });
+                return Ok(result);
+            }
             Blocked(block)
         } else if (next.is_some() && attempted)
             || queue.records[..i]
@@ -380,14 +454,10 @@ pub(crate) async fn before_write(
     root: &Path,
     health: &Value,
     next: &Value,
-) -> Result<(), AppError> {
+) -> Result<Option<ManualRetry>, AppError> {
     match drain(client, root, health, Some(next)).await {
-        Ok(s) if s.blocked + s.pending == 0 => Ok(()),
-        _ => Err(AppError::new(
-            409,
-            "PENDING_DELIVERY",
-            "请先用 sitrepd flush 和任务历史核对未确认的简报。",
-        )),
+        Ok(s) if s.blocked + s.pending == 0 => Ok(s.manual),
+        _ => Err(pending_delivery()),
     }
 }
 

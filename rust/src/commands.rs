@@ -426,7 +426,7 @@ pub(crate) async fn update(
         cwd = workspace::tracking_root(None)?;
         &cwd
     };
-    crate::outbox::before_write(client, scope, health, &raw).await?;
+    let retry = crate::outbox::before_write(client, scope, health, &raw).await?;
     let id = raw["task_id"].as_str().context("Missing task ID")?;
     // An explicit ID never inherits pointer fields. Only synchronize a
     // matching, pre-existing binding for a main agent's explicit phase.
@@ -485,16 +485,12 @@ pub(crate) async fn update(
             raw["subtopic"] = stage.into();
         }
     }
-    let receipt = submit(
-        client,
-        parse_event(&raw)?,
-        scope,
-        health,
-        state,
-        automatic,
-        inherit,
-    )
-    .await?;
+    let event = parse_event(&raw)?;
+    let receipt = if let Some(retry) = retry {
+        retry.send(client, scope, health, &state, &event).await?
+    } else {
+        submit(client, event, scope, health, state, automatic, inherit).await?
+    };
     let sync_error = sync
         .filter(|_| receipt["duplicate"] == false)
         .and_then(|(dir, expected, stage)| workspace::sync_subtopic(dir, &expected, &stage).err());

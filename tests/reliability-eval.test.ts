@@ -543,7 +543,7 @@ async function ordering(t: TestContext) {
 }
 
 async function policyAndPurge(t: TestContext) {
-  const { cli, run, fault, start, progress, rejected, queue, attempts, entries, workspace, doctor, history, restart,
+  const { cli, mcp, run, fault, start, progress, rejected, queue, attempts, entries, workspace, doctor, history, restart,
     backend, flush } = await fixture(t);
   const config = join(workspace, '.sitrepd/config.json');
   await cli('enable', '--generic', '--project', 'Local', '--privacy', 'standard');
@@ -556,8 +556,45 @@ async function policyAndPurge(t: TestContext) {
   const refused = await rejected(...progress('policy', 'local', '--detail', 'Private measurement'));
   assert.equal(refused.queued, false);
   assert.deepEqual(entries(), []);
+  fault.mode = 'none';
   writeFileSync(config, standard);
-  await queue('policy', 'pending', '--detail', 'See /tmp/input');
+  for (const adapter of ['cli', 'mcp', 'lost']) {
+    const task = 'retry-' + adapter;
+    await start(task);
+    const flags = ['--detail', 'Measurement'];
+    const original = await queue(task, 'observed', ...flags);
+    const retry = progress(task, 'observed', ...flags, '--base-version', '1');
+    attempts.length = 0;
+    writeFileSync(config, JSON.stringify(local));
+    assert.deepEqual(JSON.parse(await flush()).reasons, ['PRIVACY_BLOCKED']);
+    assert.equal((await rejected(...retry)).code, 'PENDING_DELIVERY');
+    writeFileSync(config, standard);
+    assert.deepEqual(JSON.parse(await flush()).reasons, ['PRIVACY_BLOCKED']);
+    assert.equal((await rejected(...progress(task, 'observed', ...flags))).code, 'PENDING_DELIVERY');
+    assert.equal((await rejected(...progress(task, 'observed', '--base-version', '1'))).code, 'PENDING_DELIVERY');
+    assert.equal((await rejected(...progress(task, 'later'))).code, 'PENDING_DELIVERY');
+    assert.deepEqual(attempts, []);
+    if (adapter === 'cli') {
+      await cli(...retry);
+    } else if (adapter === 'lost') {
+      fault.mode = 'all-receipts';
+      assert.partialDeepStrictEqual(await rejected(...retry), { delivery: 'unconfirmed', queued: true });
+      assert.deepEqual(attempts.map(body => JSON.parse(body)), Array(3).fill(original));
+      fault.mode = 'none';
+      assert.equal((await doctor()).delivery.blocked_count, 1);
+      assert.equal(JSON.parse(await flush()).confirmed, 1);
+    } else {
+      const args = { ...original };
+      delete args.v;
+      await mcp('report_update', args);
+    }
+    assert.deepEqual(attempts.map(body => JSON.parse(body)), Array(adapter === 'lost' ? 3 : 1).fill(original));
+    assert.deepEqual(entries(), []);
+    await cli(...progress(task, 'later'));
+    await history(task, ['dispatch', 'observed', 'later']);
+  }
+  await start('policy-recheck');
+  await queue('policy-recheck', 'pending', '--detail', 'See /tmp/input');
   const other = join(backend.endpoint.dataDir, 'other');
   mkdirSync(other);
   attempts.length = 0;
@@ -580,7 +617,7 @@ async function policyAndPurge(t: TestContext) {
   await run('flush', '--json');
   assert.deepEqual(attempts, []);
   assert.equal((await doctor()).delivery.blocked_count, 1);
-  await history('policy', ['dispatch']);
+  await history('policy-recheck', ['dispatch']);
   await restart(async () => {
     // The relay is still listening. Probe the stopped fixture directly.
     const args = ['purge-history', '--confirm', '--port', String(backend.endpoint.port),

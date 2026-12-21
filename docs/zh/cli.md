@@ -54,6 +54,8 @@ sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 若写入返回 `DELIVERY_UNCONFIRMED`，即使已入队也视为未成功。应先检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id` 与 `base_version`，再执行 `sitrepd flush` 并核对历史记录后再重试。服务端已确认接收时，即使本地同步失败也不要重发。
 
+若队列中的简报因隐私策略或权限受阻，请先恢复权限并核对历史。手动重试时须指定原始 `--event-id` 和 `--base-version`，或在 `report_update` 中提供对应字段。简报内容须完全一致，任务版本、阶段和当前策略仍须允许此次写入。单独执行 `flush` 不会重发受阻的简报。
+
 ## 命令一览
 
 | 命令 | 用途 |

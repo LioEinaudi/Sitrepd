@@ -54,6 +54,8 @@ For compact handoffs (`sitrepd resume --compact <task_id>`), JSON and Markdown o
 
 When a write returns `DELIVERY_UNCONFIRMED`, treat the call as unsuccessful even if queued. Inspect `delivery`, `queued`, `retryable`, `task_id`, `event_id`, and `base_version`, then run `sitrepd flush` and inspect task history before retrying. Once the server confirms receipt, do not resend the event even if local synchronization fails.
 
+If a privacy or authorization rejection blocked a queued report, restore access first. After checking history, you can explicitly retry the identical report with the original `--event-id` and `--base-version` or the corresponding `report_update` fields. The task version, phase and policy must still permit it. `flush` alone never resends blocked reports.
+
 ## Commands
 
 | Command | Purpose |
