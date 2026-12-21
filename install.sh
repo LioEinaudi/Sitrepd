@@ -11,9 +11,15 @@ usage() {
   cat <<'EOF'
 Install Sitrepd from verified GitHub Release binaries.
 
-Usage:
-  curl -fsSL https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.sh | sh
-  sh install.sh [--version v0.4.0] [--dir ~/.local/bin]
+Usage examples
+  sh install.sh --version v0.4.0
+  sh install.sh --dir /usr/local/bin
+  sh install.sh --version "$TAG" --verify-attestation
+
+Options
+  --version <tag>        Install a pinned release tag (defaults to latest)
+  --dir <path>           Install binary into a custom directory
+  --verify-attestation   Verify GitHub build provenance with gh before extraction (attested releases only)
 
 Environment overrides:
   SITREPD_VERSION      Release tag to install (defaults to latest release)

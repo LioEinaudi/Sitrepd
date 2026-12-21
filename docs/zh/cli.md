@@ -6,13 +6,41 @@ CLI 和 MCP stdio 适配器都将事件发送到本机 `127.0.0.1` 上的 HTTP �
 
 内置适配器和 `--generic` 的用法见[宿主接入说明](./hosts.md)。守护进程、安全边界与冷备恢复见[运维、安全与持久化](./operations.md)。协议字段与错误码见[事件协议 v1](./protocol.md)。
 
+## 项目优先配置与通用选项
+
+建议按 `sitrepd install-skill --project .`、`sitrepd enable` 和 `sitrepd doctor` 的顺序初始化项目。`install-skill --project .` 使用最近的 Git 根目录，在 Git 仓库外则使用当前目录。仅在需要全局安装时省略 `--project .`。
+
+`init`、`enable`、`disable`、`install-skill` 和 `uninstall` 均接受 `--dry-run` 与 `--force`。执行 `--force` 前请先用 `--dry-run` 查看变更。
+
+- 已改动的 Skill 或自定义围栏内的指令会触发冲突。
+- 损坏或重复的围栏需要手动修复。
+- 宿主配置存在歧义或被修改时，可选 hooks 会自动回退。
+- `--force` 会先备份，再替换已修改的 Skill 或格式完整的围栏。对 Hook 只处理能识别的托管项。
+
+## 生命周期命令速查
+
+| 命令 | 关键选项 | 行为说明 |
+| --- | --- | --- |
+| `untrack` | `--workspace`、`--port`、`--data-dir` | 仅清理 `.sitrepd/current.json` |
+| `disable` | `--dry-run`、`--force`、`--remove-hooks` | 关闭追踪并清理状态指针，可选移除 hooks |
+| `down` | `--port <port>`、`--data-dir <dir>` | 仅停止经校验的受管守护进程 |
+| `uninstall` | `--workspace <dir>`、`--port <port>`、`--data-dir <dir>`、`--dry-run`、`--force`、`--global-skills` | 移除项目 hooks、围栏内的指令、Skill、配置与指针。保留其余内容、备份、守护进程、二进制和 SQLite。仅在传入 `--global-skills` 时移除全局 Skill |
+| `rollback` | `--workspace <dir>`、`--list`、`--dry-run`、`--id <id>` | 仅恢复项目文件，默认使用最新快照。文件内容与操作后的哈希不符或已删除的文件重新出现时拒绝全部回滚 |
+| `purge-history` | `--confirm`、`--port <port>`、`--data-dir <dir>`、`--dry-run` | 仅限离线执行，预览也需 `--confirm`。请与 `down` 使用相同的 `--port` 和 `--data-dir`。仅删除 `sitrepd.sqlite`、`sitrepd.sqlite-wal` 与 `sitrepd.sqlite-shm`，保留分权令牌，绝不自动触发 |
+
+## 备份与 doctor 输出
+
+托管配置变更会在已被 Git 忽略的 `.sitrepd/backups/<id>/` 下生成快照，包含 `manifest.json` 和原始文件（可能包含密钥），归属哈希记录在 `.sitrepd/managed.json`，权限为 Unix `0700`/`0600` 或 Windows 私有 ACL。全局 Skill 备份单独存放在 `~/.local/share/sitrepd/skill-backups/`，其父目录保存 `managed-skills.json`。请保持两处目录私有。
+
+`sitrepd doctor --json` 在 `security` 下列出 `tokens`（仅表示是否存在）、`permissions`、`git_excluded`、`managed_conflicts` 相对路径、`backups_count`、`read_auth`、`legacy_write_token` 与 `privacy` 字段。输出不包含令牌值或备份内容。
+
 ## 命令一览
 
 | 命令 | 用途 |
 |---|---|
 | `sitrepd up` / `restart` / `status` / `down` | 按需启动托管服务或复用匹配的服务、离线直接启动或在线重启核验后的托管实例、查看状态与版本指纹提示、核对身份后停止托管实例 |
-| `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <目录>]` | 仅同步内嵌的 `agent-report` Skill，默认覆盖三个宿主。`--agy` 写入 `~/.gemini/config/skills/agent-report/SKILL.md`。指定 `--project <目录>` 后，Codex、Antigravity 和 Generic 共用 `.agents/skills/agent-report/SKILL.md`，只写入和输出一次。全局安装时，Generic 与 Codex 共用 `~/.agents/skills/agent-report/SKILL.md`。`start --project <项目名>` 使用逻辑项目名。 |
-| `sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run]` | 在最近 Git 根（无 Git 则用所选目录）创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏追踪指令，跳过已最新内容并保留其余规则。`--agents`、`--agy` 和 `--generic` 共用 `AGENTS.md`，只处理一次。`--claude` 选择 `CLAUDE.md`。用 `--dry-run` 预览。`init` 不创建指针也不启动追踪。 |
+| `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <目录>] [--dry-run] [--force]` | 仅同步内嵌的 `agent-report` Skill，默认同步三个宿主。`--agy` 写入 `~/.gemini/config/skills/agent-report/SKILL.md`。指定 `--project <目录>` 后，Codex、Antigravity 和 Generic 共用 `.agents/skills/agent-report/SKILL.md`，只写入和输出一次。全局安装时，Generic 与 Codex 共用 `~/.agents/skills/agent-report/SKILL.md`。`start --project <项目名>` 使用逻辑项目名。 |
+| `sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]` | 在最近 Git 根（无 Git 则用所选目录）创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏追踪指令，跳过已最新内容并保留其余规则。`--agents`、`--agy` 和 `--generic` 共用 `AGENTS.md`，只处理一次。`--claude` 选择 `CLAUDE.md`。用 `--dry-run` 预览。`init` 不创建指针也不启动追踪。 |
 | `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--no-bind] [--open]` | 按需拉起服务，永远忽略 `SITREPD_TASK`，仅显式传 `--task` 时指定 ID，否则总是新建，可选归入项目或关联前置任务，并绑定 `.sitrepd/current.json`。并行任务传 `--no-bind` 与新 `--task` 保留主绑定 |
 | `sitrepd use <task_id> [--actor <名>] [--subtopic <阶段>]` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
@@ -60,8 +88,8 @@ sitrepd privacy apply --workspace .
 项目追踪在最近的 Git 根目录（若不在仓库内则为指定目录）写入 `.sitrepd/config.json`（版本 1，包含 `enabled` 以及可选的 `project`、`port` 和绝对路径 `data_dir`）。每个 worktree 拥有独立的配置与 `.sitrepd/current.json` 绑定，Git 公共目录的 `info/exclude` 会忽略 `/.sitrepd/`。
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
-sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--force]
+sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run] [--force]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
 sitrepd hook session-start --host agy --workspace .. --managed-v1
@@ -78,7 +106,7 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 `sitrepd enable --hooks --agy` 管理 `.agents/hooks.json` 中的 `sitrepd` 条目。Antigravity 从 `.agents` 目录运行 `SessionStart`，`--workspace ..` 在非 Git 目录下也能定位项目根目录。Hook 通过 `injectSteps[0].systemMessage.systemMessage` 返回固定提醒，未启用、已禁用或指针异常时返回 `{}`。由于 `Stop` 注入提醒会强制追加一轮模型调用，Sitrepd 不为此宿主安装 `Stop`。用 `sitrepd doctor --json` 查看 `hooks.agy` 和 `hook_checkpoints.agy` 中唯一的 `session-start` 项。
 
-`sitrepd disable` 会检查显式传入的端点，将 `enabled` 设为 `false`，移除 `.sitrepd/current.json` 并使 Hook 保持静默，同时保留规则、服务与 SQLite 历史。加 `--remove-hooks` 可一并移除托管的 Hook。只有再次执行 `sitrepd enable` 才会重新开启追踪。手动 `start` 和 `use` 仍可绑定任务，但不会开启项目追踪，`untrack` 仅移除绑定。
+`sitrepd disable` 会检查显式传入的端点，将 `enabled` 设为 `false`，移除 `.sitrepd/current.json` 并使 Hook 保持静默，同时保留规则、服务与 SQLite 历史。加 `--remove-hooks` 可一并移除托管的 Hook。可执行 `sitrepd enable` 重新开启追踪。手动 `start` 和 `use` 仍可绑定任务，但不会开启项目追踪，`untrack` 仅移除绑定。
 
 `sitrepd begin --prompt` 始终按顺序读取执行者、目标与下一步三行内容，不能同时传入目标文本、`--actor` 或 `--next`。`begin` 默认采用 `--intent auto`，仅在需要创建任务或校验绑定时按需启动服务，从检查绑定到写入指针，全程持有工作区独占锁。`begin`、`status` 与 `doctor` 按选项逐项解析端点，优先级为 CLI 参数 > `.sitrepd/config.json` > 环境变量 > `.sitrepd/current.json` 绑定 > 默认值。
 

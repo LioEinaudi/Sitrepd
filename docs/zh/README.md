@@ -70,23 +70,64 @@ Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面，可将 Agent 
 
 安装脚本会对照 `SHA256SUMS.txt` 校验下载的压缩包。预编译版本覆盖 macOS（Apple Silicon 和 Intel）、Linux（`x86_64` 和 ARM64）与 Windows（`x86_64`）。
 
-**macOS / Linux**
+`v0.4.0` 是已发布的示例标签，附带 `SHA256SUMS.txt`，不包含 attestation 选项和新的生命周期功能。新版本发布前，如需使用新命令，请从检出的源码构建。
+
+#### 固定版本安装脚本
+
+先下载并检查固定版本脚本，确认无误后再执行。
+
+macOS 与 Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.sh | sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+less install.sh
+sh install.sh --version v0.4.0
 ```
 
-**Windows (PowerShell)**
+Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.ps1 | iex
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Get-Content install.ps1
+.\install.ps1 -Version v0.4.0
 ```
 
-**Homebrew (macOS / Linux)**
+当前仓库中的安装脚本默认安装 `latest`，强制校验 `SHA256SUMS.txt`，并支持 `--verify-attestation` 或 `-VerifyAttestation`。启用该选项后，若 `gh` 不可用或校验失败，脚本会在解压前终止。
+
+#### 不使用安装脚本
+
+在全新目录下载发布归档与同目录的 `SHA256SUMS.txt`，并在解压前校验摘要（以 Linux `x86_64` 为例）。
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  cd "$work"
+  tag=v0.4.0
+  base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
+  archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/SHA256SUMS.txt"
+  awk -v name="*$archive" '$2 == name' SHA256SUMS.txt | sha256sum --check --strict
+  # gh attestation verify "$archive" --repo LioEinaudi/Sitrepd
+  tar -xzf "$archive"
+  "./${archive%.tar.gz}/sitrepd" --help
+)
+```
+
+若目标版本提供构建来源证明，替换 `tag` 并取消 `gh attestation verify` 一行的注释，在解压前验证。
+
+也可用 Homebrew 安装，或在源码目录构建。构建需要 Node.js 22.19+、稳定版 Rust 和 C 编译器。
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
+
+```sh
+npm ci && npm run build
+```
+
+编译产物位于 `rust/target/release/sitrepd`（Windows 为 `sitrepd.exe`）。
 
 安装脚本在 macOS 和 Linux 上默认写入 `~/.local/bin`，在 Windows 上默认写入 `%LOCALAPPDATA%\sitrepd\bin`。如果终端找不到 `sitrepd`，请将安装目录加入 `PATH`。
 
@@ -117,17 +158,28 @@ sitrepd serve --temp --demo --seed
 安装后，在目标仓库中运行以下命令。请确保 Git 可用。
 
 ```sh
-sitrepd install-skill
+sitrepd install-skill --project .
 sitrepd enable --dry-run
-sitrepd enable --project my-app
+sitrepd enable
 sitrepd doctor
 ```
 
-`install-skill` 默认同步三个宿主。`enable` 开启本地追踪，更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏，不启动服务或建单。只接入 Antigravity 时，用 `sitrepd install-skill --agy` 和 `sitrepd enable --agy`。后者加 `--hooks` 可安装会话提醒，Antigravity 仅安装 `SessionStart`。
+`install-skill` 默认同步三个宿主。仅在希望全局安装时省略 `--project .`。`enable` 开启本地追踪，更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏，不启动服务或建单。只接入 Antigravity 时，用 `sitrepd install-skill --project . --agy` 和 `sitrepd enable --agy`。后者加 `--hooks` 可安装会话提醒，Antigravity 仅安装 `SessionStart`。
 
 核对 `doctor` 输出后开启新会话。主 Agent 开始实质工作时调用 `sitrepd begin` 或 `begin_task`，在自动续接前核对目标，并在生成的上报命令中固定任务与执行者。普通问答和闲聊跳过上报。`sitrepd disable` 关闭追踪并保留历史。
 
 [宿主接入说明](./hosts.md)提供各宿主的 MCP 配置，包括 [Antigravity 全局配置示例](../../examples/agy/mcp_config.json)。自动化测试覆盖 Hook 输出和工具发现。Windows 实机上的 `agy mcp list` 已识别示例，[尚未验证真实模型会话](./hosts.md#开发自测范围)。
+
+## 生命周期控制
+
+| 命令 | 作用范围 |
+| --- | --- |
+| `sitrepd untrack` | 仅清理 `.sitrepd/current.json` |
+| `sitrepd disable [--remove-hooks]` | 关闭追踪并清理状态指针，可选移除 hooks |
+| `sitrepd down` | 仅停止经校验的受管守护进程 |
+| `sitrepd uninstall` | 移除项目 hooks、围栏内的指令、Skill、配置与指针。保留其余内容、备份、守护进程、二进制和 SQLite。传入 `--global-skills` 才移除全局 Skill |
+| `sitrepd rollback` | 在变更后哈希匹配时，按最新或指定快照恢复项目文件 |
+| `sitrepd purge-history --confirm` | 停止守护进程后离线删除 `sitrepd.sqlite`、`sitrepd.sqlite-wal` 与 `sitrepd.sqlite-shm`，保留分权令牌 |
 
 ## 工作原理
 

@@ -6,13 +6,41 @@ Both the CLI and the MCP stdio adapter send events to one local HTTP service per
 
 For the built-in adapters and `--generic` setup, see [Host Setup & Agent Workflow](hosts.md). For managed daemon operations, security, and backup procedures, see [Daemon, Security & Storage](operations.md). For wire schemas and HTTP/error codes, see [Event Protocol v1](protocol.md).
 
+## Project-first setup and shared flags
+
+Start project onboarding with `sitrepd install-skill --project .`, `sitrepd enable`, and `sitrepd doctor`. For `install-skill`, `--project .` selects the nearest Git root or the current directory outside Git. Omit it only for a user-wide installation.
+
+`init`, `enable`, `disable`, `install-skill`, and `uninstall` accept `--dry-run` and `--force`. Inspect planned changes with `--dry-run` before forcing.
+
+- Modified Skills or custom fenced instructions raise conflicts.
+- Broken or duplicate fences require manual repair.
+- Optional hooks fall back on ambiguous or modified settings.
+- `--force` backs up and replaces edited Skills or valid fences. For hooks it affects only recognized managed handlers.
+
+## Lifecycle command matrix
+
+| Command | Key options | Behavior |
+| --- | --- | --- |
+| `untrack` | `--workspace`, `--port`, `--data-dir` | Clears `.sitrepd/current.json` only |
+| `disable` | `--dry-run`, `--force`, `--remove-hooks` | Turns tracking off and clears the pointer, with optional hook removal |
+| `down` | `--port <port>`, `--data-dir <dir>` | Stops a verified managed daemon only |
+| `uninstall` | `--workspace <dir>`, `--port <port>`, `--data-dir <dir>`, `--dry-run`, `--force`, `--global-skills` | Removes project hooks, fenced instructions, Skills, config, and pointer. Keeps other content, backups, daemon, binary, and SQLite. Removes global Skills only when `--global-skills` is passed |
+| `rollback` | `--workspace <dir>`, `--list`, `--dry-run`, `--id <id>` | Restores project files only, defaulting to the latest snapshot. Refuses all changes if post-change hashes or expected absence mismatch |
+| `purge-history` | `--confirm`, `--port <port>`, `--data-dir <dir>`, `--dry-run` | Offline only. Requires `--confirm` even with `--dry-run`. Use the same explicit `--port` and `--data-dir` as `down`. Deletes only `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm`, preserving scoped tokens. Never runs automatically |
+
+## Backups and doctor output
+
+Project mutations create snapshots under Git-excluded `.sitrepd/backups/<id>/` with `manifest.json` and raw originals (may contain secrets), paired with ownership hashes in `.sitrepd/managed.json`, using `0700`/`0600` on Unix or private ACL on Windows. Global Skill backups are stored separately under `~/.local/share/sitrepd/skill-backups/` with `managed-skills.json` in the parent directory. Keep both directories private.
+
+In `sitrepd doctor --json`, `security` includes `tokens` (presence only), `permissions`, `git_excluded`, `managed_conflicts` relative paths, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`. Output never includes token values or backup contents.
+
 ## Commands
 
 | Command | Purpose |
 |---|---|
 | `sitrepd up` / `restart` / `status` / `down` | Start a managed daemon or reuse a matching service, restart a verified managed daemon (or start when offline), inspect status with version and build fingerprint notices, or stop only the managed instance. |
-| `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <dir>]` | Sync only the bundled `agent-report` Skill. The default is all three hosts. `--agy` targets `~/.gemini/config/skills/agent-report/SKILL.md`. With `--project <dir>`, Codex, Antigravity and Generic share `.agents/skills/agent-report/SKILL.md`, written and printed once. Globally, Generic shares `~/.agents/skills/agent-report/SKILL.md` with Codex. `start --project <name>` takes a logical project name. |
-| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). `--agents`, `--agy` and `--generic` select `AGENTS.md` once. `--claude` selects `CLAUDE.md`. `--dry-run` previews the edits. `init` never binds a task or enables tracking. |
+| `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <dir>] [--dry-run] [--force]` | Sync only the bundled `agent-report` Skill. The default is all three hosts. `--agy` targets `~/.gemini/config/skills/agent-report/SKILL.md`. With `--project <dir>`, Codex, Antigravity and Generic share `.agents/skills/agent-report/SKILL.md`, written and printed once. Globally, Generic shares `~/.agents/skills/agent-report/SKILL.md` with Codex. `start --project <name>` takes a logical project name. |
+| `sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). `--agents`, `--agy` and `--generic` select `AGENTS.md` once. `--claude` selects `CLAUDE.md`. `--dry-run` previews the edits. `init` never binds a task or enables tracking. |
 | `sitrepd start <text> --next <step> [--task <id>] [--project <name>] [--parent-task <task_id>] [--actor <name>] [--subtopic <stage>] [--no-bind] [--open]` | Start the service on demand, ignore `SITREPD_TASK` and generate a new task ID unless `--task` is given, optionally attach `--project` / `--parent-task`, and bind `.sitrepd/current.json`. Pass `--no-bind` with a new `--task` for parallel tasks. |
 | `sitrepd use <task_id> [--actor <name>] [--subtopic <stage>]` | Bind the workspace pointer `.sitrepd/current.json` to an existing task and remember its `project`. |
 | `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` | Verify the binding against `--port` and `--data-dir` (when given) and remove only the validated `.sitrepd/current.json` pointer; keeps project rules, service data, history, and task state intact. |
@@ -60,8 +88,8 @@ These examples use the default endpoint. For a custom service, pass the same `--
 Project tracking stores opt-in settings in `.sitrepd/config.json` (version 1 with `enabled`, optional `project`, `port`, and absolute `data_dir`) at the nearest Git root, or in the selected directory outside Git. Each worktree maintains its own config and `.sitrepd/current.json` binding, and `/.sitrepd/` is added to the Git common directory `info/exclude`.
 
 ```text
-sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run]
-sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run]
+sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--force]
+sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run] [--force]
 sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
 sitrepd hook session-start --host agy --workspace .. --managed-v1
@@ -78,7 +106,7 @@ Passing only `--generic` to `init`, `enable` or `install-skill` excludes the thr
 
 `sitrepd enable --hooks --agy` manages the `sitrepd` entry in `.agents/hooks.json`. Antigravity runs `SessionStart` from `.agents`, so `--workspace ..` selects the project even outside Git. The hook returns fixed text in `injectSteps[0].systemMessage.systemMessage` or `{}` if tracking is off, unconfigured, or the pointer is invalid. A `Stop` reminder would force another model turn, so Sitrepd omits it. In `sitrepd doctor --json`, check `hooks.agy` and the sole `session-start` entry in `hook_checkpoints.agy`.
 
-`sitrepd disable` checks any supplied endpoint, sets `enabled` to `false`, removes `.sitrepd/current.json`, and silences hooks while leaving instructions, the service, and SQLite history intact. Add `--remove-hooks` to remove the managed entries. Only `sitrepd enable` turns tracking back on. Manual `start` and `use` can still bind a task without enabling tracking, and `untrack` only removes the binding.
+`sitrepd disable` checks any supplied endpoint, sets `enabled` to `false`, removes `.sitrepd/current.json`, and silences hooks while leaving instructions, the service, and SQLite history intact. Add `--remove-hooks` to remove the managed entries. Use `sitrepd enable` to turn tracking back on. Manual `start` and `use` can still bind a task without enabling tracking, and `untrack` only removes the binding.
 
 `sitrepd begin --prompt` always reads three lines for actor, goal, and next step. Omit the positional goal, `--actor`, and `--next` in this mode. `begin` defaults to `--intent auto`, starts the service on demand only to create a task or check an existing binding, and holds a workspace OS lock from check through write. For `begin`, `status`, and `doctor`, each endpoint option resolves in order from CLI flags, `.sitrepd/config.json`, environment variables, `.sitrepd/current.json`, and defaults.
 

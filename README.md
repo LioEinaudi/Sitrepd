@@ -70,23 +70,64 @@ Sitrepd ships as a single Rust executable with an embedded web UI that turns exp
 
 The installers check release archives against `SHA256SUMS.txt`. Prebuilt binaries cover macOS (Apple Silicon and Intel), Linux (`x86_64` and ARM64), and Windows (`x86_64`).
 
-**macOS / Linux**
+`v0.4.0` is a published example tag that includes `SHA256SUMS.txt` and predates the attestation flag and the new lifecycle commands. Build from checked-out source to use the new commands before a new release ships.
+
+#### Pinned installer scripts
+
+Download and inspect the pinned script before running it.
+
+macOS and Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.sh | sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+less install.sh
+sh install.sh --version v0.4.0
 ```
 
-**Windows (PowerShell)**
+Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/LioEinaudi/Sitrepd/main/install.ps1 | iex
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Get-Content install.ps1
+.\install.ps1 -Version v0.4.0
 ```
 
-**Homebrew (macOS / Linux)**
+The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installation stops before extraction if `gh` is unavailable or attestation checks fail.
+
+#### Without an installer script
+
+Download the release archive and adjacent `SHA256SUMS.txt` into a fresh directory and verify checksums before extraction (Linux `x86_64` example).
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  cd "$work"
+  tag=v0.4.0
+  base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
+  archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/SHA256SUMS.txt"
+  awk -v name="*$archive" '$2 == name' SHA256SUMS.txt | sha256sum --check --strict
+  # gh attestation verify "$archive" --repo LioEinaudi/Sitrepd
+  tar -xzf "$archive"
+  "./${archive%.tar.gz}/sitrepd" --help
+)
+```
+
+For an attested release, change `tag` and uncomment the `gh attestation verify` line to verify provenance before extraction.
+
+Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
+
+```sh
+npm ci && npm run build
+```
+
+The compiled binary is written to `rust/target/release/sitrepd` (`sitrepd.exe` on Windows).
 
 The scripts install to `~/.local/bin` on macOS and Linux or `%LOCALAPPDATA%\sitrepd\bin` on Windows by default. If your shell cannot find `sitrepd`, add the install directory to `PATH`.
 
@@ -117,17 +158,28 @@ Use `begin_task` to check the workspace, then pass `task_id` or an explicit `wor
 With Git available, run these commands in your repository after installing the binary.
 
 ```sh
-sitrepd install-skill
+sitrepd install-skill --project .
 sitrepd enable --dry-run
-sitrepd enable --project my-app
+sitrepd enable
 sitrepd doctor
 ```
 
-`install-skill` syncs all three hosts by default. `enable` turns on local tracking and updates `AGENTS.md` and `CLAUDE.md` without starting a service or task. For Antigravity alone, use `sitrepd install-skill --agy` and `sitrepd enable --agy`. Add `--hooks` for optional reminders (`SessionStart` only on Antigravity).
+`install-skill` syncs all three hosts by default. Omit `--project .` only for a user-wide installation. `enable` turns on local tracking and updates `AGENTS.md` and `CLAUDE.md` without starting a service or task. For Antigravity alone, use `sitrepd install-skill --project . --agy` and `sitrepd enable --agy`. Add `--hooks` for optional reminders (`SessionStart` only on Antigravity).
 
 Check `doctor` and open a fresh session. For substantive work, the main agent uses `sitrepd begin` or `begin_task` to check the goal before resuming and pin the task and caller in report commands. Skip routine questions and chat. `sitrepd disable` stops tracking and keeps history.
 
 See [host setup](docs/hosts.md) for MCP examples, including [Antigravity’s global configuration](examples/agy/mcp_config.json). Automated tests cover hook output and tool discovery. On Windows, `agy mcp list` recognized the example. [Live model behavior remains unverified](docs/hosts.md#development-verification-scope).
+
+## Lifecycle controls
+
+| Command | Scope |
+| --- | --- |
+| `sitrepd untrack` | Clears `.sitrepd/current.json` only |
+| `sitrepd disable [--remove-hooks]` | Turns tracking off and clears the pointer, with optional hook removal |
+| `sitrepd down` | Stops a verified managed daemon only |
+| `sitrepd uninstall` | Removes project hooks, fenced instructions, Skills, config, and pointer. Keeps other content, backups, daemon, binary, and SQLite. Add `--global-skills` to opt in to global Skill removal |
+| `sitrepd rollback` | Restores project files from the latest or selected snapshot when post-change hashes match |
+| `sitrepd purge-history --confirm` | Offline deletion of `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm` after `down`, preserving scoped tokens |
 
 ## How It Works
 

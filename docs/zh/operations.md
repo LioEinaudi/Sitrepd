@@ -4,6 +4,100 @@
 
 本文涵盖托管守护进程管理、SSH 隧道访问、升级与指纹校验、本地安全边界、SQLite WAL 存储、停机冷备恢复以及 MCP 传输重试策略。
 
+## 固定版本安装与免脚本试用
+
+`v0.4.0` 是已发布的示例标签，附带 `SHA256SUMS.txt`，不包含 attestation 选项和新的生命周期功能。新版本发布前，如需使用新命令，请从源码构建。
+
+### 固定版本安装脚本
+
+先下载并检查脚本内容，再执行安装。
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+less install.sh
+sh install.sh --version v0.4.0
+```
+
+```powershell
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Get-Content install.ps1
+.\install.ps1 -Version v0.4.0
+```
+
+当前仓库中的安装脚本默认安装 `latest`，强制校验 `SHA256SUMS.txt`，并支持 `--verify-attestation` 或 `-VerifyAttestation`。启用该选项后，若 `gh` 不可用或校验失败，脚本会在解压前报错退出。
+
+### 不使用安装脚本
+
+在全新目录手动下载发布包和同目录 `SHA256SUMS.txt`，解压前校验摘要（以 Linux `x86_64` 为例）。
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  cd "$work"
+  tag=v0.4.0
+  base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
+  archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/SHA256SUMS.txt"
+  awk -v name="*$archive" '$2 == name' SHA256SUMS.txt | sha256sum --check --strict
+  # gh attestation verify "$archive" --repo LioEinaudi/Sitrepd
+  tar -xzf "$archive"
+  "./${archive%.tar.gz}/sitrepd" --help
+)
+```
+
+若目标版本提供构建来源证明，替换 `tag` 并取消 `gh attestation verify` 一行的注释，在解压前验证。
+
+也可用 Homebrew 安装，或在源码目录构建。构建需要 Node.js 22.19+、稳定版 Rust 和 C 编译器。
+
+```sh
+brew install LioEinaudi/tap/sitrepd
+```
+
+```sh
+npm ci && npm run build
+```
+
+构建产物位于 `rust/target/release/sitrepd`（Windows 为 `sitrepd.exe`）。
+
+## 安全恢复与历史清理
+
+先在仓库执行 `sitrepd install-skill --project .` 和 `sitrepd enable`。需要撤除接入时，先用 `sitrepd uninstall --dry-run` 预览。`sitrepd uninstall` 保留服务与历史，仅在指定 `--global-skills` 时移除全局 Skill。
+
+项目变更会在已被 Git 忽略的 `.sitrepd/backups/<id>/` 下写入快照，包含 `manifest.json` 和原始文件（Unix 为 `0700`/`0600`，Windows 为私有 ACL），归属哈希保存在 `.sitrepd/managed.json`。全局 Skill 备份单独存放在 `~/.local/share/sitrepd/skill-backups/`，其父目录保存 `managed-skills.json`。原始文件可能包含密钥，请保持私有。
+
+使用 `sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` 可按最新或指定快照恢复项目文件。当文件内容与操作后的哈希不符或已删除的文件重新出现时，回滚会整体拒绝执行。
+
+历史清理仅支持离线执行，且不会自动触发。先停止受管守护进程，再使用相同的 `--port` 与 `--data-dir` 预览并执行清理。
+
+```sh
+sitrepd down --port <port> --data-dir <dir>
+sitrepd purge-history --confirm --port <port> --data-dir <dir> --dry-run
+sitrepd purge-history --confirm --port <port> --data-dir <dir>
+```
+
+`purge-history` 即使搭配 `--dry-run` 也必须传入 `--confirm`。命令仅删除 `sitrepd.sqlite`、`sitrepd.sqlite-wal` 和 `sitrepd.sqlite-shm`，保留分权令牌。
+
+`sitrepd doctor --json` 在 `security` 下列出 `tokens`（仅表示是否存在）、`permissions`、`git_excluded`、`managed_conflicts` 相对路径、`backups_count`、`read_auth`、`legacy_write_token` 与 `privacy` 字段。输出不包含令牌值或备份内容。
+
+## 仓库安全设置检查清单
+
+建议维护者在 GitHub 中配置以下保护。工作流不会自动修改仓库设置。
+
+- 开启 [Immutable Releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。
+- 为 `v*` 建立标签规则集，仅允许受信任的发布者创建标签，并禁止更新和删除标签。
+- 为 `main` 分支开启必需 PR 审查与 CI 通过保护。
+- 开启 Secret Scanning 与 Push Protection。
+- 开启 Dependabot 告警与安全更新。
+
+## CI 与发布作业说明
+
+- 所有 GitHub Actions 均固定到提交 SHA。
+- CI 通过 `cargo metadata --locked --offline` 检查宿主依赖均来自 `crates.io`，不含漏洞公告扫描。
+- 推送 `v*` 标签后，工作流会先校验 `SHA256SUMS.txt`，再对发布归档与清单执行隔离的 build provenance attestation，发布前再次校验。
+- 发布阶段通过 `gh release create --draft --verify-tag` 分多次 API 请求上传资产，随后执行 `gh release edit --draft=false` 正式发布。
+
 ## 托管守护进程与 SSH 隧道
 
 复用端口前，先按 `Ctrl+C` 停止前台演示进程。 使用自定义服务时，每条命令都传入 `--port` 和 `--data-dir`。`status` 可以回退到工作区指针，`up`、`restart` 和 `down` 不会。
@@ -38,12 +132,12 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 迁移前请先[停机备份](#停机备份与恢复)。只有健康信息与私有 `daemon.json` 中的 PID、端口、数据目录和启动时间全部一致，CLI 才会向旧实例发送关闭请求。
 
-重新运行一键安装脚本（`install.sh` / `install.ps1`）、执行 `brew upgrade sitrepd` 或手动替换新版压缩包，并将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md#准备-mcp-适配器)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`：
+重新运行固定版本安装脚本（`install.sh` / `install.ps1`）、执行 `brew upgrade sitrepd` 或手动替换新版压缩包，并将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md#准备-mcp-适配器)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`：
 
 ```sh
 sitrepd restart
 sitrepd status
-sitrepd install-skill --all
+sitrepd install-skill --project .
 ```
 
 在每个已追踪仓库里运行 `sitrepd init` 更新围栏指令，重启宿主会话并刷新浏览器以加载新版适配器和界面。

@@ -26,7 +26,7 @@ Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace 
 1. Stop writes, shut down the service, and make a [cold backup](operations.md#cold-backup--restore). Close the host’s adapter processes before replacing the executable.
 2. Install the new binary. Run `sitrepd restart` to launch the managed service or `sitrepd serve` to stay in the foreground.
 3. Check `sitrepd status`. Both `up` and `status` display the `version` and `build` reported by `/api/health/full`. The native `build` is a 12-character lowercase hexadecimal SHA-256 fingerprint embedded at compile time. A missing or mismatched value triggers a restart hint.
-4. Update the MCP launch command below, run `sitrepd install-skill --all` and refresh existing instruction blocks with `sitrepd init` in each tracked repository. Start a new host session and refresh any open canvas.
+4. Update the MCP launch command below, run `sitrepd install-skill --project .` and refresh existing instruction blocks with `sitrepd init` in each tracked repository. Start a new host session and refresh any open canvas.
 
 ### Desktop and SSH access
 
@@ -119,15 +119,44 @@ SITREPD_AUTO_START = "1"
 
 ### Install or Sync the `agent-report` Skill
 
-Run this command from any directory to sync the bundled `agent-report` Skill for all three hosts.
+Configure Sitrepd inside each project root so Skills, hooks, and backups stay isolated from user-wide files.
 
 ```sh
-sitrepd install-skill --all
+sitrepd install-skill --project .
+sitrepd enable
+sitrepd doctor
 ```
+
+For `install-skill`, `--project .` selects the nearest Git root or the current directory outside Git. Omit it only for a user-wide installation.
+
+`init`, `enable`, `disable`, `install-skill`, and `uninstall` accept `--dry-run` and `--force`. Inspect planned changes with `--dry-run` before passing `--force`.
+
+#### Conflict handling
+
+Sitrepd records ownership hashes in `.sitrepd/managed.json` to protect customized project files.
+
+- A modified Skill or customized fenced instruction block triggers a conflict and stops automatic overwrites.
+- Broken or duplicate fences require manual repair.
+- Optional hooks fall back when host settings are ambiguous or modified.
+- `--force` backs up and replaces edited Skills or valid fences. For hooks it affects only recognized managed handlers.
+
+#### Local backups and rollback
+
+Project mutations write snapshots under Git-excluded `.sitrepd/backups/<id>/` with `manifest.json` and raw original files. Raw originals may contain secrets, so keep this directory private (`0700`/`0600` on Unix or private ACL on Windows). Global Skill backups remain separate under `~/.local/share/sitrepd/skill-backups/` with `managed-skills.json` in the parent directory.
+
+List snapshots, preview restoration, and roll back project files locally.
+
+```sh
+sitrepd rollback --list
+sitrepd rollback --dry-run
+sitrepd rollback
+```
+
+`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` restores project files only and defaults to the latest snapshot. It refuses the entire rollback when post-change hashes or expected file absence do not match.
 
 - **Host selection** — `sitrepd install-skill` defaults to `--all`. Select one or more hosts with `--claude`, `--codex`, `--agy` or `--generic`.
 - **Project scope** — With `--project <dir>`, Claude Code uses `<dir>/.claude/skills/agent-report/SKILL.md`. Codex CLI, Antigravity and Generic share `<dir>/.agents/skills/agent-report/SKILL.md`. Each path is written and printed once. `sitrepd start --project <name>` takes a logical project name.
-- **Safe updates** — Prints `installed`, `updated`, or `up-to-date` for each target. `install-skill` installs or updates only the same-named `SKILL.md` file. It never modifies other Skills, host configs, or project instructions (`AGENTS.md` / `CLAUDE.md`), and does not start tracking.
+- **Safe updates** — Prints `installed`, `updated`, `up-to-date`, or `conflict` in previews for each target. `install-skill` installs or updates only the same-named `SKILL.md` file. It never modifies other Skills, host configs, or project instructions (`AGENTS.md` / `CLAUDE.md`), and does not start tracking.
 
 | Host | MCP configuration | Global [Skill](../skills/agent-report/SKILL.md) path | Using the Skill |
 |---|---|---|---|
@@ -159,7 +188,7 @@ To verify persistence, submit a test event to an isolated service and read it ba
 
 ## Continuous Tracking & Cross-Agent Handoff
 
-After installing the binary, run `sitrepd install-skill` in your project. Preview edits with `sitrepd enable --dry-run`, run `sitrepd enable`, then check `sitrepd doctor` and start a fresh host session. Only the main agent calls `sitrepd begin` or `begin_task` for substantive work and checks `action`. Skip questions and chat. Agents can miss reports even with [project instructions](../examples/project-instructions.md). Use `untrack` to clear the binding or `disable` to opt out.
+After installing the binary, run `sitrepd install-skill --project .` in your project. Preview edits with `sitrepd enable --dry-run`, run `sitrepd enable`, then check `sitrepd doctor` and start a fresh host session. Only the main agent calls `sitrepd begin` or `begin_task` for substantive work and checks `action`. Skip questions and chat. Agents can miss reports even with [project instructions](../examples/project-instructions.md). Use `untrack` to clear the binding or `disable` to opt out.
 
 If `doctor` reports an `outdated` fence, preview with `sitrepd init --dry-run`. Run `sitrepd init` to refresh just the block or `sitrepd enable` to enable tracking too. For a version or build mismatch, run `sitrepd restart` with the flags from `doctor` to restart the managed service on the same port and data directory.
 
@@ -188,7 +217,7 @@ Check `sitrepd doctor --json`. Claude Code and Codex CLI list `session-start`, `
 ### Initialize Project Instructions (`sitrepd init`)
 
 ```sh
-sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run]
+sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]
 ```
 
 - **Target resolution** — Walks upward from `--workspace <dir>` (or the current directory) to the nearest Git root. If no Git repository is found, uses the selected directory.
@@ -220,7 +249,7 @@ Run each stage separately. The last step disables tracking. The example assumes 
 
 ```sh
 # Optional
-sitrepd install-skill --all
+sitrepd install-skill --project .
 sitrepd enable --dry-run
 sitrepd enable
 ```

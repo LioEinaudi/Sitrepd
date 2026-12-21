@@ -49,3 +49,21 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 原生客户端在发送分权凭证前，会在同一条直连 HTTP/1.1 连接上校验 `GET /api/auth/proof` 且不经过代理或重定向。浏览器配对需经 CLI 明确批准，并将只读标签页同时绑定到 `HttpOnly` `SameSite=Strict` Cookie 与内存中的 `X-Sitrepd-Tab`，因为 Cookie 跨端口共享且单独使用无法读取任务。仅全新启动的 `sitrepd serve --temp --demo --seed` 在填充示例后允许匿名读取并禁用写入。隐私筛查会拒绝识别出的密钥和受限路径且不改写已存储载荷，但启发式规则仍可能漏报密钥。
 
 升级流程与隐私策略详见[运维文档](docs/zh/operations.md#安全与信任边界)。
+
+## User security guidance
+
+### Pinned release verification
+
+Download and inspect pinned installer scripts or release archives alongside `SHA256SUMS.txt` before execution or extraction. Verify manual downloads in a fresh directory with `sha256sum --check --ignore-missing --strict SHA256SUMS.txt`. Current repository installers require checksum verification and support `--verify-attestation` or `-VerifyAttestation`, failing before extraction if `gh` is unavailable or verification fails. For attested releases only, manual downloads can also be checked with `gh attestation verify "$archive" --repo LioEinaudi/Sitrepd`.
+
+### Project-first scope and conflict handling
+
+Start with `sitrepd install-skill --project .`, `sitrepd enable`, and `sitrepd doctor` to keep Skills and hooks scoped to the project root. Omitting `--project` from `install-skill` selects the home directory. Preview edits with `--dry-run` on `init`, `enable`, `disable`, `install-skill`, and `uninstall`. Modified Skills or custom fenced instructions trigger conflicts, broken or duplicate fences require manual repair, optional hooks fall back on ambiguous or modified settings, and `--force` backs up and replaces edited Skills or valid fences. For hooks it affects only recognized managed handlers.
+
+### Backup privacy
+
+Project mutations snapshot under Git-excluded `.sitrepd/backups/<id>/` (`manifest.json` and raw originals) with ownership hashes in `.sitrepd/managed.json`, using `0700`/`0600` on Unix or Windows private ACL. Global Skill backups stay separate under `~/.local/share/sitrepd/skill-backups/` with `managed-skills.json` in the parent directory. Raw originals may contain secrets and must remain private. `doctor --json` reports `security.tokens` presence, `permissions`, `git_excluded`, `managed_conflicts`, `backups_count`, `read_auth`, `legacy_write_token`, and `privacy`, omitting token values and backup contents.
+
+### Rollback and separate history purge
+
+`sitrepd rollback [--workspace <dir>] [--list] [--dry-run] [--id <id>]` restores project files only and refuses all changes when post-change hashes or expected absence mismatch. `uninstall` leaves backups, daemon, binary, and SQLite data intact. Deleting SQLite history is a separate offline step. Stop the managed daemon with `sitrepd down`, then run `sitrepd purge-history --confirm` with the same explicit `--port` and `--data-dir`. `purge-history` requires `--confirm` even with `--dry-run`, deletes only `sitrepd.sqlite`, `sitrepd.sqlite-wal`, and `sitrepd.sqlite-shm`, preserves scoped tokens, and never runs automatically.
