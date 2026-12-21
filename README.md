@@ -205,6 +205,7 @@ Sitrepd runs locally on `127.0.0.1` and separates local authority across `read.t
 | Guide | Covers |
 |---|---|
 | [Host Setup & Agent Workflow](docs/hosts.md) | MCP setup for all three hosts, `install-skill`, `init`, handoff rules, reporting checkpoints, live drill |
+| [Host Capability Matrix](docs/host-matrix.md) | Six hosts, `--generic` verification, and manual stdio setup for OpenCode and `dsh` |
 | [CLI Reference](docs/cli.md) | All commands, server flags & env vars, workspace pointers, task pinning, retries, isolated CLI example |
 | [Canvas Guide & Extensibility](docs/canvas.md) | L1/L2/L3 controls, keyboard shortcuts, stage layout, read cursors, adding read-only modules |
 | [Daemon, Security & Storage](docs/operations.md) | Managed daemon (`up`/`restart`/`down`), SSH tunneling, upgrades, trust boundary, SQLite WAL, cold backup & restore |

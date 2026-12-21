@@ -40,6 +40,8 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 ## 其他宿主（`--generic`）
 
+OpenCode 与 DeepSeek Harness（`dsh`）的手动 stdio 示例、宿主差异和实测范围见[宿主能力矩阵](host-matrix.md)。
+
 Sitrepd 内置四个宿主适配器，分别声明项目指令文件、Skill 路径、MCP 配置方式和可选的 Hook 驱动。默认选择 Codex CLI、Claude Code 和 Antigravity。若其他宿主会读取 `AGENTS.md`，可单独指定 `--generic`。
 
 运行 `sitrepd init --generic` 仅刷新托管指令。要预览并启用项目追踪，请在项目根目录依次运行以下命令。
