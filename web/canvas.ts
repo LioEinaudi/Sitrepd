@@ -82,7 +82,7 @@ export class TreeCanvas {
     const redraw = () => {
       if (this.replay) {
         this.showReplayCursor(this.replay.cursor);
-        if (!this.inspector.hidden) this.center(false);
+        if (!this.inspector.hidden || this.target !== 'manual') this.center(false);
         return;
       }
       this.draw();

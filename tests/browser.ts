@@ -2056,6 +2056,19 @@ test('replay stays within the inclusive prefix across controls, inspection, shor
   await checkReplay(page, 1, 15, true);
   await playPause(page).click();
   await checkReplay(page, 1, 15);
+  await page.setViewportSize({ width: 820, height: 720 });
+  await page.locator('#help').click();
+  const guide = await box(page.locator('#guide'));
+  assert.ok(guide.y >= 0 && guide.bottom <= (await box(page.locator('#transport'))).y);
+  await escape(page);
+  await page.locator('.subtopic-go').first().click();
+  await page.setViewportSize({ width: 400, height: 720 });
+  await page.locator('#canvas-stage[data-layout=compact]').waitFor();
+  const focused = await box(page.locator('.stage-frame').first());
+  assert.ok(focused.x >= -1 && focused.right <= 401);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#canvas-stage[data-layout=desktop]').waitFor();
+  await page.locator('#replay-center').click();
   const range = replayRange(page);
   assert.deepEqual(await range.evaluate((el: HTMLInputElement) => [el.type, el.min, el.step]), ['range', '1', '1']);
   assert.ok(await page.locator('#replay-prev').isDisabled());
@@ -2483,7 +2496,7 @@ test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame 
     await page.locator('#replay').click();
     await playPause(page).click();
     const scrub = size === 5000;
-    await replayRange(page).fill(String(size - (scrub ? 1000 : 80)));
+    await replayRange(page).fill(String(size - (scrub ? 1000 : 100)));
     const result = await page.evaluate(async ({ size, scrub }) => {
       const byId = (id: string) => document.getElementById(id)!;
       const range = byId('replay-range') as HTMLInputElement;
@@ -2529,14 +2542,16 @@ test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame 
         while (range.valueAsNumber < size && performance.now() < end) await wait();
       }
       window.requestAnimationFrame = frame;
+      const reached = range.valueAsNumber;
       const count = samples.length;
       const p95 = samples.sort((a, b) => a - b)[Math.ceil(count * .95) - 1];
       range.value = String(size - 250);
       const final = measure(() => range.dispatchEvent(new Event('change')));
-      return { count, p95, final, maxTiles, maxLinks, maxMarkers, replacements, before, rebuilds: placements() - before };
+      return { count, reached, p95, final, maxTiles, maxLinks, maxMarkers, replacements, before, rebuilds: placements() - before };
     }, { size, scrub });
     t.diagnostic('Chromium ' + size + ' events (ms) ' + JSON.stringify(result));
     assert.ok(result.count >= (scrub ? 30 : 80));
+    if (!scrub) assert.equal(result.reached, size);
     assert.ok(result.before > 0 && result.rebuilds === 0);
     assert.equal(result.replacements, 0);
     assert.ok(result.maxTiles < 120 && result.maxLinks < 200 && result.maxMarkers < 500);

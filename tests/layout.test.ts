@@ -328,6 +328,7 @@ test('a late adopted decision owns its merge and cannot move an earlier method a
 test('回放逐帧往返与独立构建的历史前缀一致，晚到的分支延长原阶段', () => {
   const store = (rows: ReportEvent[]) => rows.map((e, i) => ({ ...e, seq: i + 1, received_at: new Date(i).toISOString() }));
   const method = fixture('demo/method.ndjson');
+  assert.throws(() => createReplayPlan(method.slice(1), 0, false), /Non-contiguous/);
   const update = method[3];
   assert.ok(update.type === 'progress');
   const late = store([

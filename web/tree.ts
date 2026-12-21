@@ -118,6 +118,8 @@ export type EventTree = ReturnType<typeof buildTree>;
 // A legacy decision changes parent when its problem closes, so layout owns
 // the lifetime of this workspace and replaces it across those boundaries.
 export function replayTree(events: StoredEvent[], seen: number, legacyThrough: number) {
+  // All replay arrays use the complete, contiguous receipt stream from #1.
+  if (events.some((event, i) => event.seq !== i + 1)) throw new RangeError('Non-contiguous replay history');
   const tree = mapEvents(events, seen, legacyThrough);
   const ordered = Array.from(tree.nodes.values());
   const closures = ordered.map(node => node.closure);
