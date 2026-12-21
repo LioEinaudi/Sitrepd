@@ -24,6 +24,7 @@ pub use markdown::markdown;
 const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
+const METHOD_WINDOW: usize = 4;
 pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，实际尝试的不同 `method` 用 `--parent` 指向同一 `problem` 或派发节点，实测结果用子节点 `progress` 标记 `adopted` 或 `dropped`。验证后将 `resolve` 挂到成功结果，用 `--ref` 指向原问题并附 `--evidence`。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -647,7 +648,18 @@ impl<'a> History<'a> {
         let mut milestones = Vec::new();
         let mut decisions = Vec::new();
         let mut resolved = Vec::new();
+        let mut linked_methods = HashSet::new();
         for event in self.events {
+            // The nearest method follows explicit parent edges only. A sibling
+            // result or a resolution of the shared problem alone proves nothing.
+            if matches!(string(event, "type"), "progress" | "resolve")
+                && let Some(method) = self
+                    .index
+                    .get(string(event, "event_id"))
+                    .and_then(|p| p.method)
+            {
+                linked_methods.insert(string(method, "event_id"));
+            }
             let name = stage(event);
             let group = groups.entry(name).or_insert_with(
                 || json!({"subtopic":name,"progress_count":0,"resolved_count":0,"latest":""}),
@@ -670,6 +682,24 @@ impl<'a> History<'a> {
                 }
             }
         }
+        let mut unmatched = self.events.iter().rev().filter(|e| {
+            e["type"] == "method"
+                && e["outcome"].is_null()
+                && !linked_methods.contains(string(e, "event_id"))
+        });
+        let mut methods = Vec::new();
+        for event in unmatched.by_ref().take(METHOD_WINDOW) {
+            let mut row = json!({});
+            copy_fields(
+                &mut row,
+                event,
+                &["event_id", "parent_id", "text", "seq", "subagent"],
+            );
+            methods.push(row);
+        }
+        methods.reverse();
+        brief["methods_without_outcome"] = methods.into();
+        brief["omitted_methods_without_outcome"] = unmatched.count().into();
         let selected = recent_indices(&milestones, limit, brief["pending_ask"]["seq"].as_u64());
         let omitted = milestones.len() - selected.len();
         let omitted_dropped = self.dropped.len().saturating_sub(DEAD_ENDS);
@@ -1057,6 +1087,8 @@ mod tests {
             )
         };
         let compact = brief(Mode::Compact(5))?;
+        assert_eq!(compact["methods_without_outcome"], json!([]));
+        assert_eq!(compact["omitted_methods_without_outcome"], 0);
         assert_eq!(ids(&compact["recent"]), ["r2", "fix"]);
         assert_eq!(compact["key_decisions"], json!([]));
         assert_eq!(ids(&compact["resolved_problems"]), ["fix"]);
@@ -1107,6 +1139,14 @@ mod tests {
             None,
         )?;
         assert_eq!(ids(&brief["active_subagents"]), ["active"]);
+        assert_eq!(
+            ids(&brief["methods_without_outcome"]),
+            ["unmarked", "active"]
+        );
+        assert_eq!(
+            brief["methods_without_outcome"][1]["subagent"],
+            "investigate"
+        );
         assert_eq!(ids(&brief["recent"]), ["used"]);
         assert_eq!(ids(&brief["dropped"]), ["discarded"]);
         assert_eq!(brief["stage_summary"][0]["progress_count"], 1);
@@ -1142,6 +1182,41 @@ mod tests {
         let second = history.entry(&events[8], None);
         assert_eq!(ids(&second["context"]), ["p", "b"]);
         assert_eq!(second["reference"]["event_id"], "other");
+    }
+
+    #[test]
+    fn linked_results_only_clear_their_own_method() -> Result<()> {
+        let events = [
+            json!({"seq":1,"type":"problem","event_id":"p"}),
+            json!({"seq":2,"type":"method","event_id":"a","parent_id":"p","text":"Batch"}),
+            json!({"seq":3,"type":"method","event_id":"b","parent_id":"p"}),
+            json!({"seq":4,"type":"decision","event_id":"d","parent_id":"b"}),
+            json!({"seq":5,"type":"progress","event_id":"r","parent_id":"d"}),
+            json!({"seq":6,"type":"method","event_id":"c","parent_id":"p"}),
+            json!({"seq":7,"type":"resolve","event_id":"fix","parent_id":"c","ref":"p"}),
+            json!({"seq":8,"type":"problem","event_id":"new","parent_id":"a"}),
+            json!({"seq":9,"type":"progress","event_id":"other","parent_id":"new"}),
+        ];
+        let brief = build(
+            &json!({"task_id":"graph","status":"running","events":events}),
+            "http://localhost",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Compact(1),
+            None,
+        )?;
+        assert_eq!(
+            brief["methods_without_outcome"],
+            json!([
+                {"event_id":"a","parent_id":"p","text":"Batch","seq":2}
+            ])
+        );
+        assert_eq!(brief["omitted_methods_without_outcome"], 0);
+        assert_eq!(brief["stage_summary"][0]["progress_count"], 1);
+        assert_eq!(brief["key_decisions"], json!([]));
+        assert!(markdown(&brief).contains("#2 `a` · parent_id=`p` Batch"));
+        Ok(())
     }
 
     #[test]

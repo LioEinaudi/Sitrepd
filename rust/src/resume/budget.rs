@@ -66,6 +66,15 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
     if !ask.is_null() {
         brief["pending_ask"] = preview(&ask);
     }
+    // Reserve all four method identities before adding historical sections.
+    // Only their text can shrink, never their branch, seq, ID or parent.
+    let methods = brief["methods_without_outcome"].take();
+    brief["methods_without_outcome"] = array(&methods).iter().map(preview).collect();
+    if !fits(brief) {
+        for method in brief["methods_without_outcome"].as_array_mut().unwrap() {
+            clip(method, "text", 40);
+        }
+    }
     // Escaped control characters can expand a valid 1000-unit field sixfold.
     for field in ["next", "goal"] {
         if !fits(brief) {
@@ -86,6 +95,15 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
     }
     if !ask.is_null() {
         restore(brief, |b| &mut b["pending_ask"], ask);
+    }
+    for (i, method) in array(&methods).iter().enumerate().rev() {
+        if brief["methods_without_outcome"][i] != *method {
+            restore(
+                brief,
+                |b| &mut b["methods_without_outcome"][i],
+                method.clone(),
+            );
+        }
     }
     for (key, _, rows) in primary {
         let kept = array(&brief[key]).len();
@@ -235,6 +253,46 @@ mod tests {
                 array(&brief[key]).len() as u64 + brief[count].as_u64().unwrap(),
                 total
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unmatched_methods_keep_their_ids_and_branch_under_budget_pressure() -> Result<()> {
+        let parent = "p".repeat(128);
+        let mut events = vec![json!({"seq":1,"event_id":parent,"type":"problem"})];
+        for seq in 2..=7 {
+            events.push(json!({
+                "seq":seq,"event_id":format!("m{seq}"),"parent_id":parent,"type":"method",
+                "text":format!("Trial {seq} ```{}", "\u{1}".repeat(980)), "subagent":"test[branch]"
+            }));
+        }
+        let brief = compact(&json!({"task_id":"trials","status":"running","events":events}))?;
+        assert!(fits(&brief));
+        assert!(brief["notice"].is_string());
+        assert_eq!(brief["omitted_methods_without_outcome"], 2);
+        assert_eq!(brief["recent"], json!([]));
+        assert_eq!(brief["omitted_adopted"], 0);
+        assert_eq!(brief["stage_summary"][0]["progress_count"], 0);
+        let methods = array(&brief["methods_without_outcome"]);
+        assert_eq!(methods.len(), 4);
+        let text = markdown(&brief);
+        assert_eq!(text.matches("```").count(), 2);
+        assert!(text.contains("已省略 2 条未记录结果的方法"));
+        for (seq, row) in (4..=7).zip(methods) {
+            assert_eq!(row["seq"], seq);
+            assert_eq!(row["event_id"], format!("m{seq}"));
+            assert_eq!(row["parent_id"], parent);
+            assert_eq!(row["subagent"], "test[branch]");
+            assert!(
+                row["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("Trial {seq}"))
+            );
+            assert!(text.contains(&format!(
+                "#{seq} `m{seq}` · parent_id=`{parent}` 【test\\[branch\\]】 Trial {seq}"
+            )));
         }
         Ok(())
     }
