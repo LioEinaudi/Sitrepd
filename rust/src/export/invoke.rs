@@ -28,7 +28,7 @@ pub type ProgressSink = tokio::sync::mpsc::Sender<&'static str>;
 pub(super) struct Program {
     pub path: PathBuf,
     pub status: VisualizerStatus,
-    digest: Option<String>,
+    approval: Option<(&'static str, String)>,
 }
 
 impl Program {
@@ -49,16 +49,16 @@ impl Program {
                 .find(|path| validate_path(path, data_dir).is_ok() && path.is_file())
                 .unwrap_or_else(|| PathBuf::from(filename))
         };
-        let mut digest = None;
+        let mut approval = None;
         let status = match spec.isolation {
             IsolationRequirements::PreviewOnly(reason) => PreviewOnly(reason),
-            IsolationRequirements::ApprovedNative if !path.is_absolute() || !path.is_file() => {
+            IsolationRequirements::ApprovedNative(_) if !path.is_absolute() || !path.is_file() => {
                 Unavailable("Native executable not found")
             }
-            IsolationRequirements::ApprovedNative => {
-                let hash = native_digest(&path)?;
-                if approved(&hash) {
-                    digest = Some(hash);
+            IsolationRequirements::ApprovedNative(key) => {
+                let hash = NativeImage::open(&path)?.digest()?;
+                if approved(key, &hash) {
+                    approval = Some((key, hash));
                     Ready
                 } else {
                     PreviewOnly("Requires an approved tool-isolated native build")
@@ -68,25 +68,26 @@ impl Program {
         Ok(Self {
             path,
             status,
-            digest,
+            approval,
         })
     }
 
-    pub fn verify(&self, data_dir: &Path) -> Result<(), ExportError> {
+    pub fn verify(&self, data_dir: &Path) -> Result<NativeImage, ExportError> {
         if matches!(self.status, VisualizerStatus::Unavailable(_)) {
             return Err(AgentUnavailable);
         }
-        let pin = self.digest.as_deref().ok_or(IsolationUnsupported)?;
+        let (key, pin) = self.approval.as_ref().ok_or(IsolationUnsupported)?;
         validate_path(&self.path, data_dir)?;
-        if !approved(pin) || native_digest(&self.path)? != pin {
+        let image = NativeImage::open(&self.path)?;
+        if !approved(key, pin) || image.digest()? != *pin {
             return Err(IsolationUnsupported);
         }
-        Ok(())
+        Ok(image)
     }
 }
 
-fn approved(digest: &str) -> bool {
-    std::env::var("SITREPD_VISUALIZER_SHA256").is_ok_and(|pin| pin.eq_ignore_ascii_case(digest))
+fn approved(key: &str, digest: &str) -> bool {
+    std::env::var(key).is_ok_and(|pin| pin.eq_ignore_ascii_case(digest))
 }
 
 fn validate_path(path: &Path, data_dir: &Path) -> Result<(), ExportError> {
@@ -145,42 +146,109 @@ fn validate_path(path: &Path, data_dir: &Path) -> Result<(), ExportError> {
     Ok(())
 }
 
-fn native_digest(path: &Path) -> Result<String, ExportError> {
-    use std::io::{Read, Seek};
-    let metadata = workspace::entry(path)
-        .map_err(|_| IsolationUnsupported)?
-        .ok_or(AgentUnavailable)?;
-    if !metadata.is_file() || !workspace::single_file(path, &metadata).unwrap_or(false) {
-        return Err(IsolationUnsupported);
+pub(super) struct NativeImage {
+    path: PathBuf,
+    handle: fs::File,
+    #[cfg(windows)]
+    _directories: Vec<fs::File>,
+}
+
+impl NativeImage {
+    fn open(path: &Path) -> Result<Self, ExportError> {
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        let directories = {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            use windows_sys::Win32::Storage::FileSystem::*;
+            opts.share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+            let mut parents = Vec::new();
+            for dir in path
+                .ancestors()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                let handle = fs::OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(dir)
+                    .map_err(|_| IsolationUnsupported)?;
+                let meta = handle.metadata().map_err(|_| IsolationUnsupported)?;
+                if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(IsolationUnsupported);
+                }
+                parents.push(handle);
+            }
+            parents
+        };
+        let handle = opts.open(path).map_err(|_| AgentUnavailable)?;
+        let image = Self {
+            path: path.to_owned(),
+            handle,
+            #[cfg(windows)]
+            _directories: directories,
+        };
+        image.check_identity()?;
+        Ok(image)
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
+
+    fn check_identity(&self) -> Result<(), ExportError> {
+        let path = &self.path;
+        let metadata = workspace::entry(path)
+            .map_err(|_| IsolationUnsupported)?
+            .ok_or(AgentUnavailable)?;
+        let opened = workspace::handle_identity(&self.handle).map_err(|_| IsolationUnsupported)?;
+        if !metadata.is_file()
+            || opened.2 != 1
+            || workspace::file_identity(path, &metadata).map_err(|_| IsolationUnsupported)?
+                != opened
+        {
             return Err(IsolationUnsupported);
         }
+        Ok(())
     }
-    let mut file = fs::File::open(path).map_err(|_| AgentUnavailable)?;
-    let mut magic = [0; 4];
-    file.read_exact(&mut magic)
-        .map_err(|_| IsolationUnsupported)?;
-    let native = if cfg!(windows) {
-        magic.starts_with(b"MZ")
-    } else if cfg!(target_os = "macos") {
-        matches!(
-            u32::from_be_bytes(magic),
-            0xcffaedfe | 0xfeedfacf | 0xcafebabe | 0xcafebabf
-        )
-    } else {
-        magic == *b"\x7fELF"
-    };
-    if !native {
-        return Err(IsolationUnsupported);
+
+    fn digest(&self) -> Result<String, ExportError> {
+        use std::io::{Read, Seek};
+        let mut file = &self.handle;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let metadata = file.metadata().map_err(|_| AgentUnavailable)?;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return Err(IsolationUnsupported);
+            }
+        }
+        let mut magic = [0; 4];
+        file.read_exact(&mut magic)
+            .map_err(|_| IsolationUnsupported)?;
+        let native = if cfg!(windows) {
+            magic.starts_with(b"MZ")
+        } else if cfg!(target_os = "macos") {
+            matches!(
+                u32::from_be_bytes(magic),
+                0xcffaedfe | 0xfeedfacf | 0xcafebabe | 0xcafebabf
+            )
+        } else {
+            magic == *b"\x7fELF"
+        };
+        if !native {
+            return Err(IsolationUnsupported);
+        }
+        file.rewind().map_err(|_| AgentUnavailable)?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).map_err(|_| AgentUnavailable)?;
+        Ok(format!("{:x}", hash.finalize()))
     }
-    file.rewind().map_err(|_| AgentUnavailable)?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).map_err(|_| AgentUnavailable)?;
-    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn private_dir(forbidden: &[PathBuf]) -> anyhow::Result<tempfile::TempDir> {
@@ -204,10 +272,23 @@ fn private_dir(forbidden: &[PathBuf]) -> anyhow::Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-fn isolated_command(program: &Path, args: &[OsString], cwd: &Path) -> Result<Command, ExportError> {
+fn isolated_command(
+    image: &NativeImage,
+    args: &[OsString],
+    cwd: &Path,
+) -> Result<Command, ExportError> {
+    let program = &image.path;
     if !program.is_absolute() {
         return Err(IsolationUnsupported);
     }
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let mut cmd = Command::new(format!("/proc/self/fd/{}", image.handle.as_raw_fd()));
+        cmd.as_std_mut().arg0(program);
+        cmd
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut command = Command::new(program);
     command
         .args(args)
@@ -258,7 +339,7 @@ async fn exchange(child: &mut Child, request: &str) -> Result<Vec<u8>, ExportErr
 }
 
 pub(super) async fn execute(
-    program: &Path,
+    program: &NativeImage,
     args: &[OsString],
     stdin: &str,
     timeout: Duration,
@@ -271,9 +352,9 @@ pub(super) async fn execute(
     }
     let deadline = Instant::now() + timeout;
     let dir = private_dir(forbidden).map_err(|_| IsolationUnsupported)?;
-    let mut child = isolated_command(program, args, dir.path())?
-        .spawn()
-        .map_err(|_| SpawnFailed)?;
+    let mut command = isolated_command(program, args, dir.path())?;
+    program.check_identity()?;
+    let mut child = command.spawn().map_err(|_| SpawnFailed)?;
     let tree = match supervise(&child) {
         Ok(tree) => tree,
         Err(e) => {
@@ -475,7 +556,7 @@ mod tests {
             return;
         }
 
-        let native = std::env::current_exe().unwrap();
+        let native = NativeImage::open(&std::env::current_exe().unwrap()).unwrap();
         let args = [
             "--exact",
             "export::invoke::tests::isolated_environment_and_live_cancellation",

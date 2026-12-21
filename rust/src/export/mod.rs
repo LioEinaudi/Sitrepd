@@ -204,7 +204,33 @@ impl TaskSnapshot {
     }
 }
 
+pub type VisualizeError = ExportError;
+
 impl PreparedVisualization {
+    pub async fn run(
+        self,
+        output: OutputOptions,
+        cancel: Cancellation,
+        progress: ProgressSink,
+    ) -> Result<Artifact, VisualizeError> {
+        let format = self.format.extension();
+        let destination = Destination::check(&output, format, self.guard.data_dir())?;
+        let response = self.invoke(cancel.clone(), progress.clone()).await?;
+        let _ = progress.try_send("validating");
+        let view = envelope::validate(&response, self.document.nodes.iter().map(|n| n.info.seq))?;
+        let encoded = self.document.visualize(view, self.format)?;
+        self.guard.verify().await?;
+        if *cancel.borrow() || cancel.has_changed().is_err() {
+            return Err(ExportError::Cancelled);
+        }
+        destination.publish(encoded.as_bytes())?;
+        let _ = progress.try_send("published");
+        Ok(Artifact {
+            bytes: encoded.len(),
+            format,
+        })
+    }
+
     pub fn preview(&self) -> Preview {
         self.preview.clone()
     }
@@ -219,10 +245,10 @@ impl PreparedVisualization {
         progress: ProgressSink,
     ) -> Result<Vec<u8>, ExportError> {
         let invocation = self.preview.invocation.as_ref().unwrap();
+        let image = self.program.verify(self.guard.data_dir())?;
         self.guard.verify().await?;
-        self.program.verify(self.guard.data_dir())?;
         invoke::execute(
-            &self.program.path,
+            &image,
             &self.args,
             &invocation.stdin,
             Duration::from_secs(invocation.timeout),
@@ -391,8 +417,10 @@ impl Preview {
 }
 
 fn options(command: &str, args: &[String]) -> Result<Args, ExportError> {
-    let _ = command;
-    let values = ["task", "workspace", "port", "data-dir", "format", "out"];
+    let mut values = vec!["task", "workspace", "port", "data-dir", "format", "out"];
+    if command == "visualize" {
+        values.extend(["agent", "command", "prompt", "timeout"]);
+    }
     let opts = Args::parse_repeatable(
         args,
         &values,
@@ -404,6 +432,42 @@ fn options(command: &str, args: &[String]) -> Result<Args, ExportError> {
         return Err(ExportError::InvalidSelection);
     }
     Ok(opts)
+}
+
+impl VisualizeRequest {
+    fn parse(opts: &Args) -> Result<Self, ExportError> {
+        let format = match opts.get("format") {
+            Some("html") => VisualFormat::Html,
+            Some("md") => VisualFormat::Md,
+            _ => return Err(ExportError::AgentOptions),
+        };
+        Ok(Self {
+            agent: opts.get("agent").ok_or(ExportError::AgentOptions)?.into(),
+            command: opts.get("command").map(PathBuf::from),
+            prompt: opts.get("prompt").map(str::to_owned),
+            timeout: opts
+                .get("timeout")
+                .unwrap_or("180")
+                .parse()
+                .map_err(|_| ExportError::AgentOptions)?,
+            format,
+        })
+    }
+}
+
+async fn visualize(
+    prepared: PreparedVisualization,
+    output: OutputOptions,
+) -> Result<Artifact, ExportError> {
+    let (cancel, token) = tokio::sync::watch::channel(false);
+    let (progress, _events) = tokio::sync::mpsc::channel(4);
+    let signal = tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = cancel.send(true);
+    });
+    let result = prepared.run(output, token, progress).await;
+    signal.abort();
+    result
 }
 
 pub async fn run(command: &str, args: &[String]) -> Result<(), ExportError> {
@@ -425,6 +489,21 @@ pub async fn run(command: &str, args: &[String]) -> Result<(), ExportError> {
     })
     .await?;
     let plan = snapshot.select(&selection)?;
+    if command == "visualize" {
+        let prepared = snapshot.prepare_visualization(&plan, VisualizeRequest::parse(&opts)?)?;
+        if preview {
+            println!(
+                "{}",
+                serde_json::json!(prepared.preview_for(output.as_ref())?)
+            );
+        } else {
+            println!(
+                "{}",
+                serde_json::json!(visualize(prepared, output.unwrap()).await?)
+            );
+        }
+        return Ok(());
+    }
     let format = match opts.get("format").unwrap_or("json") {
         "json" => ExportFormat::Json,
         "md" => ExportFormat::Md,

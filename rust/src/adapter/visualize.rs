@@ -52,7 +52,7 @@ pub enum OutputProtocol {
 
 #[derive(Clone, Copy)]
 pub enum IsolationRequirements {
-    ApprovedNative,
+    ApprovedNative(&'static str),
     PreviewOnly(&'static str),
 }
 
@@ -118,7 +118,7 @@ impl VisualizeDriver for HostId {
                     INSTRUCTION,
                 ],
                 SystemPrompt,
-                ApprovedNative,
+                ApprovedNative("SITREPD_CLAUDE_VISUALIZER_SHA256"),
             ),
             HostId::Codex => (
                 &[
@@ -149,7 +149,7 @@ impl VisualizeDriver for HostId {
                 StreamJson,
                 PreviewOnly("Tool isolation is unverified"),
             ),
-            HostId::Generic => (&[], Prefixed, ApprovedNative),
+            HostId::Generic => (&[], Prefixed, ApprovedNative("SITREPD_VISUALIZER_SHA256")),
         };
         Ok(InvocationSpec {
             program: self.name(),

@@ -63,9 +63,7 @@ pub(super) struct Guard {
 }
 
 fn restrictions(root: &Path) -> Result<Option<Privacy>, ExportError> {
-    Ok(project::read(root)
-        .map_err(|_| PrivacyBlocked)?
-        .and_then(|c| c.privacy))
+    project::export_privacy(root).map_err(|_| PrivacyBlocked)
 }
 
 impl Guard {
@@ -206,6 +204,19 @@ mod tests {
         let b = snapshot.prepare_export(&typed, ExportFormat::Json).unwrap();
         assert_eq!(json!(a.preview()), json!(b.preview()));
         assert_eq!(a.encoded, b.encoded);
+        let request = || crate::export::VisualizeRequest {
+            agent: "codex".into(),
+            command: None,
+            format: crate::export::VisualFormat::Html,
+            prompt: None,
+            timeout: 180,
+        };
+        let a = snapshot.prepare_visualization(&cli, request()).unwrap();
+        let b = snapshot.prepare_visualization(&typed, request()).unwrap();
+        assert_eq!(json!(a.preview()), json!(b.preview()));
+        let input = &a.preview().invocation.unwrap().stdin;
+        assert!(!input.contains("safe") && !input.contains("e07"));
+        assert!(input.contains("\"ref_seq\":3") && input.contains("\"parent_seq\":6"));
         assert!(matches!(
             fixture().prepare_export(&typed, ExportFormat::Json),
             Err(ExportError::StalePlan)

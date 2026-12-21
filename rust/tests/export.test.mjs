@@ -191,6 +191,12 @@ test('historical Minimal data, malformed policy and tighter restrictions fail cl
   }));
   events[6].evidence = '🧭';
   await reject(args, /EXPORT_PRIVACY_BLOCKED/);
+  for (const privacy of [null, { policy: 'minimal', allow_files: null }]) {
+    await writeFile(join(root, '.sitrepd/config.json'), JSON.stringify({
+      v: 1, enabled: true, project: 'local', privacy,
+    }));
+    await reject(args, /EXPORT_PRIVACY_BLOCKED/);
+  }
   assert.equal(await readFile(destination, 'utf8'), 'original');
 });
 

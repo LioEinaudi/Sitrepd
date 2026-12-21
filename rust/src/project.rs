@@ -75,6 +75,20 @@ pub fn read(root: &Path) -> Result<Option<Config>> {
 // The editor can repair an incomplete preference or disable tracking.
 // Operational callers always use read() and require a usable policy key.
 fn read_settings(root: &Path) -> Result<Option<Config>> {
+    read_settings_checked(root, false)
+}
+
+/// Export cannot interpret an explicit null or a positional array as an
+/// omitted restriction. Validate the original bytes from the same read.
+pub(crate) fn export_privacy(root: &Path) -> Result<Option<Privacy>> {
+    let Some(config) = read_settings_checked(root, true)? else {
+        return Ok(None);
+    };
+    ensure!(!config.enabled || config.privacy.is_none() || config.project.is_some());
+    Ok(config.privacy)
+}
+
+fn read_settings_checked(root: &Path, strict: bool) -> Result<Option<Config>> {
     let Some(directory) = workspace::entry(&root.join(".sitrepd"))? else {
         return Ok(None);
     };
@@ -87,10 +101,18 @@ fn read_settings(root: &Path) -> Result<Option<Config>> {
         workspace::single_file(&path, &info)? && info.len() <= 65536,
         "Unsafe .sitrepd/config.json"
     );
-    let config: Config = serde_json::from_slice(&fs::read(path)?).ok().context(
+    let bytes = fs::read(path)?;
+    let config: Config = serde_json::from_slice(&bytes).ok().context(
         "Invalid .sitrepd/config.json. Check the configuration before running sitrepd enable.",
     )?;
     config.validate()?;
+    if strict {
+        let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+        ensure!(
+            json.is_object()
+                && json.get("privacy") == serde_json::to_value(&config)?.get("privacy")
+        );
+    }
     Ok(Some(config))
 }
 
