@@ -407,6 +407,7 @@ pub(crate) struct Updated {
     pub receipt: Value,
     // Local synchronization can fail after the server accepted the event.
     pub delivery: DeliveryOutcome,
+    sync_warning: &'static str,
 }
 
 /// Resolve one semantic update on an already selected service. Both adapters
@@ -500,6 +501,10 @@ pub(crate) async fn update(
     Ok(Updated {
         receipt,
         delivery: DeliveryOutcome::confirmed(sync_error.is_some()),
+        sync_warning: match sync_error {
+            Some(e) if e.to_string().contains("符号链接") => "不允许使用符号链接。",
+            _ => "请检查工作区绑定和权限。",
+        },
     })
 }
 
@@ -649,7 +654,7 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         let dir = workspace::tracking_root(ws)?;
         let result = update(&client, raw.take(), binding, Some(&dir), &health).await?;
         if result.delivery == DeliveryOutcome::ConfirmedWithWarning {
-            eprintln!("简报已送达，工作区阶段未同步。");
+            eprintln!("简报已送达，工作区阶段未同步。{}", result.sync_warning);
         }
         result.receipt
     };
