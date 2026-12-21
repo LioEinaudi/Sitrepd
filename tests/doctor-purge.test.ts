@@ -45,19 +45,19 @@ test('doctor reports private token metadata, Git exclusions, conflicts and backu
   await cli('install-skill', '--project', '.', '--codex');
   const skill = '.agents/skills/agent-report/SKILL.md';
   const hook = '.codex/hooks.json';
-  const secret = randomBytes(16).toString('hex');
-  await writeFile(join(cwd, skill), 'Cookie: ' + secret);
+  const canary = randomBytes(16).toString('hex');
+  await writeFile(join(cwd, skill), 'Cookie: ' + canary);
   await cli('install-skill', '--project', '.', '--codex', '--force');
   await writeFile(join(cwd, skill), 'Customized skill');
   await writeFile(join(cwd, 'AGENTS.md'), '<!-- sitrepd:begin -->\nBroken fence');
-  await writeFile(join(cwd, hook), '{ "secret": "' + secret + '"');
+  await writeFile(join(cwd, hook), '{ "secret": "' + canary + '"');
   const backups = await readdir(join(cwd, '.sitrepd/backups'));
   assert.ok(backups.length > 0);
   const service = await startService({ port, dataDir });
   try {
     const legacy = randomBytes(32).toString('hex');
     await writeFile(join(dataDir, 'write.token'), legacy, { mode: 0o600 });
-    const blocked = [secret, legacy, ...scopes.map(s => readToken(dataDir, s))];
+    const blocked = [canary, legacy, ...scopes.map(s => readToken(dataDir, s))];
     for (const flags of [[], ['--json']]) {
       const { stdout, stderr } = await cli('doctor', ...flags);
       for (const key of ['permissions', 'tokens', 'legacy_write_token', 'git_excluded',
@@ -82,10 +82,10 @@ test('doctor reports private token metadata, Git exclusions, conflicts and backu
     assert.partialDeepStrictEqual((await doctor()).permissions, { data_dir: 'warning', read: 'warning' });
   }
   const config = join(cwd, '.sitrepd/config.json');
-  await writeFile(config, JSON.stringify({ v: 1, enabled: true, project: 'Cookie: ' + secret }));
+  await writeFile(config, JSON.stringify({ v: 1, enabled: true, project: 'Cookie: ' + canary }));
   for (const flags of [[], ['--json']]) {
     await assert.rejects(cli('doctor', ...flags), (error: { stdout: string; stderr: string }) =>
-      !(error.stdout + error.stderr).includes(secret) && /withheld/.test(error.stderr));
+      !(error.stdout + error.stderr).includes(canary) && /withheld/.test(error.stderr));
   }
 });
 
