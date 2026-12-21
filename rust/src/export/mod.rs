@@ -1,6 +1,8 @@
 //! Shared, explicit selection and publication for the CLI and in-process consumers.
 mod context;
+mod render;
 mod selection;
+mod source;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ExportError {
@@ -12,4 +14,12 @@ pub(crate) enum ExportError {
     TooLarge,
     #[error("EXPORT_INVALID_SNAPSHOT")]
     InvalidSnapshot,
+    #[error("TASK_REQUIRED")]
+    TaskRequired,
+    #[error("EXPORT_SERVICE_UNAVAILABLE")]
+    ServiceUnavailable,
+    #[error("EXPORT_PRIVACY_BLOCKED")]
+    PrivacyBlocked,
+    #[error("EXPORT_STALE_PLAN")]
+    StalePlan,
 }

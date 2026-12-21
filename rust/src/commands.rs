@@ -108,7 +108,7 @@ async fn online(client: &Client) -> Result<()> {
     Ok(())
 }
 
-fn pinned(explicit: Option<&str>, start: bool) -> Result<Option<String>> {
+pub(crate) fn pinned(explicit: Option<&str>, start: bool) -> Result<Option<String>> {
     if let Some(id) = explicit {
         ensure!(valid_id(id), "无效的 task_id。");
         return Ok(Some(id.into()));
