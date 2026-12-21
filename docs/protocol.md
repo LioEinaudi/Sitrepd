@@ -243,7 +243,7 @@ Use `error.code` for control flow. The wording and language of `error.message` c
 | `DISABLED`, `MISSING_BINDING`, `BINDING_CHANGED`, `ENDPOINT_MISMATCH` | Check tracking, the expected task ID, and the port and data directory configured for the project, pointer and adapter. Never guess another task. |
 | `REQUIRES_TERMINAL` | The bound task must end before a `follow-up`. |
 | `SERVICE_OFFLINE`, `SERVICE_UNAVAILABLE`, `INVALID_RESPONSE`, `READ_FAILED` | Verify service health and the configured endpoint. Reads never start a daemon. |
-| `OUTBOX_FULL` | With `queued=false`, check `error.queue_code` for updates or the top-level `queue_code` for `begin` and `begin_task`. Existing entries are preserved. Run `sitrepd flush` and verify task history. |
+| `OUTBOX_FULL` | With `queued=false`, check `error.queue_code` for updates or the top-level `queue_code` for `begin` and `begin_task`. MCP `begin_task` also copies this field into `error.queue_code`. Existing entries are preserved. Run `sitrepd flush` and verify task history. |
 | `DELIVERY_UNCONFIRMED` | Tell the host that delivery is uncertain. `report_update` returns `task_id`, `event_id`, and `base_version` inside `error`. `begin_task` returns them at the top level. Check `get_task` before retrying with the same identity and payload. |
 | `UNKNOWN_TOOL` | Check the tool name against the `tools/list` response. |
 

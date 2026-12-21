@@ -233,7 +233,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | DISABLED、MISSING_BINDING、BINDING_CHANGED、ENDPOINT_MISMATCH | 核对追踪开关、预期任务 ID，以及项目、指针与适配器指定的端口和数据目录。不要猜测其他任务。 |
 | REQUIRES_TERMINAL | 只有绑定任务已结束时才可用 `follow-up`。 |
 | SERVICE_OFFLINE、SERVICE_UNAVAILABLE、INVALID_RESPONSE、READ_FAILED | 核实服务健康状态和端点配置。只读操作不会拉起服务。 |
-| OUTBOX_FULL | 队列已满时 `queued=false`，更新操作在 `error.queue_code`、`begin` 和 `begin_task` 在顶层 `queue_code` 返回此码。已有记录保留。使用 `sitrepd flush` 处理队列并核对任务历史。 |
+| OUTBOX_FULL | 队列已满时 `queued=false`。更新操作在 `error.queue_code` 返回此码，`begin` 和 `begin_task` 在顶层 `queue_code` 返回此码。MCP `begin_task` 还会将其复制到 `error.queue_code`。已有记录保留。使用 `sitrepd flush` 处理队列并核对任务历史。 |
 | DELIVERY_UNCONFIRMED | 向宿主说明送达尚未确认。`report_update` 在 `error` 内返回 `task_id`、`event_id`、`base_version`，`begin_task` 在顶层返回这些字段。先通过 `get_task` 核实，再按原身份和载荷重试。 |
 | UNKNOWN_TOOL | 对照 `tools/list` 的响应核对工具名。 |
 

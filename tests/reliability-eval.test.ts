@@ -456,6 +456,17 @@ async function restartAndDrift(t: TestContext) {
     }
   }
   assert.equal((await doctor()).delivery.blocked_count, 4);
+
+  // A main phase change invalidates the replay precondition even for a
+  // branch. The old report must not be silently attached to the new phase.
+  await start('phase');
+  await queue('phase', 'old', '--subagent', 'search');
+  await backend.report({ v: 1, type: 'progress', task_id: 'phase', event_id: 'phase-change',
+    actor: 'lead', base_version: 1, text: 'Next phase', subtopic: 'Review', next: 'Compare' });
+  attempts.length = 0;
+  assert.ok(JSON.parse(await flush()).reasons.includes('DESTINATION_CHANGED'));
+  assert.deepEqual(attempts, []);
+  assert.equal((await history('phase', ['dispatch', 'phase-change'])).subtopic, 'Review');
 }
 
 async function branches(t: TestContext) {
@@ -549,9 +560,19 @@ async function policyAndPurge(t: TestContext) {
   await queue('policy', 'pending', '--detail', 'See /tmp/input');
   const other = join(backend.endpoint.dataDir, 'other');
   mkdirSync(other);
-  assert.equal(JSON.parse(await cli('doctor', '--workspace', realpathSync(other), '--json')).reporting.delivery.state, 'clear');
-  await run('flush', '--workspace', realpathSync(other), '--json');
-  assert.equal(entries().length, 1);
+  attempts.length = 0;
+  for (const configured of [false, true]) {
+    if (configured) {
+      assert.equal(JSON.parse(standard).enabled, true);
+      mkdirSync(join(other, '.sitrepd'));
+      writeFileSync(join(other, '.sitrepd/config.json'), standard);
+    }
+    assert.deepEqual(JSON.parse(await cli('flush', '--workspace', realpathSync(other), '--json')),
+      { confirmed: 0, expired: 0, blocked: 0, pending: 0, reasons: [] });
+    assert.deepEqual(attempts, []);
+    assert.equal(entries().length, 1);
+    assert.equal(JSON.parse(await cli('doctor', '--workspace', realpathSync(other), '--json')).reporting.delivery.state, 'clear');
+  }
   await cli('enable', '--generic', '--privacy', 'strict');
   // Leave only the authenticated server policy stricter than before.
   writeFileSync(config, standard);
@@ -603,7 +624,7 @@ async function safeguards(t: TestContext) {
 }
 
 async function capacity(t: TestContext) {
-  const { fault, entries, rejected, progress, queue, start, doctor, outbox, history, run, attempts } = await fixture(t);
+  const { mcp, fault, entries, rejected, progress, queue, start, doctor, outbox, history, run, attempts } = await fixture(t);
   await start('overflow');
   await start('capacity');
   await queue('capacity', 'survivor');
@@ -626,6 +647,10 @@ async function capacity(t: TestContext) {
   const error = await rejected(...progress('overflow', 'full'));
   assert.ok(JSON.stringify(error).includes('OUTBOX_FULL'));
   assert.equal(error.queued, false);
+  const { payload } = await mcp('begin_task', { actor: 'lead', goal: 'Check capacity', next: 'Collect',
+    intent: 'parallel', expect_task: 'capacity' }, true);
+  const fields = { code: 'DELIVERY_UNCONFIRMED', queued: false, queue_code: 'OUTBOX_FULL' };
+  assert.partialDeepStrictEqual(payload, { ...fields, error: fields });
   assert.deepEqual(snapshot(), full);
   fault.mode = 'none';
   for (const path of copies) {
