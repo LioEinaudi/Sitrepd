@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+// This command is scoped to the WAL-mode database and these two sidecars.
+// Do not expand the deletion set by globbing or removing rollback journals,
+// credentials or similarly named files in the data directory.
 const HISTORY: [&str; 3] = ["sitrepd.sqlite", "sitrepd.sqlite-wal", "sitrepd.sqlite-shm"];
 const BUSY: &str =
     "History is in use or the endpoint cannot be verified offline. Run sitrepd down first.";

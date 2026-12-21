@@ -58,9 +58,10 @@ pub fn plan(batch: &mut Batch, hosts: &[&str], remove: bool) -> Result<Vec<PathB
             .join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
         let state = State::read(&batch.root, &name)?;
         let conflict = conflict(batch, &state) && !batch.force;
+        let action = if remove { "remove" } else { "replace" };
         ensure!(
             !conflict || batch.dry,
-            "conflict: inspect {name} or rerun with --force to back up and replace it"
+            "conflict: inspect {name} or rerun with --force to back up and {action} it"
         );
         let status = if conflict {
             "conflict"

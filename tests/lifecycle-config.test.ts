@@ -293,6 +293,7 @@ test('uninstall preflights edited hooks and project or global Skills before remo
   edited.hooks.Stop[0].hooks[0].timeout = 3;
   writeFileSync(hooks, JSON.stringify(edited));
   writeFileSync(skill(root), 'custom project');
+  await assert.rejects(cli('uninstall'), /--force to back up and remove/);
   await unsafe();
   assert.equal(read(skill(root)), 'custom project');
   writeFileSync(skill(root), bundled);
@@ -463,4 +464,35 @@ test('a managed group with extra fields requires explicit repair and a failed ba
   assert.deepEqual(report.security.managed_conflicts, []);
   await cli('rollback');
   assert.deepEqual(json(settings), doc);
+});
+
+test('disabled grouped hooks stay disabled while uninstall removes only recognized entries', async t => {
+  const { cli, root } = await fixture(t);
+  const settings = join(root, '.claude/settings.local.json');
+  mkdirSync(dirname(settings));
+  const disabled = { disableAllHooks: true };
+  writeFileSync(settings, JSON.stringify(disabled));
+  await cli('enable', '--hooks');
+  await cli('uninstall');
+  assert.deepEqual(json(settings), disabled);
+
+  for (const edited of [false, true]) {
+    writeFileSync(settings, '{}');
+    await cli('enable', '--hooks');
+    const doc = json(settings);
+    doc.disableAllHooks = true;
+    if (edited) doc.hooks.SessionStart[0].hooks[0].timeout = 66;
+    writeFileSync(settings, JSON.stringify(doc));
+    const report = JSON.parse(await cli('doctor', '--json'));
+    assert.equal(report.hooks.claude, 'fallback');
+    assert.ok(report.security.managed_conflicts.includes('.claude/settings.local.json'));
+    if (edited) {
+      await assert.rejects(cli('uninstall'), conflict);
+      assert.deepEqual(json(settings), doc);
+      await cli('uninstall', '--force');
+    } else {
+      await cli('uninstall');
+    }
+    assert.deepEqual(json(settings), disabled);
+  }
 });

@@ -127,6 +127,12 @@ impl HookDriver for GroupedHooks {
         (status, checks)
     }
 
+    fn can_remove_on_fallback(&self) -> bool {
+        // disableAllHooks prevents installation, but exact owned commands can
+        // still be removed without touching the host setting.
+        true
+    }
+
     fn customized(&self, doc: &Value) -> bool {
         // A single unfiltered SessionStart was shipped before checkpoint
         // routing. Duplicate exact handlers also remain recognizable.
@@ -227,11 +233,6 @@ impl HookDriver for GroupedHooks {
 
     fn removal_label(&self) -> &'static str {
         "SessionStart and Stop hooks"
-    }
-
-    fn can_remove_on_fallback(&self) -> bool {
-        // Grouped settings can disable all hooks without changing ownership.
-        true
     }
 
     fn reminder(&self, name: &str, pointer: bool) -> Option<Value> {

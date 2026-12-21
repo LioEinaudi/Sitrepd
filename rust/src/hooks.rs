@@ -81,6 +81,8 @@ fn read(root: &Path, name: &str, driver: &dyn HookDriver) -> Result<Settings> {
 }
 
 pub fn conflict(root: &Path, name: &str, driver: &dyn HookDriver) -> bool {
+    // Diagnostics include all hook fallbacks, including disabled settings.
+    // Removal has its own, narrower ownership test in update().
     read(root, name, driver).map_or(true, |s| {
         driver.state(Some(&s.doc)).0 == "fallback" || driver.customized(&s.doc)
     })
@@ -111,6 +113,8 @@ fn update(
     let Settings { mut doc, original } = read(&batch.root, name, driver)?;
     let existed = original.bytes.is_some();
     let (status, _) = driver.state(Some(&doc));
+    // GroupedHooks allows cleanup with disableAllHooks set, but never
+    // installation. Named hooks must refuse ambiguous ownership even on removal.
     if install || !driver.can_remove_on_fallback() {
         ensure!(status != "fallback", "Host hooks disabled or conflicting");
     }
