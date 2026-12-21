@@ -574,10 +574,29 @@ for (const width of [1440, 320]) {
     await activate(result.locator('.lineage [data-jump=m2]'));
     const method = await inspector(page, 'm2');
     assert.equal(await method.locator('.archive-head .tag').innerText(), 'Method');
+    assert.ok(await method.locator('.branch-result[data-jump=fix] .outcome.adopted').isVisible());
     await activate(method.locator('.evolution-step[data-jump=r2]'));
     await inspector(page, 'r2');
   });
 }
+
+test('方法详情把后续结论标在终点，保留首次测量的未标记状态', async t => {
+  const { newPage, submit } = await setup(t);
+  const [start, problem, method] = fixture('demo/method.ndjson');
+  const base = { v: 1, task_id: start.task_id, actor: start.actor, next: 'Verify' } as const;
+  await submit(start, problem, method,
+    { ...base, type: 'progress', event_id: 'sample', parent_id: 'm1', base_version: 3, text: 'Warm p95 280 ms' },
+    { ...base, type: 'progress', event_id: 'end', parent_id: 'sample', base_version: 4,
+      text: 'Cold p95 736 ms', outcome: 'dropped' });
+  const page = await newPage();
+  await unread(page, 5);
+  await node(page, 'm1').locator('.node-open').click();
+  const panel = await inspector(page, 'm1');
+  const sample = panel.locator('.evolution-step[data-jump=sample]');
+  assert.equal(await sample.locator('.step-type').textContent(), '结果');
+  assert.equal(await sample.locator('.outcome').count(), 0);
+  assert.ok(await panel.locator('.branch-result[data-jump=end] .outcome.dropped').isVisible());
+});
 
 test('跨年时节点和阶段带年份，已修复与排障中的耗时均按接收时间计算', async t => {
   const { newPage, submit, approve } = await setup(t);

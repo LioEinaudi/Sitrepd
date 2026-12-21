@@ -49,8 +49,8 @@ function evolution(node: TreeNode, jump: Jump) {
     const row = el('div', 'branch-row', step);
     if (end !== child) {
       const result = end.event;
-      const label = '#' + result.seq + ' ' + (method ? typeName(end) + ' · ' : '') + result.text;
-      const badge = method && outcomeTag(end, true);
+      const label = '#' + result.seq + ' ' + (methodStep ? typeName(end) + ' · ' : '') + result.text;
+      const badge = methodStep && outcomeTag(end, true);
       const target = button('branch-result', badge ? label + ' · ' + badge.textContent : label,
         () => jump(result.event_id), icon('next'), el('span', 'excerpt', label), badge);
       target.dataset.jump = result.event_id;
