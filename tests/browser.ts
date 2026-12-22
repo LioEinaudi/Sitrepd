@@ -2642,6 +2642,39 @@ test('closing a rejoined replay capsule also closes both fragments on the next s
   assert.equal(await second.getAttribute('aria-expanded'), 'true');
 });
 
+test('rewinding one investigation leaves a separately expanded parallel lane open', async t => {
+  const { newPage, submit } = await setup(t);
+  const fields = (i: number) => ({
+    v: 1 as const, task_id: 'lanes', actor: 'lead', base_version: i - 1, event_id: 'd' + i,
+    text: 'Check ' + i, next: 'Verify',
+  });
+  const chain = (start: number) => Array.from({ length: 5 }, (_, i): ReportEvent => ({
+    ...fields(start + i), type: 'progress', parent_id: i ? 'd' + (start + i - 1) : 'd2',
+  }));
+  await submit({ ...fields(1), type: 'start' }, { ...fields(2), type: 'problem' },
+    ...chain(3), ...chain(8), { ...fields(13), type: 'progress', parent_id: 'd7' });
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#replay').click();
+  await playPause(page).click();
+  await replayRange(page).fill('13');
+  await page.locator('#view-mode [data-mode=condensed]').click();
+  const a = page.locator('.cluster-toggle[data-first=d4]');
+  const b = page.locator('.cluster-toggle[data-first=d9]');
+  // d13 resumes the first lane after the second one. It cannot join d4..d7.
+  assert.equal(await a.getAttribute('data-count'), '4');
+  await a.press('Enter');
+  await b.press('Enter');
+  for (const cursor of ['6', '10']) {
+    await replayRange(page).fill(cursor);
+    await a.press('Space');
+    await replayRange(page).fill('13');
+    assert.equal(await a.getAttribute('aria-expanded'), 'false');
+    assert.equal(await b.getAttribute('aria-expanded'), 'true');
+    await a.press('Enter');
+  }
+});
+
 test('sparse stage rails, masked inspection and a completely hidden replay retain controls', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);

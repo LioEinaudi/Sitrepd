@@ -20,16 +20,27 @@ class HistoryView {
   expandedCapsuleIds = new Set<string>();
   expandedMemberIds = new Set<string>();
   private expandedThrough = new Map<string, number>();
+  // Store only adjacent pairs observed inside an expanded capsule. Each
+  // member has at most one successor because grouping requires seq + 1.
+  private nextMember = new Map<string, { id: string; seq: number }>();
   constructor(public compactMode: 'compact' | 'full') {}
 
   expand(capsule: Capsule) {
     this.expandedCapsuleIds.add(capsule.id);
-    for (const node of capsule.members) this.expandedMemberIds.add(node.event.event_id);
+    let previousId: string | undefined;
+    for (const { event } of capsule.members) {
+      const id = event.event_id;
+      this.expandedMemberIds.add(id);
+      if (previousId && this.nextMember.get(previousId)?.id !== id) {
+        this.nextMember.set(previousId, { id, seq: event.seq });
+      }
+      previousId = id;
+    }
     const previous = this.expandedThrough.get(capsule.id) ?? 0;
     this.expandedThrough.set(capsule.id, Math.max(previous, capsule.lastSeq));
   }
 
-  collapse(capsule: Capsule, events: Detail['events'], cursor?: number) {
+  collapse(capsule: Capsule, cursor?: number) {
     const forget = (eventId: string) => {
       this.expandedMemberIds.delete(eventId);
       this.expandedCapsuleIds.delete(capsuleId(eventId));
@@ -37,11 +48,13 @@ class HistoryView {
     };
     const through = this.expandedThrough.get(capsule.id) ?? capsule.lastSeq;
     for (const node of capsule.members) forget(node.event.event_id);
-    // A rewind may hide even the first member of a previously split tail.
-    // Only forget that contiguous history at the playhead. A visible split
-    // ends before the playhead, so closing it preserves the other fragment.
-    if (cursor === capsule.lastSeq) {
-      for (let i = cursor; i < through; i++) forget(events[i].event_id);
+    // Forget a rewound tail only along the group's own membership links.
+    // A visible fragment or a separate lane retains its independent state.
+    if (cursor === undefined) return;
+    let next = this.nextMember.get(capsule.members.at(-1)!.event.event_id);
+    while (next && next.seq > cursor && next.seq <= through) {
+      forget(next.id);
+      next = this.nextMember.get(next.id);
     }
   }
 
@@ -509,7 +522,7 @@ export class TreeCanvas {
     const capsule = this.projection?.capsules.get(id);
     if (capsule) {
       const view = this.replay?.view ?? this.live;
-      if (capsule.expanded) view.collapse(capsule, this.events, this.replay?.cursor);
+      if (capsule.expanded) view.collapse(capsule, this.replay?.cursor);
       else view.expand(capsule);
     } else {
       if (this.replay || !this.tree.nodes.has(id)) return;
