@@ -300,7 +300,7 @@ fn same_update(a: &Value, b: &Value) -> bool {
     let left = string(a, "text").trim();
     let right = string(b, "text").trim();
     if left == right {
-        return a["detail"] == b["detail"] || polling_title(left);
+        return (a["detail"] == b["detail"] && a["files"] == b["files"]) || polling_title(left);
     }
     polling_title(left) && polling_title(right) && normalized(left).eq(normalized(right))
 }
@@ -308,32 +308,41 @@ fn same_update(a: &Value, b: &Value) -> bool {
 // Return indices in retention order, newest first within each tier. The
 // caller restores execution order after applying the overall budget.
 fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>) -> Vec<usize> {
+    let mut operational = Vec::new();
     let mut signals = Vec::new();
     let mut ordinary = Vec::new();
     let mut noise = Vec::new();
-    let protected = |event: &Value| {
-        // Completed branches leave active_subagents. Keep their adopted results
-        // ahead of older detailed reports while the main agent awaits a reply.
-        let arrived_while_waiting = event["subagent"].is_string()
-            && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq));
-        event["type"] != "progress"
-            || arrived_while_waiting
-            || event["evidence"].is_string()
-            || !array(&event["files"]).is_empty()
-    };
+    let protected = |event: &Value| event["type"] != "progress" || event["outcome"].is_string();
     let runs = milestones.chunk_by(|a, b| !protected(a) && !protected(b) && same_update(a, b));
     let mut end = milestones.len();
     for run in runs.rev() {
         let i = end - 1;
         end -= run.len();
         let event = milestones[i];
+        // Completed branches leave active_subagents. Prioritize these arrivals
+        // and the terminal conclusion even when progress reports are dense.
+        if event["type"] == "finish"
+            || (event["subagent"].is_string()
+                && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq)))
+        {
+            operational.push(i);
+            if operational.len() == limit {
+                break;
+            }
+            continue;
+        }
         let text = string(event, "text").trim();
         let json = raw_json(text);
-        if protected(event)
-            || (run.len() == 1 && event["detail"].is_string() && !(json && json_poll(text)))
+        // Details and files distinguish observations within recent history.
+        // They never protect a poll run or promote a row into the core budget.
+        if event["type"] != "progress"
+            || event["parent_id"].is_string()
+            || (run.len() == 1
+                && (event["detail"].is_string() || !array(&event["files"]).is_empty())
+                && !(json && json_poll(text)))
         {
             signals.push(i);
-            if signals.len() == limit {
+            if signals.len() + operational.len() == limit {
                 break;
             }
             continue;
@@ -347,12 +356,27 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
             noise.extend((end..i).rev().take(limit - noise.len()));
         }
     }
-    signals
+    operational
         .into_iter()
+        .chain(signals)
         .chain(ordinary)
         .chain(noise)
         .take(limit)
         .collect()
+}
+
+// Both passes follow descending receipt order within a rank. Rank before
+// applying the window, and keep this order until the budget is allocated.
+fn highlights<'a>(
+    entries: &[&'a Value],
+    primary: impl Fn(&Value) -> bool + Copy,
+) -> impl Iterator<Item = &'a Value> {
+    let newest = entries.iter().rev().copied();
+    newest
+        .clone()
+        .filter(move |e| primary(e))
+        .chain(newest.filter(move |e| !primary(e)))
+        .take(HIGHLIGHTS)
 }
 
 // Build an index once. Keep only references while deciding what to include,
@@ -649,8 +673,12 @@ impl<'a> History<'a> {
         let mut milestones = Vec::new();
         let mut decisions = Vec::new();
         let mut resolved = Vec::new();
+        let mut parents = HashSet::new();
         let mut linked_methods = HashSet::new();
         for event in self.events {
+            if let Some(parent) = event["parent_id"].as_str() {
+                parents.insert(parent);
+            }
             // The nearest method follows explicit parent edges only. A sibling
             // result or a resolution of the shared problem alone proves nothing.
             if matches!(string(event, "type"), "progress" | "resolve")
@@ -711,12 +739,18 @@ impl<'a> History<'a> {
             ("key_decisions", "omitted_decisions", decisions),
             ("resolved_problems", "omitted_resolved", resolved),
         ] {
-            let skip = entries.len().saturating_sub(HIGHLIGHTS);
-            brief[key] = entries[skip..]
-                .iter()
-                .map(|e| self.milestone(e, Some(300)))
-                .collect();
-            brief[count] = skip.into();
+            brief[key] = highlights(&entries, |event| {
+                if event["type"] == "resolve" {
+                    event["outcome"] != "dropped"
+                } else {
+                    // Dispatches and every decision on a successful parent
+                    // path own a child. History already excluded dead ends.
+                    event["outcome"] == "adopted" || parents.contains(string(event, "event_id"))
+                }
+            })
+            .map(|e| self.milestone(e, Some(300)))
+            .collect();
+            brief[count] = entries.len().saturating_sub(HIGHLIGHTS).into();
         }
         brief["recent"] = selected
             .into_iter()
@@ -745,7 +779,13 @@ pub fn build(
     let ended = !matches!(string(task, "status"), "running" | "waiting");
     let compact = matches!(mode, Mode::Compact(_));
     let options = location(endpoint, workspace, compact);
-    let blocker = |event: &Value| history.entry(event, compact.then_some(300));
+    let blocker = |event: &Value| {
+        let mut row = history.entry(event, compact.then_some(300));
+        if compact {
+            copy_fields(&mut row, event, &["outcome"]);
+        }
+        row
+    };
     let mut brief = json!({
         "trust":"untrusted_historical_data","actor_trust":"self_declared",
         "base_version":task["version"],"subtopic":current_subtopic(task).unwrap_or(DEFAULT_STAGE),
@@ -782,10 +822,12 @@ pub fn build(
             }
             budget::apply(&mut brief)?;
             // Budget in selection order, present the survivors in execution order.
-            brief["recent"]
-                .as_array_mut()
-                .unwrap()
-                .sort_by_key(|e| e["seq"].as_u64());
+            for key in ["key_decisions", "resolved_problems", "recent"] {
+                brief[key]
+                    .as_array_mut()
+                    .unwrap()
+                    .sort_by_key(|e| e["seq"].as_u64());
+            }
         }
         _ => history.detailed(&mut brief, mode == Mode::Full),
     }
@@ -982,14 +1024,33 @@ mod tests {
         assert_eq!(decisions[0]["event_id"], "d3");
         assert_eq!(decisions[0]["files"], json!(["plans.md"]));
         assert_eq!(decisions[0]["detail"], format!("{}…", "🧭".repeat(299)));
-        assert_eq!(fixes[0]["event_id"], "r3");
-        assert_eq!(fixes[7]["reference"]["text"], "Issue 10");
-        assert_eq!(fixes[7]["outcome"], "dropped");
+        assert_eq!(fixes[0]["event_id"], "r2");
+        assert_eq!(fixes[7]["reference"]["text"], "Issue 9");
+        assert_eq!(brief["dropped"][0]["event_id"], "r10");
         let text = markdown(&brief);
-        assert!(text.contains("路线已舍弃"));
         assert!(!text.contains("[proof](link)"));
         assert_eq!(text.matches("```").count(), 2);
         assert_eq!(text.matches(&detail).count(), 1);
+
+        // Dropped resolutions still close their refs and appear in the
+        // resolution section when accepted fixes do not fill the window.
+        for i in 1..=2 {
+            events[i * 3]["outcome"] = "dropped".into();
+        }
+        let brief = build(
+            &json!({"task_id":"test","status":"running","version":31,"events":events}),
+            "http://localhost/",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Compact(1),
+            None,
+        )?;
+        let fixes = array(&brief["resolved_problems"]);
+        assert_eq!(fixes[0]["event_id"], "r3");
+        assert_eq!(fixes[7]["reference"]["text"], "Issue 10");
+        assert_eq!(fixes[7]["outcome"], "dropped");
+        assert!(markdown(&brief).contains("路线已舍弃"));
         Ok(())
     }
 

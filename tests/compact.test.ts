@@ -164,6 +164,74 @@ test('compact bounds 100 and 200 detailed progress reports while retaining every
   }
 });
 
+test('CLI and MCP reserve structural decisions and live work across 120 interleaved micro-decisions', async t => {
+  const { dataDir, port, clients: [mcp] } = await mcpFixture(t, 1);
+  const http = new TestClient({ dataDir, port });
+  const task_id = 'dense-handoff';
+  const detail = '🧪[<>]`\n'.repeat(500);
+  assert.equal(detail.length, 4000);
+  const files = Array.from({ length: 20 }, (_, n) => `reports/${n}/` + 'x'.repeat(240));
+  let base_version = 0;
+  async function add(type: ReportEvent['type'], event_id: string, extra: Record<string, unknown> = {}) {
+    const receipt = await http.report({ v: 1, task_id, actor: 'lead', type, event_id, base_version,
+      next, text: event_id, detail, files, ...extra });
+    base_version = receipt.version;
+  }
+  await add('start', 'start', { text: goal });
+  await add('decision', 'adopt', { outcome: 'adopted' });
+  await add('decision', 'dispatch');
+  await add('progress', 'audit', { parent_id: 'dispatch', subagent: 'review' });
+  await add('decision', 'design');
+  for (const n of [1, 2]) {
+    await add('problem', `bad${n}`, { parent_id: 'design' });
+    await add('resolve', `fix${n}`, { ref: `bad${n}`, parent_id: `bad${n}`, evidence: `Verified ${n} [ok]` });
+  }
+  await add('problem', 'risk');
+  for (let i = 1; i <= 6; ++i) {
+    await add('method', `trial${i}`, { parent_id: 'risk', subagent: 'research' });
+  }
+  for (let i = 1; i <= 120; ++i) {
+    await add('progress', `batch${i}`);
+    await add('decision', `micro${i}`);
+  }
+  await add('ask', 'confirm', { text: 'Publish now?' });
+  await add('progress', 'verified', { parent_id: 'dispatch', subagent: 'review', outcome: 'adopted' });
+
+  const cli = async (command: string, ...flags: string[]) => (await run(executable,
+    [command, task_id, '--compact', '--actor', 'lead', '--port', String(port), '--data-dir', dataDir, ...flags],
+    { cwd: dataDir, windowsHide: true, timeout: 15000,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dataDir, USERPROFILE: dataDir } })).stdout;
+  const json = await cli('resume', '--json');
+  const markdown = await cli('brief');
+  const compact = JSON.parse(json);
+  const result = await mcp.callTool({ name: 'get_handoff', arguments: { task_id, actor: 'lead', mode: 'compact' } });
+  assert.equal(result.isError, false);
+  assert.deepEqual(result.structuredContent, compact);
+  for (const output of [json, markdown, JSON.stringify(result.structuredContent)]) assert.ok(output.length <= 14_000);
+  assert.partialDeepStrictEqual(compact, {
+    task_id, goal, next, status: 'waiting', trust: 'untrusted_historical_data', prompt_actor: 'lead',
+    pending_ask: { event_id: 'confirm' }, open_problems: [{ event_id: 'risk' }],
+    active_subagents: [{ event_id: 'trial6', subagent: 'research' }],
+    omitted_methods_without_outcome: 2, omitted_decisions: 115, omitted_resolved: 0,
+  });
+  const ids = (rows: { event_id: string }[]) => rows.map(e => e.event_id);
+  assert.deepEqual(ids(compact.methods_without_outcome), ['trial3', 'trial4', 'trial5', 'trial6']);
+  assert.deepEqual(ids(compact.key_decisions),
+    ['adopt', 'dispatch', 'design', 'micro116', 'micro117', 'micro118', 'micro119', 'micro120']);
+  assert.equal(compact.key_decisions[0].outcome, 'adopted');
+  assert.equal(compact.recent.at(-1).event_id, 'verified');
+  assert.equal(compact.omitted_adopted + compact.recent.length, 246);
+  assert.match(compact.handoff_command, /answer --ref "confirm".*--task=dense-handoff.*--actor "lead"/);
+  for (const n of [1, 2]) {
+    assert.partialDeepStrictEqual(compact.resolved_problems[n - 1], {
+      event_id: `fix${n}`, ref: `bad${n}`, reference: { event_id: `bad${n}` }, evidence: `Verified ${n} [ok]`,
+    });
+    assert.ok(markdown.includes(`Verified ${n} \\[ok\\]`));
+  }
+  for (const piece of [goal, next, 'Publish now?', 'risk', 'dispatch', 'design', 'trial3', 'verified',
+    compact.handoff_command, compact.full_command]) assert.ok(markdown.includes(piece), piece);
+});
+
 test('50 events retain early decisions, linked fixes and risks through a tail of branch syncs and CI polls', async t => {
   const { dataDir, port, clients: [mcp] } = await mcpFixture(t, 1);
   const client = new TestClient({ dataDir, port });
