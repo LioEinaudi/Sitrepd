@@ -176,7 +176,7 @@ Project tracking stores opt-in settings in `.sitrepd/config.json` (version 1 wit
 ```text
 sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--force]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run] [--force]
-sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
+sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] [--json]
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
 sitrepd hook session-start --host agy --workspace .. --managed-v1
 sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
@@ -194,7 +194,7 @@ Passing only `--generic` to `init`, `enable` or `install-skill` excludes the thr
 
 `sitrepd disable` checks any supplied endpoint, sets `enabled` to `false`, removes `.sitrepd/current.json`, and silences hooks while leaving instructions, the service, and SQLite history intact. Add `--remove-hooks` to remove the managed entries. Use `sitrepd enable` to turn tracking back on. Manual `start` and `use` can still bind a task without enabling tracking, and `untrack` only removes the binding.
 
-`sitrepd begin --prompt` always reads three lines for actor, goal, and next step. Omit the positional goal, `--actor`, and `--next` in this mode. `begin` defaults to `--intent auto`, starts the service on demand only to create a task or check an existing binding, and holds a workspace OS lock from check through write. For `begin`, `status`, and `doctor`, each endpoint option resolves in order from CLI flags, `.sitrepd/config.json`, environment variables, `.sitrepd/current.json`, and defaults.
+`begin` outputs JSON even when `--json` is omitted. `sitrepd begin --prompt` always reads three lines for actor, goal, and next step. Omit the positional goal, `--actor`, and `--next` in this mode. `begin` defaults to `--intent auto`, starts the service on demand only to create a task or check an existing binding, and holds a workspace OS lock from check through write. For `begin`, `status`, and `doctor`, each endpoint option resolves in order from CLI flags, `.sitrepd/config.json`, environment variables, `.sitrepd/current.json`, and defaults.
 
 `begin` returns JSON with `v` set to `1`, containing `action`, `task_id`, `status`, `bound`, `handoff`, `commands`, and `diagnostic`. Inspect `action` before reporting. `handoff` embeds the compact briefing when available. For `running` tasks, `begin` also returns a top-level `reporting_hint` except for `requires_terminal` and `needs_intent`.
 
@@ -267,6 +267,17 @@ Identical relinks return `duplicate: true`. Changed link metadata returns `409 S
 | `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |
 | `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. Only the CLI reads this variable. |
 | `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to allow `begin_task`, `report_update` and `report_event` to start the service. Listing and reads never start it. |
+| `--session-trace` (`serve`, `up`, `restart`) | `SITREPD_SESSION_TRACE` | Set to `1` to enable tracing on the server. Use `enable --session-trace` to opt in for the workspace. `--seed` disables tracing and queries. |
+| `--allow-session-query` (`serve`, `up`, `restart`) | `SITREPD_ALLOW_SESSION_QUERY` | Set to `1` to allow queries. Requires tracing and separate workspace approval. |
+| `--no-session-trace` (`enable`) | — | Separate workspace option disabling session tracing |
+| `--no-allow-session-query` (`enable`) | — | Separate workspace option disabling session queries |
+| `--enable-session-tools` (`mcp`) | `SITREPD_ENABLE_SESSION_TOOLS` | Set to `1` to add read-only `locate_session` and `query_session` tools with no extra grants |
+| `--agent claude` (`visualize`) | `SITREPD_CLAUDE_VISUALIZER_SHA256` | Pin the SHA-256 of the approved native Claude executable. |
+| `--agent generic --command <absolute-path>` (`visualize`) | `SITREPD_VISUALIZER_SHA256` | Specify the native executable by absolute path and pin its SHA-256. |
+| `--agent codex`, `--agent agy` (`visualize`) | — | Preview only |
+| `--timeout` (`visualize`) | — | Visualizer timeout from 1 to 600 seconds, defaults to 180 |
+| `--expect-instance <uuid>` (`down`, `restart`) | — | The TUI passes the confirmed daemon UUID. With this flag, the command fails if the daemon is offline, legacy or replaced. |
+| `--native-session-id` | `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID` | If omitted, only the selected `--session-host` can supply the session ID. |
 
 ## Workspace Pointer, Project Trees & Resolution Rules
 

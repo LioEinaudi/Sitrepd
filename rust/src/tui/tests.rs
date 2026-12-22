@@ -77,7 +77,7 @@ fn loaded(data: &str) -> App {
         app.ticket,
         "method-latency".into(),
         "fixture".into(),
-        Some(Browser::new(export::fixture(data, "method-latency"))),
+        Ok(Browser::new(export::fixture(data, "method-latency"))),
     ));
     app
 }
@@ -264,12 +264,52 @@ fn project_forest_cycle_orphan_collapse_and_navigation_during_load() {
         ticket,
         id,
         instance,
-        Some(Browser::new(export::fixture(METHOD, "method-latency"))),
+        Ok(Browser::new(export::fixture(METHOD, "method-latency"))),
     ));
     assert!(app.browser.is_none());
     assert_eq!(app.tree.current().unwrap().id, "child");
     app.schedule(|w| pending.push(w));
     assert!(matches!(pending.pop(), Some(Work::Load(_, _, _))));
+}
+
+#[test]
+fn invalid_snapshot_waits_for_a_new_version_instance_or_explicit_refresh() {
+    use export::ExportError::{InvalidSnapshot, ServiceUnavailable};
+    let mut a = App::default();
+    let poll = |a: &mut App, state, version, other| {
+        let mut tasks = vec![task("selected", None), task("other", None)];
+        tasks[0].version = version;
+        tasks[1].version = other;
+        a.receive(Reply::Index(0, state, tasks, None));
+        let mut load = None;
+        a.schedule(|work| {
+            if let Work::Load(ticket, id, instance) = work {
+                assert_eq!(id, "selected");
+                load = Some(move |e| Reply::Loaded(ticket, id, instance, Err(e)));
+            }
+        });
+        load
+    };
+    let stale = poll(&mut a, online(), 6, 1).unwrap();
+    assert!(poll(&mut a, online(), 7, 1).is_none());
+    a.receive(stale(InvalidSnapshot));
+    let retry = poll(&mut a, online(), 7, 1).unwrap();
+    a.receive(retry(ServiceUnavailable));
+    let first = poll(&mut a, online(), 7, 1).unwrap();
+    a.receive(first(InvalidSnapshot));
+    for other in [1, 1, 2] {
+        assert!(poll(&mut a, online(), 7, other).is_none());
+    }
+    key(&mut a, Char('r'));
+    let manual = poll(&mut a, online(), 7, 2).unwrap();
+    a.receive(manual(InvalidSnapshot));
+    let updated = poll(&mut a, online(), 8, 2).unwrap();
+    a.receive(updated(InvalidSnapshot));
+    let new = ServiceState::Online {
+        instance: "next".into(),
+        read_auth: true,
+    };
+    assert!(poll(&mut a, new, 8, 2).is_some());
 }
 
 #[test]
@@ -341,6 +381,18 @@ fn restricted_history_and_control_sequences_never_reach_frames() {
         .replace("Order history takes", r"token=CANARY")
         .replace("Index items", r"中😀\u001b]52;c;x\u0007\u009b\u202e");
     let mut a = loaded(&data);
+    let snapshot = &a.browser.as_ref().unwrap().snapshot;
+    for seq in [2, 3, 5, 7] {
+        let node = snapshot.detail(seq).unwrap().summary;
+        assert_eq!(node.restricted, seq == 2);
+        assert_eq!(node.parent_seq, (seq == 7).then_some(6));
+        assert_eq!(node.ref_seq, None);
+        assert_eq!(node.closure_seq, None);
+    }
+    let hidden = loaded(&METHOD.replace("Order history meets", "token=CANARY"));
+    let snapshot = &hidden.browser.as_ref().unwrap().snapshot;
+    assert!(snapshot.nodes()[6].restricted);
+    assert_eq!(snapshot.nodes()[1].closure_seq, None);
     key(&mut a, Tab);
     key(&mut a, Down);
     assert!(draw(&a, 120, 40).contains("[restricted]"));
@@ -364,6 +416,27 @@ fn restricted_history_and_control_sequences_never_reach_frames() {
         ]));
         let screen = draw(&a, 120, 40);
         assert!(screen.contains(state) && screen.contains("Hooks") && screen.contains("Read-only"));
+    }
+}
+
+#[test]
+fn finish_color_reflects_the_recorded_result() {
+    use ratatui::style::Color::{Green, Red};
+    for (result, color) in [("done", Green), ("failed", Red), ("cancelled", Red)] {
+        let data = include_str!("../../../tests/fixtures/legacy.ndjson").replace("done", result);
+        let app = App {
+            browser: Some(Browser::new(export::fixture(&data, "docs-legacy"))),
+            focus: 1,
+            ..Default::default()
+        };
+        let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+        term.draw(|f| views::render(f, &app)).unwrap();
+        let cells = term.backend().buffer().content();
+        let row = cells
+            .windows(6)
+            .find(|s| s.iter().map(|c| c.symbol()).collect::<String>() == "finish")
+            .unwrap();
+        assert_eq!(row[0].fg, color);
     }
 }
 
@@ -482,6 +555,19 @@ fn web_invalidates_replaced_expired_and_cancelled_selectors() {
 #[test]
 fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
     let mut kinds = BTreeSet::new();
+    let legacy = include_str!("../../../tests/fixtures/legacy.ndjson")
+        .lines()
+        .map(|line| {
+            let mut e: serde_json::Value = serde_json::from_str(line).unwrap();
+            match e["type"].as_str() {
+                Some("ask" | "answer") => e["subagent"] = "historical".into(),
+                Some("finish") => e["subagent"] = "finish-only".into(),
+                _ => (),
+            }
+            e.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     for (data, task) in [
         (include_str!("../../../demo/project-en.ndjson"), "docs-move"),
         (
@@ -489,10 +575,7 @@ fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
             "docs-index",
         ),
         (include_str!("../../../demo/fusion.ndjson"), "docs-move"),
-        (
-            include_str!("../../../tests/fixtures/legacy.ndjson"),
-            "docs-legacy",
-        ),
+        (legacy.as_str(), "docs-legacy"),
         (METHOD, "method-latency"),
         (
             r#"{"v":1,"task_id":"sample","event_id":"s","actor":"a","type":"start","text":"Plan","next":"test","subtopic":"A","base_version":0}
@@ -517,6 +600,11 @@ fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
                 kinds.insert(kind);
             }
             let text = draw(&a, 120, 40);
+            if task == "docs-legacy" && i >= 5 {
+                let name = if i == 7 { "finish-only" } else { "historical" };
+                assert_eq!(d.summary.subagent.as_deref(), Some(name));
+                assert!(text.contains(&format!("@{name}")));
+            }
             if task == "sample" && i == 4 {
                 assert_eq!(d.summary.segment, 3);
                 assert!(text.contains("worker") && text.contains("test.md"));

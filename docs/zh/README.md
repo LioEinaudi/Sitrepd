@@ -126,6 +126,10 @@ Get-Content install.ps1
 brew install LioEinaudi/tap/sitrepd
 ```
 
+<a name="build-from-source"></a>
+
+#### 从源码构建
+
 从全新检出的源码构建时，请使用兼容本机的 Node.js 22.19+、npm、稳定版 Rust 和 C 编译器。先生成前端资源，再编译二进制文件。
 
 ```sh

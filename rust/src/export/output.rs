@@ -431,7 +431,28 @@ impl Destination {
         }
     }
 
-    pub fn publish(self, bytes: &[u8]) -> Result<()> {
+    pub async fn verify_and_publish(
+        self,
+        bytes: &[u8],
+        verify: impl Future<Output = Result<()>>,
+        mut cancel: super::Cancellation,
+    ) -> Result<()> {
+        // Verification only reads service and policy state. Dropping it is safe.
+        tokio::select! {
+            _ = cancel.wait_for(|v| *v) => return Err(ExportError::Cancelled),
+            result = verify => result?,
+        }
+        let check = || {
+            if *cancel.borrow() || cancel.has_changed().is_err() {
+                return Err(ExportError::Cancelled);
+            }
+            Ok(())
+        };
+        check()?;
+        self.publish(bytes, check)
+    }
+
+    fn publish(self, bytes: &[u8], before_commit: impl FnOnce() -> Result<()>) -> Result<()> {
         self.unchanged()?;
         let mut stage = platform::Stage::new(&self)?;
         stage.file.write_all(bytes).map_err(|_| WriteFailed)?;
@@ -446,6 +467,7 @@ impl Destination {
         self.unchanged()?;
         let replace = self.expected.is_some();
         drop(self.expected);
+        before_commit()?;
         stage
             .rename(&self.path, replace)
             .map_err(|e| match e.kind() {
@@ -471,6 +493,52 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn cancellation_during_verification_or_before_rename_leaves_no_artifacts()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = tempfile::tempdir()?;
+        let path = root.path().join("report.md");
+        // Neither cancellation nor sender loss may wait for verification.
+        for disconnect in [false, true] {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            let destination = check(&path, false, data.path())?;
+            let verify = async move {
+                if disconnect {
+                    drop(tx);
+                } else {
+                    tx.send(true).unwrap();
+                }
+                std::future::pending().await
+            };
+            let write = destination.verify_and_publish(b"new", verify, rx);
+            let result = tokio::time::timeout(std::time::Duration::from_secs(1), write).await?;
+            assert!(matches!(result, Err(ExportError::Cancelled)));
+            assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        }
+
+        // Even if verification wins the select, cancellation before commit wins.
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let destination = check(&path, false, data.path())?;
+        let verify = async {
+            tx.send(true).unwrap();
+            Ok(())
+        };
+        let result = destination.verify_and_publish(b"new", verify, rx).await;
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+
+        fs::write(&path, b"old")?;
+        let replace = check(&path, true, data.path())?;
+        assert!(matches!(
+            replace.publish(b"new", || Err(ExportError::Cancelled)),
+            Err(ExportError::Cancelled)
+        ));
+        assert_eq!(fs::read(&path)?, b"old");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn preview_never_stages_and_publication_is_private() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
@@ -478,12 +546,12 @@ mod tests {
         let file = root.path().join("报告.md");
         let plan = check(&file, false, data.path())?;
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
-        plan.publish(b"first")?;
+        plan.publish(b"first", || Ok(()))?;
         assert!(matches!(
             check(&file, false, data.path()),
             Err(OutputConflict)
         ));
-        check(&file, true, data.path())?.publish(b"second")?;
+        check(&file, true, data.path())?.publish(b"second", || Ok(()))?;
         assert_eq!(fs::read(&file)?, b"second");
         #[cfg(unix)]
         {
@@ -503,11 +571,17 @@ mod tests {
         let file = root.path().join("report.md");
         let plan = check(&file, true, data.path())?;
         fs::write(&file, "other")?;
-        assert!(matches!(plan.publish(b"first"), Err(OutputConflict)));
+        assert!(matches!(
+            plan.publish(b"first", || Ok(())),
+            Err(OutputConflict)
+        ));
         let plan = check(&file, true, data.path())?;
         fs::rename(&file, root.path().join("previous.md"))?;
         fs::write(&file, "other")?;
-        assert!(matches!(plan.publish(b"second"), Err(OutputConflict)));
+        assert!(matches!(
+            plan.publish(b"second", || Ok(())),
+            Err(OutputConflict)
+        ));
         assert_eq!(fs::read(&file)?, b"other");
         assert_eq!(fs::read_dir(root.path())?.count(), 2);
         Ok(())
@@ -540,7 +614,10 @@ mod tests {
         let plan = check(&dir.join("view.md"), false, data.path())?;
         fs::rename(&dir, root.path().join("moved"))?;
         fs::create_dir(&dir)?;
-        assert!(matches!(plan.publish(b"view"), Err(OutputConflict)));
+        assert!(matches!(
+            plan.publish(b"view", || Ok(())),
+            Err(OutputConflict)
+        ));
         assert_eq!(fs::read_dir(&dir)?.count(), 0);
         Ok(())
     }
@@ -595,7 +672,7 @@ mod tests {
             let alias = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
             let plan = check(&alias.join("file.md"), false, data.path());
             if allowed {
-                plan?.publish(b"saved")?;
+                plan?.publish(b"saved", || Ok(()))?;
                 assert_eq!(fs::read(dir.join("file.md"))?, b"saved");
             } else {
                 assert!(plan.is_err());

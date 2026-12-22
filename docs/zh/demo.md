@@ -41,6 +41,12 @@ Web UI 默认显示英文，界面语言由右上角 `中` / `EN` 切换并保�
 sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
+这次演练未使用 `--seed`，每个只读标签页都要单独配对。在服务所在主机的终端二，将 `<CODE>` 换成浏览器显示的配对码，核对后在 120 秒内自行运行以下命令。不要把配对码交给模型。刷新页面或重启服务后，请用新码重新配对。
+
+```sh
+sitrepd pair <CODE> --port 4318 --data-dir .sitrepd/walkthrough
+```
+
 终端二分步执行以下命令。每次回放都会启动 MCP stdio 客户端，逐条调用 `report_event`，再用 `get_task` 读回任务状态。
 
 ```sh
@@ -95,8 +101,16 @@ sitrepd resume docs-localize --port 4318 --data-dir .sitrepd/walkthrough
 
 ## 断线与恢复
 
-可在回放 `demo/fusion.ndjson` 至第 14 条后，在终端一按 Ctrl+C 停服，观察画布保留最后画面并提示断线。此时尝试回放第 15 条，适配器最多尝试 3 次后提示“未送达”。在终端一用相同端口和目录重启，等画布恢复连接，在终端二原样重发第 15 条（之后可继续回放 `demo/project-zh.ndjson` 补齐项目任务树）。
+可在回放 `demo/fusion.ndjson` 至第 14 条后，在终端一按 Ctrl+C 停服，观察画布保留最后画面并提示断线。在终端二尝试回放第 15 条，确认发送失败。在终端一用原端口和目录重启服务。
 
 ```sh
 sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
+
+在终端二用标签页显示的新码替换 `<CODE>`，在 120 秒内重新配对。
+
+```sh
+sitrepd pair <CODE> --port 4318 --data-dir .sitrepd/walkthrough
+```
+
+画布恢复连接后，原样重发第 15 条。之后可继续回放 `demo/project-zh.ndjson` 补齐项目任务树。

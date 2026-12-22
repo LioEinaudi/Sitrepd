@@ -635,7 +635,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let task = tokio::spawn(listen(listener, server, stop.clone()));
     println!(
         "Agent 简报  http://127.0.0.1:{port}/\n数据目录  {}",
-        endpoint.data_dir.display()
+        crate::security::terminal::TerminalText::path(&endpoint.data_dir)
     );
     if seed {
         println!(

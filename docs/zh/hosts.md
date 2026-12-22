@@ -19,14 +19,16 @@ Linux 和 macOS 使用原生可执行文件 `sitrepd`，Windows 使用 `sitrepd.
 | 前台运行 | `sitrepd serve` | 占用当前终端，在该终端按 `Ctrl+C` 停止。 |
 | 重启或停止托管服务 | `sitrepd restart` 或 `sitrepd down` | 核验托管实例身份后才会停止服务。两条命令都不会停止前台服务。离线时 `restart` 直接启动服务。 |
 
-### 从 v0.4.0 升级
+<a name="从-v040-升级"></a>
 
-从 v0.4.0 升级会复用原有数据目录、SQLite v1 架构和工作区绑定。前台进程请用 `Ctrl+C` 手动停止，受管守护进程请使用相同 `--port` 和 `--data-dir` 执行 `sitrepd down` 或 `sitrepd restart`，以便通过旧版 `write.token` 关闭经校验的 v0.4.0 实例。重启后运行 `sitrepd status` 和 `sitrepd doctor` 检查状态。`write.token` 会保留在磁盘并由 `sitrepd doctor` 报告，新服务端不会接受它。
+### 从 v0.3.x 或 v0.4.0 升级
 
-1. 暂停写入，停服后做好[冷备](./operations.md#停机备份与恢复)。替换程序前请关闭宿主启动的适配器进程。
-2. 安装新版本，用 `sitrepd restart` 启动托管服务，或用 `sitrepd serve` 在前台运行。
-3. 用 `sitrepd status` 核对结果。`up` 和 `status` 都会显示 `/api/health/full` 返回的版本 `version` 和构建指纹 `build`。原生版本在编译时嵌入 SHA-256 指纹，取前 12 位小写十六进制字符。任一值缺失或与 CLI 不匹配时会提示重启。
-4. 按下文更新 MCP 启动命令，执行 `sitrepd install-skill --project .`，并在各个已追踪的仓库中用 `sitrepd init` 刷新已有围栏指令。然后重开宿主会话，刷新已打开的画布。
+1. 先暂停写入并关闭宿主适配器。前台服务按 `Ctrl+C` 退出。**受管的 v0.3.x 服务必须在替换程序前用旧版执行 `sitrepd down --port <port> --data-dir <dir>`**。将占位符替换为实际端口和数据目录。v0.4.0 也可用旧版停服。新版 `down` 或 `restart` 只能通过私有目录中的旧版 `write.token` 关闭身份匹配的受管 v0.4.0 实例。
+2. 等待进程完全退出，做好[冷备](./operations.md#停机备份与恢复)。可以沿用 SQLite v1 数据库和工作区绑定。新版服务端不接受遗留的 `write.token`，`sitrepd doctor` 会报告其存在。
+3. Windows 用户请检查数据目录和工作区 `.sitrepd` 的所有者与访问权限。若可信目录仅有多余的继承权限，可用 `icacls` 收紧权限。若目录曾共享或令牌可能已暴露，请将可信的 `sitrepd.sqlite` 冷备份及配套文件恢复到新私有目录，重新配置工作区，切勿沿用旧令牌。详见 [Windows 升级步骤](./operations.md#windows-upgrade)。
+4. 安装新版本，用 `sitrepd up` 启动托管服务，或用 `sitrepd serve` 在前台运行。用 `sitrepd status` 和 `sitrepd doctor` 核对结果。所有命令都要使用选定的 `--port` 和 `--data-dir`。`up` 和 `status` 都会显示 `/api/health/full` 返回的版本 `version` 和构建指纹 `build`。原生版本在编译时嵌入 SHA-256 指纹，取前 12 位小写十六进制字符。任一值缺失或与 CLI 不匹配时会提示重启。
+5. 按下文更新 MCP 启动命令，执行 `sitrepd install-skill --project .`，并在各个已追踪的仓库中用 `sitrepd init` 刷新已有围栏指令。然后重开宿主会话，刷新已打开的画布。
+6. 从 v0.3.x 或 v0.4.0 升级后，以及每次重启服务或刷新页面后，每个只读标签页都需要重新配对。请在服务所在主机上核对新码，替换所有占位符，在 120 秒内自行运行 `sitrepd pair <CODE> --port <port> --data-dir <dir>`，不要将配对码发给模型。全新启动的 `--temp --demo --seed` 演示无需配对。
 
 ### 桌面和 SSH 访问
 
@@ -405,13 +407,19 @@ sitrepd start \
   --open
 ```
 
+请先在原终端用刚才的 `$drill` 目录为只读标签页配对。核对并用浏览器显示的配对码替换 `<CODE>`，在 120 秒内自行执行。刷新页面或重启服务后，请用新码重复此步骤。
+
+```sh
+sitrepd pair <CODE> --port 4318 --data-dir "$drill/data"
+```
+
 在 Claude Code 中，将以下提示词里的 `<DRILL_DIR>` 替换为上面打印的实际路径。若宿主需要绝对路径，请将命令中的 `sitrepd` 换成同一可执行文件的完整路径。Codex CLI 请将开头的 `/agent-report` 换成 `$agent-report`。在 Antigravity 中，请让 Agent 使用 `agent-report` Skill 并传入 `--actor agy`。这是独立的一次性练习，因此提示词明确授权 Agent 在验证后结案。
 
 ```text
 /agent-report 继续执行已在独立工作区 <DRILL_DIR>/ws 启动的 Sitrepd 练习任务（数据目录 <DRILL_DIR>/data，端口 4318），请用原生 CLI 命令 sitrepd，所有命令都显式带 --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318，每次写入另加 --task roster-drill。不要改项目文件，也不要改原仓库的 .sitrepd/current.json 绑定。先对该独立工作区执行 sitrepd resume roster-drill --compact，再用本地严格 JSON 解析器测试字符串 ["小李",]，目标是只导入“小李”一人。若解析失败，将阶段切换为“修复格式”（--subtopic "修复格式"），先在尾逗号后补 null，检查结果能否满足目标，再尝试去掉尾逗号并复测。分别用 method 汇报两个方案，用 progress 汇报各自的结果，最后用 resolve 提交复测依据，完成后提交 finish。
 ```
 
-打开 [`http://127.0.0.1:4318/?task=roster-drill`](http://127.0.0.1:4318/?task=roster-drill) 在 L2 任务执行画布核对阶段框（阶段标题只显示名称和时间，SVG 虚线按节点紧致包边）和两条方案。练习任务未指定项目，在按项目展开和折叠的抽屉中归入**独立任务**（点项目标题进入 L1 项目任务树，点任务行直接进 L2 画布）。在 L1 点击项目卡片可进入画布，点眼睛按钮或右键可预览摘要。在 L2 点左上角项目面包屑返回 L1，`Esc` 优先关闭浮窗，再按一次适配全图，再按一次返回项目树。页面也支持 `?project=<name>`、`?project=<name>&task=<id>` 与旧 `?task=<id>`（同时传入时任务优先）。两个 `method` 都应指向同一问题，各自的 `progress` 结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点在 L3 节点详情核对复测依据及可选的 `detail`、`files`，确认只有成功路径合流至完成节点。
+在已配对的标签页 [`http://127.0.0.1:4318/?task=roster-drill`](http://127.0.0.1:4318/?task=roster-drill) 在 L2 任务执行画布核对阶段框（阶段标题只显示名称和时间，SVG 虚线按节点紧致包边）和两条方案。练习任务未指定项目，在按项目展开和折叠的抽屉中归入**独立任务**（点项目标题进入 L1 项目任务树，点任务行直接进 L2 画布）。在 L1 点击项目卡片可进入画布，点眼睛按钮或右键可预览摘要。在 L2 点左上角项目面包屑返回 L1，`Esc` 优先关闭浮窗，再按一次适配全图，再按一次返回项目树。页面也支持 `?project=<name>`、`?project=<name>&task=<id>` 与旧 `?task=<id>`（同时传入时任务优先）。两个 `method` 都应指向同一问题，各自的 `progress` 结果用 `parent_id` 指向对应方案。补 `null` 后数组多出一项，应标为 `dropped` 并在该处结束。去掉尾逗号后若复测符合目标，应提交 `resolve`，以 `ref` 关闭原问题。点击修复节点在 L3 节点详情核对复测依据及可选的 `detail`、`files`，确认只有成功路径合流至完成节点。
 
 演练结束后，在原 shell 中使用同一变量关闭该独立端口的托管服务，之后按需自行保留或清理该唯一临时路径。
 

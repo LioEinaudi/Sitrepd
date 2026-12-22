@@ -129,10 +129,12 @@ fn initialize_dir(dir: &Path) -> Result<()> {
 }
 
 pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
+    let dir = path.parent().context("missing parent")?;
+    super::config_guard::directories(dir)?;
     let Some(meta) = workspace::entry(path)? else {
         return Ok(None);
     };
-    verify_dir(path.parent().context("missing parent")?)?;
+    verify_dir(dir)?;
     ensure!(meta.is_file());
     let Some(mut file) = open_regular(path)? else {
         return Ok(None);

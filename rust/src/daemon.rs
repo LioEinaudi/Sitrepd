@@ -178,11 +178,15 @@ pub(crate) enum ServiceAction {
 /// The caller supplies the explicitly trusted management endpoint, never a
 /// workspace fallback. In particular, shutdown's exclusive-lock check must
 /// run in the lifecycle child, keeping the interactive client out of SQLite.
-pub(crate) async fn manage(endpoint: &Endpoint, action: ServiceAction) -> Result<ServiceState> {
+pub(crate) async fn manage(
+    endpoint: &Endpoint,
+    expected: ServiceState,
+    action: ServiceAction,
+) -> Result<ServiceState> {
     use ServiceAction::*;
     use ServiceState::*;
-    let before = probe_service(endpoint).await;
-    let verb = match (action, &before) {
+    ensure!(probe_service(endpoint).await == expected, "Service changed");
+    let verb = match (action, &expected) {
         (Up, Offline) => "up",
         (Down, Online { .. }) => "down",
         (Restart, Online { .. }) => "restart",
@@ -200,6 +204,9 @@ pub(crate) async fn manage(endpoint: &Endpoint, action: ServiceAction) -> Result
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Online { instance, .. } = &expected {
+        child.args(["--expect-instance", instance]);
+    }
     if action != Down {
         child.arg("--no-open");
     }
@@ -213,7 +220,7 @@ pub(crate) async fn manage(endpoint: &Endpoint, action: ServiceAction) -> Result
         matches!(
             (action, &after),
             (Down, Offline) | (Up | Restart, Online { .. })
-        ) && after != before,
+        ) && after != expected,
         "Could not verify the requested service state."
     );
     Ok(after)
@@ -410,11 +417,15 @@ async fn ensure_with_stale(
     )
 }
 
-async fn request_stop(endpoint: &Endpoint, restart: bool) -> Result<Option<Owner>> {
+async fn request_stop(
+    endpoint: &Endpoint,
+    restart: bool,
+    expected: Option<&str>,
+) -> Result<Option<Owner>> {
     let owner = read_owner(&endpoint.data_dir.join("daemon.json"))?;
     let refused = "daemon.json 与在线服务的 PID、端口或数据目录不匹配，拒绝停止。";
     let Some(mut conn) = Connection::connect(endpoint.port).await? else {
-        ensure!(restart || owner.is_none(), refused);
+        ensure!(expected.is_none() && (restart || owner.is_none()), refused);
         return Ok(None);
     };
     let owner = owner.context(refused)?;
@@ -422,7 +433,8 @@ async fn request_stop(endpoint: &Endpoint, restart: bool) -> Result<Option<Owner
     let public = conn.public_health().await.context(refused)?;
     let legacy = public.get("auth_v").is_none();
     let info = if legacy {
-        ensure!(public["version"] == "0.4.0", refused);
+        // A pinned TUI action always requires authenticated health.
+        ensure!(expected.is_none() && public["version"] == "0.4.0", refused);
         public
     } else {
         ensure!(public["auth_v"] == 2 && public["ok"] == true, refused);
@@ -430,6 +442,7 @@ async fn request_stop(endpoint: &Endpoint, restart: bool) -> Result<Option<Owner
     };
     ensure!(
         valid_health(&info, endpoint)
+            && expected.is_none_or(|id| info["instance"] == id)
             && info["pid"] == owner.pid
             && info["started_at"] == owner.started_at,
         refused
@@ -456,8 +469,9 @@ fn database_released(dir: &Path) -> Result<bool> {
     Ok(db.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;").is_ok())
 }
 
-async fn stop(endpoint: &Endpoint, restart: bool) -> Result<()> {
-    let Some(owner) = tokio::time::timeout(START_TIMEOUT, request_stop(endpoint, restart))
+async fn stop(endpoint: &Endpoint, restart: bool, expected: Option<&str>) -> Result<()> {
+    let request = request_stop(endpoint, restart, expected);
+    let Some(owner) = tokio::time::timeout(START_TIMEOUT, request)
         .await
         .context("等待服务响应超时。")??
     else {
@@ -711,7 +725,7 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
             println!(
                 "sitrepd pair <code> --port {} --data-dir \"{}\"",
                 endpoint.port,
-                endpoint.data_dir.display()
+                crate::security::terminal::TerminalText::path(&endpoint.data_dir)
             );
             return Ok(());
         }
@@ -753,7 +767,13 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
 fn printable(text: &str, limit: usize) -> String {
     text.chars()
         .take(limit)
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if crate::security::terminal::control(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -791,6 +811,9 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let args = &args;
     let start = matches!(command, "up" | "restart");
     let mut strings = vec!["port", "data-dir", "workspace"];
+    if command != "up" {
+        strings.push("expect-instance");
+    }
     if start {
         strings.extend(["stale-seconds", "privacy"]);
     }
@@ -807,6 +830,11 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         options.pos.is_empty() && options.get("workspace") != Some(""),
         "请指定有效的 --port、--data-dir 和 --workspace。"
     );
+    let expected = options.get("expect-instance");
+    ensure!(
+        expected.is_none_or(|id| id.len() == 36 && Uuid::parse_str(id).is_ok()),
+        "Invalid --expect-instance"
+    );
     // A workspace may never select which daemon to stop.
     let endpoint = Endpoint::resolve(options.get("port"), options.get("data-dir"), None)?;
     let address = format!("http://127.0.0.1:{}/", endpoint.port);
@@ -822,7 +850,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         );
         let trace = Trace::server(&options)?;
         if command == "restart" {
-            stop(&endpoint, true).await?;
+            stop(&endpoint, true, expected).await?;
         }
         let info = ensure_with_stale(&endpoint, stale, policy, Some(trace)).await?;
         ensure!(
@@ -832,7 +860,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         print_health(&info);
         show_dashboard(&address, options.has("open"));
     } else {
-        stop(&endpoint, false).await?;
+        stop(&endpoint, false, expected).await?;
         println!("Sitrepd 已离线 · {address}");
     }
     Ok(())
@@ -914,7 +942,11 @@ mod tests {
         );
         drop(listener);
         assert_eq!(probe_service(&endpoint).await, ServiceState::Offline);
-        assert!(manage(&endpoint, ServiceAction::Down).await.is_err());
+        assert!(
+            manage(&endpoint, ServiceState::Offline, ServiceAction::Down)
+                .await
+                .is_err()
+        );
         assert!(std::fs::read_dir(dir.path())?.next().is_none());
         Ok(())
     }

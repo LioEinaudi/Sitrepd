@@ -1,7 +1,7 @@
 //! Validate the owner and DACL through the opened handle. A new data
 //! directory inherits its parent's ACL until we protect it, before any
 //! secrets or database files are created.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -37,14 +37,21 @@ impl Drop for Descriptor {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Windows requires a private directory. Check inherited permissions with icacls or cold-restore sitrepd.sqlite to a new private data directory. See docs/operations.md."
+)]
+pub struct DirectoryAcl;
+
 pub fn directory(path: &Path, initialize: bool) -> Result<()> {
     let file = OpenOptions::new()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | if initialize { WRITE_DAC } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+        .open(path)
+        .context(DirectoryAcl)?;
     let meta = file.metadata()?;
     ensure!(meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
-    verify(&file, initialize)
+    verify(&file, initialize).context(DirectoryAcl)
 }
 
 // Replacement files inherit their directory's ACL, which may be broader

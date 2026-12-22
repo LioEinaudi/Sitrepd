@@ -150,18 +150,57 @@ Press `q` or `Ctrl+C` to quit the terminal interface without stopping the backgr
 
 ## Upgrading & Restarting the Daemon
 
-Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace bindings. Stop a foreground daemon with `Ctrl+C`, or run `sitrepd down` or `sitrepd restart` with the same `--port` and `--data-dir` to shut down a verified managed v0.4.0 instance with legacy `write.token`. The CLI waits for the listener and SQLite lock to be released. After a restart, verify with `sitrepd status` and `sitrepd doctor`. `write.token` stays untouched, `sitrepd doctor` reports it, and the new server never accepts it.
+Before upgrading from v0.3.x or v0.4.0 to v0.5+, stop writes and close host adapters.
 
-Make a [cold backup](#cold-backup--restore) before upgrading. The CLI will only send a legacy shutdown request if the PID, port, data directory and start time match the private `daemon.json` record.
+- Press `Ctrl+C` for a foreground service. For a managed v0.3.x daemon, use the old binary to run `sitrepd down --port <port> --data-dir <dir>` before replacement. Substitute the active port and data directory.
+- You can stop v0.4.0 with its own binary too. The newer CLI can use `down` or `restart` with legacy `write.token` only when the PID, port, directory and start time match the private managed v0.4.0 `daemon.json`. The CLI waits for the listener and SQLite lock to be released.
+- Wait for the process to exit and make a [cold backup](#cold-backup--restore). SQLite schema v1 is unchanged. An in-place upgrade leaves `write.token` untouched. The new server ignores it and `sitrepd doctor` reports it.
 
-Re-run the pinned installer (`install.sh` / `install.ps1`), run `brew upgrade sitrepd`, or extract the new release archive, and update any MCP host that previously used a Node entry point to [run the native adapter](hosts.md#configure-the-mcp-adapter). For a managed daemon using a custom endpoint, pass the same `--port` and `--data-dir` as before:
+<a name="windows-upgrade"></a>
 
-```sh
-sitrepd restart
-sitrepd status
+### Windows upgrade
+
+Check the data directory and the workspace’s `.sitrepd` separately. The owner must be your user or the default elevated owner, `Administrators`. The DACL may grant access only to your user, `SYSTEM` and `Administrators`. In PowerShell, set `$dir` to the full path of each affected directory. Check the owner and look for inherited entries marked `(I)`.
+
+```powershell
+(Get-Acl -LiteralPath $dir).Owner
+icacls $dir
 ```
 
+Only proceed if ownership is correct, the contents are trusted, credentials have stayed private and the only issue is excess inherited permissions.
+
+```powershell
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls $dir /grant:r "*${sid}:(OI)(CI)F" /inheritance:r
+icacls $dir
+```
+
+[`icacls`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) grants your account full control and disables inheritance, removing inherited entries. Recheck the directory and its children because explicit grants to other accounts remain. Never apply this to an entire user profile or repository.
+
+#### Cold restore into a clean private directory
+
+Use this path when an existing directory is unsafe, shared, or contains untrusted files.
+
+1. Create a new, empty private data directory outside Git and restore only a trusted offline backup into it.
+2. Copy `sitrepd.sqlite` along with its matching `-wal`, `-shm`, and `-journal` files if present. When session linking is used, copy `session-links.sqlite` and its companion files from the same snapshot.
+3. Leave tokens, the outbox, daemon metadata and old ACLs behind. Sitrepd generates fresh scoped credentials on startup.
+4. If the workspace’s `.sitrepd` is also untrusted, recreate the settings in a clean private directory. Avoid reusing suspect files or links.
+
+### Start and verify
+
+Re-run the pinned installer (`install.sh` / `install.ps1`), run `brew upgrade sitrepd`, or extract the new release archive, and update any MCP host that previously used a Node entry point to [run the native adapter](hosts.md#configure-the-mcp-adapter). Replace the placeholders with the same port and chosen data directory throughout.
+
+```sh
+sitrepd up --port <port> --data-dir <dir>
+sitrepd status --port <port> --data-dir <dir>
+sitrepd doctor --port <port> --data-dir <dir>
+```
+
+Verify task history and reapply privacy settings. If the data directory moved, update host settings and workspace bindings before resuming writes.
+
 In each tracked repository, run `sitrepd install-skill --project .` and `sitrepd init` to refresh the Skill and fenced instructions. If you installed the Skill globally, update it once with `sitrepd install-skill` instead. Restart the host session and refresh the browser to load the new adapter and UI.
+
+After upgrading from v0.3.x or v0.4.0 and after each restart or reload, pair each read-only tab once. On the daemon host, replace all placeholders and run `sitrepd pair <CODE> --port <port> --data-dir <dir>` yourself within 120 seconds using the matching browser code. Keep the code out of model prompts. Fresh `--temp --demo --seed` runs skip pairing.
 
 - `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.
 - `GET /api/health/full` requires `read.token` or `admin.token` and adds `pid`, `port`, `data_dir`, `instance`, `started_at`, `privacy_policy` and privacy metadata.

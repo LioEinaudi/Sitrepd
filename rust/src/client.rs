@@ -238,6 +238,14 @@ impl Client {
                 "服务离线，请先启动服务。",
             )),
             Ok(Err(e)) if e.is::<AppError>() => Err(e.downcast::<AppError>().unwrap()),
+            Ok(Err(e))
+                if self.response_limit != usize::MAX
+                    && body.is_none()
+                    && *dispatched
+                    && e.is::<crate::transport::InvalidResponse>() =>
+            {
+                Err(AppError::new(502, "INVALID_RESPONSE", "Invalid response"))
+            }
             _ => Err(AppError::new(
                 503,
                 "SERVICE_UNAVAILABLE",
@@ -279,8 +287,14 @@ impl Client {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let (status, data) = match self.send(scope, path, body, &mut dispatched).await {
+            // A failed handshake on a retry is not a malformed task response.
+            // Only delivery decisions need to remember any previous dispatch.
+            let mut attempt_dispatched = false;
+            let attempt = self.send(scope, path, body, &mut attempt_dispatched).await;
+            dispatched |= attempt_dispatched;
+            let (status, data) = match attempt {
                 Ok(value) => value,
+                Err(e) if e.code == "INVALID_RESPONSE" => return Err(e),
                 Err(e) => {
                     if bootstrap && e.code == "SERVICE_OFFLINE" && delay != 450 {
                         bootstrap = false;
@@ -295,6 +309,8 @@ impl Client {
                 return Err(response_error(status, &data));
             } else if status.is_success() && valid(&data) {
                 return Ok(data);
+            } else if status.is_success() && body.is_none() && self.response_limit != usize::MAX {
+                return Err(AppError::new(502, "INVALID_RESPONSE", "Invalid response"));
             }
         }
         Err(if body.is_some() && !dispatched {
@@ -324,6 +340,58 @@ fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {
         return error;
     }
     AppError::new(502, "INVALID_RESPONSE", "本地服务返回异常错误信息。")
+}
+
+#[tokio::test]
+async fn bounded_read_retries_a_bad_proof_after_a_dispatched_request() -> anyhow::Result<()> {
+    use crate::security::auth;
+    use axum::{
+        Router,
+        extract::Query,
+        http::{StatusCode, Uri},
+    };
+    use std::{
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    let temp = tempfile::tempdir()?;
+    let data_dir = temp.path().join("data");
+    auth::prepare_dir(&data_dir)?;
+    let key = auth::random();
+    auth::write_private(&data_dir.join("read.token"), key.as_bytes())?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    assert!(!matches!(port, 4317 | 4318));
+    let count = Arc::new(AtomicUsize::new(0));
+    let step = count.clone();
+    let app = Router::new().fallback(
+        move |uri: Uri, Query(query): Query<HashMap<String, String>>| async move {
+            match (step.fetch_add(1, Ordering::SeqCst), uri.path()) {
+                (0 | 3, "/api/auth/proof") => {
+                    let proof = auth::proof(&key, Scope::Read, &query["nonce"], port);
+                    (
+                        StatusCode::OK,
+                        serde_json::json!({"proof": proof}).to_string(),
+                    )
+                }
+                (1, "/api/tasks") => (StatusCode::INTERNAL_SERVER_ERROR, "{}".into()),
+                (2, "/api/auth/proof") => (StatusCode::OK, "{".into()),
+                (4, "/api/tasks") => (StatusCode::OK, r#"{"tasks":[]}"#.into()),
+                _ => (StatusCode::BAD_REQUEST, "{}".into()),
+            }
+        },
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = Client::new(Endpoint { port, data_dir }, false).with_response_limit(1024);
+    let result = client.index().await;
+    server.abort();
+    assert!(result?.tasks.is_empty());
+    assert_eq!(count.load(Ordering::SeqCst), 5);
+    Ok(())
 }
 
 #[test]

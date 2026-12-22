@@ -86,6 +86,7 @@ pub struct NodeSummary {
     pub restricted: bool,
     pub text: Option<String>,
     pub kind: Option<String>,
+    pub result: Option<String>,
     pub outcome: Option<String>,
     pub subagent: Option<String>,
     pub parent_seq: Option<u64>,
@@ -101,7 +102,6 @@ pub struct NodeDetail {
     pub evidence: Option<String>,
     pub files: Vec<String>,
     pub next: Option<String>,
-    pub result: Option<String>,
 }
 
 pub struct SelectionPlan {
@@ -243,11 +243,9 @@ impl PreparedVisualization {
         let _ = progress.try_send("validating");
         let view = envelope::validate(&response, self.document.nodes.iter().map(|n| n.info.seq))?;
         let encoded = self.document.visualize(view, self.format)?;
-        self.guard.verify().await?;
-        if *cancel.borrow() || cancel.has_changed().is_err() {
-            return Err(ExportError::Cancelled);
-        }
-        destination.publish(encoded.as_bytes())?;
+        destination
+            .verify_and_publish(encoded.as_bytes(), self.guard.verify(), cancel)
+            .await?;
         let _ = progress.try_send("published");
         Ok(Artifact {
             bytes: encoded.len(),
@@ -304,15 +302,23 @@ impl TaskSnapshot {
     // copy or screen the prose of unrelated nodes for a small selection.
     pub fn nodes(&self) -> &[NodeSummary] {
         self.summaries.get_or_init(|| {
+            let visible: Vec<_> = self
+                .index
+                .events
+                .iter()
+                .map(|e| self.policy.permits(e))
+                .collect();
             self.index
                 .events
                 .iter()
                 .enumerate()
                 .map(|(i, event)| {
-                    let restricted = !self.policy.permits(event);
+                    let restricted = !visible[i];
                     let links = &self.index.links[i];
-                    let sequence =
-                        |pos: Option<usize>| pos.filter(|_| !restricted).map(|n| n as u64 + 1);
+                    let sequence = |pos: Option<usize>| {
+                        pos.filter(|&n| !restricted && visible[n])
+                            .map(|n| n as u64 + 1)
+                    };
                     let text = |key| {
                         render::field(event, key)
                             .filter(|_| !restricted)
@@ -326,16 +332,11 @@ impl TaskSnapshot {
                         text: text("text"),
                         kind: (!restricted).then(|| event["type"].as_str().unwrap().to_owned()),
                         outcome: text("outcome"),
+                        result: text("result"),
                         subagent: text("subagent"),
                         parent_seq: sequence(links.parent),
                         ref_seq: sequence(links.target),
-                        // Unlike parent and ref, this reverse link comes from
-                        // the closing event. Do not reveal a restricted edge.
-                        closure_seq: sequence(
-                            links
-                                .closure
-                                .filter(|&pos| self.policy.permits(&self.index.events[pos])),
-                        ),
+                        closure_seq: sequence(links.closure),
                     }
                 })
                 .collect()
@@ -387,7 +388,6 @@ impl TaskSnapshot {
                 .map(terminal)
                 .collect(),
             next: text("next"),
-            result: text("result"),
         })
     }
 
@@ -459,10 +459,20 @@ impl PreparedExport {
     }
 
     pub async fn write(self, output: OutputOptions) -> Result<Artifact, ExportError> {
+        let (_sender, cancel) = tokio::sync::watch::channel(false);
+        self.write_cancellable(output, cancel).await
+    }
+
+    pub async fn write_cancellable(
+        self,
+        output: OutputOptions,
+        cancel: Cancellation,
+    ) -> Result<Artifact, ExportError> {
         let format = self.preview.format;
         let destination = Destination::check(&output, format, self.guard.data_dir())?;
-        self.guard.verify().await?;
-        destination.publish(self.encoded.as_bytes())?;
+        destination
+            .verify_and_publish(self.encoded.as_bytes(), self.guard.verify(), cancel)
+            .await?;
         Ok(Artifact {
             bytes: self.encoded.len(),
             format,

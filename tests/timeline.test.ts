@@ -17,6 +17,25 @@ function stored(events: ReportEvent[]): StoredEvent[] {
 
 const legacy = fixture('tests/fixtures/legacy.ndjson');
 
+test('legacy branch-labelled controls change task status without moving the main phase', () => {
+  const events = stored(legacy).map(e => e.seq < 6 ? e : {
+    ...e, subagent: e.seq === 8 ? 'finish-only' : 'historical', subtopic: 'branch', actor: 'worker',
+  });
+  const timeline = createTimeline(events);
+  for (const [seq, status] of [[6, 'waiting'], [7, 'running'], [8, 'done']] as const) {
+    const state = projectAt(timeline, seq);
+    const event = events[seq - 1];
+    assert.equal(state.status, status);
+    assert.equal(state.actor, 'worker');
+    assert.equal(state.next, 'next' in event ? event.next : null);
+    assert.equal(state.pending_ask, seq === 6 ? event : null);
+    assert.equal(state.stage_count, 1);
+    assert.equal(state.subtopic, undefined);
+    assert.equal(state.subagent_states?.historical.seq, Math.min(seq, 7));
+    assert.equal(state.subagent_states?.['finish-only'], undefined);
+  }
+});
+
 test('every inclusive prefix matches the visible reports in both directions', () => {
   for (const reports of [fixture('demo/fusion.ndjson'), fixture('demo/method.ndjson'), legacy,
     noiseEvents('noise'), interleaved]) {

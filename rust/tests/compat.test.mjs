@@ -91,7 +91,8 @@ async function serve(dir, action) {
       }
       return tasks.sort((a, b) => a.task_id.localeCompare(b.task_id));
     };
-    return await action({ get: request, post, index, token, base });
+    const cli = (...args) => run(executable, [...args, ...target], { ...options, timeout: 12_000 });
+    return await action({ get: request, post, index, token, base, cli });
   } finally {
     try {
       if (ready) {
@@ -481,7 +482,7 @@ test('complete v1 totals are authoritative and legacy branch control is read-onl
   const old = inspect(seed);
   const path = join(dir, 'copy');
   coldCopy(seed, path);
-  await serve(path, async ({ get, post, index }) => {
+  await serve(path, async ({ get, post, index, cli }) => {
     const tasks = await index();
     const phasesState = await get(byId('phases'));
     assert.equal(tasks.find(task => task.task_id === 'phases').stage_count, 3);
@@ -503,6 +504,12 @@ test('complete v1 totals are authoritative and legacy branch control is read-onl
     assert.equal(controls.subagent_states['finish-only'], undefined);
     assert.deepEqual(controls.last_event, controls.events[7]);
     assert.deepEqual(tasks, [summary(controls), summary(phasesState)]);
+    const output = join(dir, 'legacy.json');
+    await cli('export', '--task', 'docs-legacy', '--nodes', '6-8', '--out', output);
+    const { nodes } = JSON.parse(readFileSync(output, 'utf8'));
+    assert.deepEqual(nodes.map(n => [n.type, n.subagent]), [
+      ['ask', 'historical'], ['answer', 'historical'], ['finish', 'finish-only'],
+    ]);
     for (const { seq, received_at, ...event } of controls.events.slice(5)) {
       assert.equal(event.subagent, seq === 8 ? 'finish-only' : 'historical');
       assert.equal((await post(event, 403)).error.code, 'SUBAGENT_FORBIDDEN');

@@ -30,7 +30,7 @@ pub enum Work {
 pub enum Reply {
     Web(u64, Option<super::pair::Response>),
     Index(u64, ServiceState, Vec<Task>, Option<Arc<TaskSnapshot>>),
-    Loaded(u64, String, String, Option<Browser>),
+    Loaded(u64, String, String, Result<Browser, export::ExportError>),
     Report(Vec<TerminalText>),
     Managed(bool),
     Preview(
@@ -182,15 +182,14 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
             Reply::Index(gen_id, state, tasks, invalid)
         }
         Work::Load(ticket, id, instance) => {
-            let snapshot = export::load_task(export::TaskTarget {
+            let snapshot = export::TaskTarget {
                 task: Some(id.clone()),
                 workspace: target.root.to_str().map(String::from),
                 port: Some(endpoint.port.to_string()),
                 data_dir: endpoint.data_dir.to_str().map(String::from),
-            })
-            .await
-            .ok()
-            .filter(|s| s.instance() == instance);
+            }
+            .load_for_instance(&instance)
+            .await;
             Reply::Loaded(ticket, id, instance, snapshot.map(Browser::new))
         }
         Work::Inspect => {
@@ -212,9 +211,7 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
             })
         }
         Work::Manage(expected, action) => Reply::Managed(
-            target.can_manage
-                && daemon::probe_service(endpoint).await == expected
-                && daemon::manage(endpoint, action).await.is_ok(),
+            target.can_manage && daemon::manage(endpoint, expected, action).await.is_ok(),
         ),
     }
 }

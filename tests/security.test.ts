@@ -80,6 +80,27 @@ test('a rogue listener receives no Bearer, including after closing a valid proof
   }
 });
 
+test('client refuses credentials under a redirected ancestor even with valid proof', async t => {
+  const { dataDir, args, cli, listen } = await sandbox(t);
+  const child = join(dataDir, 'private');
+  await (await startService({ dataDir: child })).close();
+  const alias = dataDir + '-alias';
+  await symlink(dataDir, alias, 'junction');
+  t.after(() => unlink(alias));
+  let authorized = 0;
+  await listen((req, res) => {
+    if (relayProof(req, res, child)) return;
+    if (req.headers.authorization) authorized++;
+    res.end('{"ok":true}');
+  });
+  args[3] = join(alias, 'private');
+  await assert.rejects(cli('pair', 'ABC-234'));
+  assert.equal(authorized, 0);
+  args[3] = child;
+  await cli('pair', 'ABC-234');
+  assert.equal(authorized, 1);
+});
+
 for (const action of ['down', 'restart']) {
   test(`${action} migrates only a matching live v0.4.0 instance, then waits for SQLite release`, async t => {
     const { endpoint, port, dataDir, cli, server, listen } = await sandbox(t);
@@ -126,6 +147,7 @@ for (const action of ['down', 'restart']) {
       health = JSON.stringify(legacy);
       for (status of [401, 403]) await assert.rejects(cli(action));
       status = 200;
+      await assert.rejects(cli(action, '--expect-instance', legacy.instance));
       assert.equal(authorized, 0);
       await cli(action);
       assert.equal(authorized, 1);

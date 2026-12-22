@@ -186,6 +186,9 @@ fn nodes(frame: &mut Frame, area: Rect, app: &App) {
             let line = Line::from(text);
             match n.kind.as_deref() {
                 Some("problem" | "ask") => line.yellow(),
+                Some("finish") if matches!(n.result.as_deref(), Some("failed" | "cancelled")) => {
+                    line.red()
+                }
                 Some("resolve" | "finish") => line.green(),
                 Some("method" | "decision") => line.light_blue(),
                 _ => line,
@@ -214,7 +217,7 @@ fn details(app: &App) -> String {
         ("Actor", d.actor),
         ("Agent", n.subagent),
         ("Next", d.next),
-        ("Result", d.result),
+        ("Result", n.result),
         ("Outcome", n.outcome),
         ("Stage", d.stage.map(|s| format!("{:02} {s}", n.segment))),
     ] {

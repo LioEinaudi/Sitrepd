@@ -18,6 +18,7 @@ use crate::{
     daemon,
     protocol::{AppError, MAX_SAFE, assert_main_control, parse_event, valid_id, valid_text},
     resume::{self, Mode},
+    security::terminal::{control, terminal},
     skill, tracking,
     workspace::{self, Pointer},
 };
@@ -73,14 +74,14 @@ pub fn task_list(tasks: &[Value]) {
             .as_str()
             .unwrap_or_default()
             .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
+            .map(|c| if control(c) { ' ' } else { c })
             .collect();
         let units: Vec<u16> = goal.encode_utf16().take(88).collect();
         println!(
             "{}  {}  v{}  {}",
-            task["task_id"].as_str().unwrap_or_default(),
-            task["status"].as_str().unwrap_or_default(),
-            task["version"],
+            terminal(task["task_id"].as_str().unwrap_or_default()),
+            terminal(task["status"].as_str().unwrap_or_default()),
+            terminal(&task["version"].to_string()),
             String::from_utf16_lossy(&units)
         );
     }
@@ -448,16 +449,20 @@ pub(crate) async fn update(
     let requested = raw.get("event_id");
     let automatic = raw.get("base_version").is_none();
     let inherit = raw.get("subtopic").is_none();
-    // A credential-shaped retry ID must be confirmed even when the caller
-    // provided all fields and no phase or version lookup was necessary.
-    let state =
-        if requested.is_some() || automatic || inherit || crate::security::request_task_id(id) {
-            client
-                .get(id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
-                .await?
-        } else {
-            Value::Null
-        };
+    // Outbox admission needs authenticated task metadata even when both
+    // version and phase are explicit. Only explicit retries need history.
+    let state = if requested.is_some()
+        || automatic
+        || inherit
+        || crate::outbox::eligible(&raw)
+        || crate::security::request_task_id(id)
+    {
+        client
+            .get(id, Some(if requested.is_some() { 0 } else { MAX_SAFE }))
+            .await?
+    } else {
+        Value::Null
+    };
     // Restore the original base, author and even the absence of a phase on
     // an explicit retry. The server checks payload identity before version.
     let original = requested.and_then(|key| {

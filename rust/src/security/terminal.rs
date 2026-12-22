@@ -31,6 +31,10 @@ pub(super) fn restricted(text: &str, blocked: fn(&str) -> bool) -> bool {
 pub(crate) struct TerminalText(String);
 
 impl TerminalText {
+    pub(crate) fn path(path: &std::path::Path) -> Self {
+        Self::resource(&path.to_string_lossy())
+    }
+
     pub(crate) fn new(text: &str) -> Self {
         Self::screen(text, restricted_text)
     }

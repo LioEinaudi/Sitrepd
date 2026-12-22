@@ -64,7 +64,7 @@ struct Entry {
     blocked: Option<Block>,
 }
 
-fn eligible(e: &Value) -> bool {
+pub(crate) fn eligible(e: &Value) -> bool {
     matches!(
         e["type"].as_str(),
         Some("progress" | "method" | "decision" | "problem" | "resolve")

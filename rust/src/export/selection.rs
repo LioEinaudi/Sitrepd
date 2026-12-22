@@ -165,13 +165,7 @@ impl Index {
             {
                 return Err(InvalidSnapshot);
             }
-            // Task transport intentionally leaves historical events opaque.
-            // Reuse the wire validator, excluding only server receipt fields.
-            let mut payload = event.clone();
-            let fields = payload.as_object_mut().ok_or(InvalidSnapshot)?;
-            fields.shift_remove("seq");
-            fields.shift_remove("received_at");
-            protocol::parse_event(&payload).map_err(|_| InvalidSnapshot)?;
+            protocol::validate_stored_event(event).map_err(|_| InvalidSnapshot)?;
             let id = event["event_id"].as_str().ok_or(InvalidSnapshot)?;
             let lookup = |field: &str| {
                 event[field]
@@ -456,6 +450,25 @@ mod tests {
 
     #[test]
     fn invalid_snapshots_are_rejected_before_selection() {
+        let mut legacy = fixture(
+            include_str!("../../../tests/fixtures/legacy.ndjson"),
+            "docs-legacy",
+        );
+        legacy[5]["subagent"] = "historical".into();
+        for (field, value) in [
+            ("subagent", json!("😀".repeat(33))),
+            ("subagent", Value::Null),
+            ("next", json!(" ")),
+            ("outcome", json!("adopted")),
+            ("detail", json!("\u{1}".repeat(3000))),
+        ] {
+            let mut events = legacy.clone();
+            events[5][field] = value;
+            assert!(matches!(
+                Index::new("docs-legacy", events),
+                Err(InvalidSnapshot)
+            ));
+        }
         for (pos, field, value) in [
             (0, "subagent", json!("invalid-branch")),
             (1, "event_id", json!("e01")),
