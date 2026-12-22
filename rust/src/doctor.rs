@@ -19,6 +19,9 @@ use std::{
     sync::LazyLock,
 };
 
+// Match the response budget used for authenticated browsing and export.
+const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+
 // Token diagnostics never parse credentials. Opening the regular file checks
 // its owner, mode / DACL and link count on the same handle.
 fn credentials(dir: &Path) -> (Value, Value, bool) {
@@ -326,7 +329,7 @@ pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
     if git == "warning" {
         tips.push("Check Git tracking and /.sitrepd/ exclusions.");
     }
-    let info = daemon::get_health(ep).await;
+    let info = daemon::bounded_health(ep, MAX_RESPONSE).await;
     let service = match &info {
         Ok(Some(_)) => "online",
         Ok(None) => {
@@ -361,7 +364,8 @@ pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
     }
     let mut index = None;
     if let Some(health) = health {
-        match Client::new(ep.clone(), false).index().await {
+        let client = Client::new(ep.clone(), false).with_response_limit(MAX_RESPONSE);
+        match client.index().await {
             Ok(i) if i.instance.as_deref() == health["instance"].as_str() => {
                 index = Some(i);
             }
@@ -680,6 +684,10 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/fixtures/doctor_limits.rs"]
+pub(crate) mod limits;
 
 #[cfg(test)]
 mod tests {
