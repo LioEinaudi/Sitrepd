@@ -525,9 +525,27 @@ fn open_url(address: &str) -> bool {
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        tokio::process::Command::from(opener)
+            .spawn()
+            .map(reap_opener)
+            .is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        opener.spawn().is_ok()
+    }
+}
+
+// Dropping the task handle detaches the waiter. A long-lived terminal can
+// open more dashboards even when an earlier opener is still running.
+#[cfg(unix)]
+fn reap_opener(mut child: tokio::process::Child) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    })
 }
 
 pub fn show_dashboard(address: &str, open: bool) {
@@ -814,6 +832,31 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repeated_openers_are_reaped_before_the_terminal_exits() -> Result<()> {
+        use nix::{
+            errno::Errno,
+            sys::wait::{WaitPidFlag, waitpid},
+            unistd::Pid,
+        };
+
+        let dir = tempfile::tempdir()?;
+        let mut openers = Vec::new();
+        for _ in 0..3 {
+            let child = tokio::process::Command::new("/usr/bin/true")
+                .current_dir(dir.path())
+                .spawn()?;
+            let pid = Pid::from_raw(child.id().unwrap() as i32);
+            openers.push((pid, reap_opener(child)));
+        }
+        for (pid, task) in openers {
+            tokio::time::timeout(Duration::from_secs(5), task).await??;
+            assert_eq!(waitpid(pid, Some(WaitPidFlag::WNOHANG)), Err(Errno::ECHILD));
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn dashboard_links_validate_ids_and_do_not_bootstrap() -> Result<()> {
