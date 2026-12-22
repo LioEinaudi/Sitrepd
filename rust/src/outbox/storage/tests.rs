@@ -198,12 +198,107 @@ async fn inspect_scopes_counts_without_collecting_expired_entries() -> Result<()
 }
 
 #[tokio::test]
-async fn serialized_byte_limit_refuses_a_new_entry_before_the_count_limit() -> Result<()> {
+async fn independent_unconfirmed_reports_fill_64_slots_and_preserve_every_retry() -> Result<()> {
+    use crate::{
+        config::Endpoint,
+        outbox::{Delivery, database_id},
+        security::privacy::Registry,
+    };
+    let (home, data) = fixture()?;
+    let root = home.path().canonicalize()?;
+    // Only the file identity is used for admission. No daemon is needed.
+    fs::write(data.join("sitrepd.sqlite"), [])?;
+    let health = json!({
+        "database_id": &database_id(&data)?[..32],
+        "privacy": Registry::load(&data, None)?.metadata(),
+    });
+    let ep = Endpoint {
+        data_dir: data.clone(),
+        port: u16::MAX,
+    };
+    let state = json!({"task_id":"work","version":1,"started_at":"2026-01-01T00:00:00Z"});
+    let delivery = Delivery {
+        root: &root,
+        health: &health,
+        state: &state,
+        automatic: true,
+    };
+    let event = |id| {
+        let mut event = report(id).event;
+        event["subagent"] = format!("branch-{id}").into();
+        event["parent_id"] = "dispatch".into();
+        event
+    };
+    for id in 0..64 {
+        assert_eq!(delivery.enqueue(&ep, &event(id)).await, (true, ""));
+    }
+    assert_eq!(
+        delivery.enqueue(&ep, &event(64)).await,
+        (false, "OUTBOX_FULL")
+    );
+    assert_eq!(delivery.enqueue(&ep, &event(0)).await, (true, ""));
+    let saved = Queue::inspect(&data)?.unwrap();
+    assert_eq!(saved.records.len(), 64);
+    assert!(saved.bytes < MAX_BYTES / 2);
+    for (id, record) in saved.records.iter().enumerate() {
+        assert_eq!(record.entry.order, (id + 1) as u64);
+        assert_eq!(record.entry.event, event(id));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saturated_queue_reuses_only_expired_slots_before_the_next_flush() -> Result<()> {
     let (_home, data) = fixture()?;
     let mut queue = Queue::lock(&data, true).await?.unwrap();
+    for id in 0..64 {
+        queue.insert(report(id))?;
+    }
+    assert!(queue.insert(report(64)).unwrap_err().is::<Full>());
+    for index in [0, 31, 63] {
+        let mut expired = queue.records[index].entry.clone();
+        expired.created_ms -= 86_400_000;
+        queue.replace(index, expired)?;
+    }
+    drop(queue);
+    let mut queue = Queue::lock(&data, false).await?.unwrap();
+    for id in 64..67 {
+        queue.insert(report(id))?;
+    }
+    assert!(queue.insert(report(67)).unwrap_err().is::<Full>());
+    let retained = (0..67).filter(|id| !matches!(id, 0 | 31 | 63));
+    assert_eq!(queue.records.len(), 64);
+    for (record, id) in queue.records.iter().zip(retained) {
+        assert_eq!(record.entry.event, report(id).event);
+        assert_eq!(record.entry.order, (id + 1) as u64);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn serialized_byte_limit_refuses_a_new_entry_before_the_count_limit() -> Result<()> {
+    exhaust_bytes(&[]).await
+}
+
+#[tokio::test]
+async fn detailed_reports_with_20_files_exhaust_bytes_before_the_count_limit() -> Result<()> {
+    let files: Vec<_> = (0..20)
+        .map(|i| format!("docs/{i}/{}report.md", "section-".repeat(23)))
+        .collect();
+    exhaust_bytes(&files).await
+}
+
+async fn exhaust_bytes(files: &[String]) -> Result<()> {
+    let (_home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    assert_eq!(MAX_BYTES, 1024 * 1024);
     for id in 0..MAX_ENTRIES {
         let mut item = report(id);
-        item.event["text"] = "测".repeat(1000).into();
+        if files.is_empty() {
+            item.event["text"] = "测".repeat(1000).into();
+        } else {
+            item.event["files"] = json!(files);
+        }
         item.event["detail"] = "试".repeat(4000).into();
         item.event["next"] = "".into();
         let room = EVENT_BYTES - item.event.to_string().len();
@@ -221,6 +316,10 @@ async fn serialized_byte_limit_refuses_a_new_entry_before_the_count_limit() -> R
             assert_eq!(saved.records.len(), id);
             for (n, record) in saved.records.iter().enumerate() {
                 assert_eq!(record.entry.event["event_id"], format!("e{n}"));
+                if !files.is_empty() {
+                    assert_eq!(record.entry.event["files"], json!(files));
+                }
+                assert_eq!(record.entry.event["detail"], "试".repeat(4000));
             }
             return Ok(());
         }

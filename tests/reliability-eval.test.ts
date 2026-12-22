@@ -711,6 +711,87 @@ async function safeguards(t: TestContext) {
   await history('safety', ['dispatch']);
 }
 
+test('a burst on one branch cannot overtake or multiply its pending predecessor', async t => {
+  const { start, queue, attempts, entries, outbox, fault, rejected, cli, history } = await fixture(t);
+  const task = 'dependent';
+  await start(task);
+  const first = await queue(task, 'audit', '--subagent', 'checks');
+  const path = join(outbox, entries()[0]);
+  const original = read(path);
+  const next = (id: string, parent: string) => ['progress', 'Checked ' + id, '--task', task, '--event-id', id,
+    '--actor', 'audit', '--subagent', 'checks', '--parent', parent, '--next', 'Compare', '--detail', 'Tests passed'];
+  fault.mode = 'interrupt';
+  attempts.length = 0;
+  for (const [i, parent] of ['dispatch', 'audit', 'audit'].entries()) {
+    const result = await rejected(...next('check-' + i, parent));
+    assert.partialDeepStrictEqual(result, { code: 'PENDING_DELIVERY', queued: false });
+    assert.equal(entries().length, 1);
+    assert.equal(read(path), original);
+  }
+  assert.deepEqual(attempts.map(body => JSON.parse(body)), Array(9).fill(first));
+  fault.mode = 'none';
+  await cli(...next('check-1', 'audit'));
+  assert.deepEqual(entries(), []);
+  const state = await history(task, ['dispatch', 'audit', 'check-1']);
+  assert.partialDeepStrictEqual(state.last_event, { parent_id: 'audit', subagent: 'checks' });
+});
+
+test('concurrent flush rebases independent branches once and reconciles a lost receipt without reposting', async t => {
+  const { start, queue, fault, progress, rejected, entries, attempts, flush, history } = await fixture(t);
+  const task = 'independent';
+  await start(task);
+  const a = await queue(task, 'one', '--subagent', 'one', '--detail', 'First observation');
+  const b = await queue(task, 'two', '--subagent', 'two', '--files', 'a.md,b.md');
+  fault.mode = 'all-receipts';
+  assert.partialDeepStrictEqual(await rejected(...progress(task, 'saved', '--subagent', 'three')),
+    { delivery: 'unconfirmed', queued: true });
+  await history(task, ['dispatch', 'saved']);
+  assert.equal(entries().length, 3);
+  fault.mode = 'none';
+  attempts.length = 0;
+  const results = await Promise.all([flush(), flush()]);
+  assert.deepEqual(results.map(r => JSON.parse(r).confirmed).sort(), [0, 3]);
+  assert.deepEqual(attempts.map(body => JSON.parse(body)), [a, { ...a, base_version: 2 }, b, { ...b, base_version: 3 }]);
+  assert.deepEqual(entries(), []);
+  await history(task, ['dispatch', 'saved', 'one', 'two']);
+});
+
+// Copy a private, native envelope with unique order/IDs to avoid dozens of
+// additional transport backoffs. The daemon still validates every live POST.
+function copiesOf(outbox: string, template: { order: number; event: ReportEvent }, length: number) {
+  return Array.from({ length }, (_, i) => {
+    const path = join(outbox, (i + 1).toString(16).padStart(32, '0') + '.json');
+    const entry = { ...template, order: template.order + i + 1,
+      event: { ...template.event, event_id: 'queued-' + i, subagent: 'branch-' + i } };
+    writeFileSync(path, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
+    return path;
+  });
+}
+
+test('MCP report_update surfaces byte saturation before 64 entries and leaves all records intact', async t => {
+  const { start, queue, outbox, entries, mcp, fault, history } = await fixture(t);
+  const task_id = 'bytes';
+  const detail = '测'.repeat(4000);
+  const files = Array.from({ length: 20 }, (_, i) => 'docs/' + i + '/' + 'section-'.repeat(22) + 'note.md');
+  await start(task_id);
+  await queue(task_id, 'original', '--subagent', 'original', '--detail', detail, '--files', files.join(','));
+  const raw = read(join(outbox, entries()[0]));
+  // Reserve 40 bytes per entry for replacement, plus room for two-digit orders and IDs.
+  const count = Math.floor(1024 * 1024 / (bytes(raw) + 40 + 4));
+  assert.ok(count > 60 && count < 64);
+  copiesOf(outbox, JSON.parse(raw), count - 1);
+  const snapshot = () => entries().map(file => read(join(outbox, file)));
+  const full = snapshot();
+  assert.equal(full.length, count);
+  fault.mode = 'interrupt';
+  const { payload } = await mcp('report_update', { task_id, actor: 'overflow', event_id: 'overflow',
+    type: 'progress', subagent: 'overflow', parent_id: 'dispatch', text: 'Measured overflow', next: 'Compare',
+    detail, files }, true);
+  assert.partialDeepStrictEqual(payload.error, { code: 'DELIVERY_UNCONFIRMED', queued: false, queue_code: 'OUTBOX_FULL' });
+  assert.deepEqual(snapshot(), full);
+  await history(task_id, ['dispatch']);
+});
+
 async function capacity(t: TestContext) {
   const { mcp, fault, entries, rejected, progress, queue, start, doctor, outbox, history, run, attempts } = await fixture(t);
   await start('overflow');
@@ -718,26 +799,17 @@ async function capacity(t: TestContext) {
   await queue('capacity', 'survivor');
   const survivor = entries()[0];
   const template = JSON.parse(read(join(outbox, survivor)));
-  // Copy a private, native envelope with unique order/IDs. This avoids 63
-  // backoff loops and lets us expire just those entries without sleeping.
-  const copies = Array.from({ length: 63 }, (_, i) => {
-    const path = join(outbox, (i + 1).toString(16).padStart(32, '0') + '.json');
-    const entry = { ...template, order: template.order + i + 1,
-      event: { ...template.event, event_id: 'expired-' + i, subagent: 'branch-' + i } };
-    writeFileSync(path, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
-    return path;
-  });
+  const copies = copiesOf(outbox, template, 63);
   const snapshot = () => entries().map(file => read(join(outbox, file)));
   const full = snapshot();
   assert.equal(full.length, 64);
   assert.equal((await doctor()).delivery.pending_count, 64);
   fault.mode = 'interrupt';
   const error = await rejected(...progress('overflow', 'full'));
-  assert.ok(JSON.stringify(error).includes('OUTBOX_FULL'));
-  assert.equal(error.queued, false);
+  const fields = { code: 'DELIVERY_UNCONFIRMED', queued: false, queue_code: 'OUTBOX_FULL' };
+  assert.partialDeepStrictEqual(error, fields);
   const { payload } = await mcp('begin_task', { actor: 'lead', goal: 'Check capacity', next: 'Collect',
     intent: 'parallel', expect_task: 'capacity' }, true);
-  const fields = { code: 'DELIVERY_UNCONFIRMED', queued: false, queue_code: 'OUTBOX_FULL' };
   assert.partialDeepStrictEqual(payload, { ...fields, error: fields });
   assert.deepEqual(snapshot(), full);
   fault.mode = 'none';
@@ -750,11 +822,21 @@ async function capacity(t: TestContext) {
   assert.equal(entries().length, 64);
   attempts.length = 0;
   const outcomes = await Promise.all([run('flush', '--json'), run('flush', '--json')]);
-  assert.ok(outcomes.some(result => result.code === 0));
+  const summaries = outcomes.map(result => {
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  });
+  assert.equal(summaries[0].expired + summaries[1].expired, 63);
+  assert.equal(summaries[0].confirmed + summaries[1].confirmed, 1);
   assert.deepEqual(attempts.map(body => JSON.parse(body)), [template.event]);
   assert.deepEqual(entries(), []);
   await history('capacity', ['dispatch', 'survivor']);
   await history('overflow', ['dispatch']);
+  await queue('overflow', 'full');
+  assert.equal(entries().length, 1);
+  assert.equal((await run('flush', '--json')).code, 0);
+  assert.deepEqual(entries(), []);
+  await history('overflow', ['dispatch', 'full']);
 }
 
 test('Step 8 reporting reliability with isolated authenticated fault injection', async t => {
