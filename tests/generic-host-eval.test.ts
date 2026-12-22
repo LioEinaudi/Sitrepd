@@ -167,7 +167,7 @@ test('Generic MCP binding survives fresh CLI sessions and stale intent, disable 
   const history = await json('resume', task_id, '--full');
   assert.partialDeepStrictEqual(history, { goal, version: 1 });
   await cli('uninstall');
-  assert.equal(read(agents).trim(), 'Keep these rules.');
+  assert.equal(read(agents), 'Keep these rules.\n');
   for (const file of [skill, '.sitrepd/config.json', '.sitrepd/current.json']) {
     assert.ok(!existsSync(join(workspace, file)), file);
   }

@@ -278,11 +278,22 @@ impl Batch {
         self.managed.get(name).is_some_and(|v| v == digest)
     }
 
+    pub fn fence_metadata(&self, name: &str) -> Option<&str> {
+        self.managed
+            .get(&format!("fence:{name}"))
+            .map(String::as_str)
+    }
+
+    pub fn record_fence(&mut self, name: &str, metadata: String) {
+        self.managed.insert(format!("fence:{name}"), metadata);
+    }
+
     pub fn record(&mut self, name: &str, content: Option<&[u8]>) {
         if let Some(bytes) = content {
             self.managed.insert(name.into(), hash(bytes));
         } else {
             self.managed.remove(name);
+            self.managed.remove(&format!("fence:{name}"));
         }
     }
 

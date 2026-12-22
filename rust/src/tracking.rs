@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::{
@@ -55,7 +56,20 @@ fn fence<'a>(source: &'a str, file: &Path) -> Result<Option<(&'a str, &'a str, &
     Ok(Some((prefix, block, suffix)))
 }
 
-fn update(source: &str, file: &Path) -> Result<String> {
+// The same installed bytes can come from notes with or without a final EOL.
+// Hash each installed side independently so an edit cannot invalidate the other side.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FenceOrigin {
+    version: u8,
+    existed: bool,
+    left_sep: String,
+    right_sep: String,
+    orig_head_sha: String,
+    orig_tail_sha: String,
+}
+
+fn update(source: &str, file: &Path, existed: bool) -> Result<(String, Option<FenceOrigin>)> {
     let nl = if source.contains("\r\n") {
         "\r\n"
     } else {
@@ -63,7 +77,7 @@ fn update(source: &str, file: &Path) -> Result<String> {
     };
     let block = BLOCK.replace('\n', nl);
     if let Some((prefix, _, suffix)) = fence(source, file)? {
-        return Ok(format!("{prefix}{block}{suffix}"));
+        return Ok((format!("{prefix}{block}{suffix}"), None));
     }
     let sep = if source.is_empty() || source == "\u{feff}" {
         String::new()
@@ -72,7 +86,63 @@ fn update(source: &str, file: &Path) -> Result<String> {
     } else {
         nl.repeat(2)
     };
-    Ok(format!("{source}{sep}{block}{nl}"))
+    let mut text = format!("{source}{sep}");
+    let origin = FenceOrigin {
+        version: 1,
+        existed,
+        left_sep: sep,
+        right_sep: nl.into(),
+        orig_head_sha: hash(text.as_bytes()),
+        orig_tail_sha: hash(nl.as_bytes()),
+    };
+    text.push_str(&block);
+    text.push_str(nl);
+    Ok((text, Some(origin)))
+}
+
+fn restore(mut head: &str, mut tail: &str, origin: Option<FenceOrigin>) -> Result<Option<Vec<u8>>> {
+    let Some(origin) = origin else {
+        // Legacy fences own only the markers and block. A standalone block
+        // with at most its final line ending has no surrounding user bytes.
+        return Ok((!head.is_empty() || !matches!(tail, "" | "\n" | "\r\n"))
+            .then(|| format!("{head}{tail}").into_bytes()));
+    };
+    let left = origin.left_sep.as_str();
+    let right = origin.right_sep.as_str();
+    ensure!(
+        origin.version == 1
+            && matches!(right, "\n" | "\r\n")
+            && (left.is_empty() || (origin.existed && (left == right || left == right.repeat(2))))
+            && origin.orig_head_sha.len() == 64
+            && origin.orig_head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            && (origin.existed || origin.orig_head_sha == hash(b""))
+            && origin.orig_tail_sha == hash(right.as_bytes()),
+        "Invalid fence metadata"
+    );
+    // On an edited side, remove just one EOL if a blank line still separates
+    // the notes from the marker. Never remove a lone user line ending.
+    if !left.is_empty() {
+        if hash(head.as_bytes()) == origin.orig_head_sha {
+            head = head.strip_suffix(left).unwrap_or(head);
+        } else if let Some(rest) = head
+            .strip_suffix("\r\n")
+            .or_else(|| head.strip_suffix('\n'))
+            && rest.ends_with('\n')
+        {
+            head = rest;
+        }
+    }
+    if hash(tail.as_bytes()) == origin.orig_tail_sha {
+        tail = tail.strip_prefix(right).unwrap_or(tail);
+    } else if let Some(rest) = tail
+        .strip_prefix("\r\n")
+        .or_else(|| tail.strip_prefix('\n'))
+        && (rest.starts_with('\n') || rest.starts_with("\r\n"))
+    {
+        tail = rest;
+    }
+    Ok((origin.existed || !head.is_empty() || !tail.is_empty())
+        .then(|| format!("{head}{tail}").into_bytes()))
 }
 
 fn source(state: &State) -> Result<&str> {
@@ -132,16 +202,22 @@ pub fn plan(batch: &mut Batch, targets: &[InstructionTarget], remove: bool) -> R
             continue;
         }
         let after = if remove {
+            let origin = batch
+                .fence_metadata(name)
+                .map(serde_json::from_str)
+                .transpose()
+                .context("Invalid fence metadata")?;
             batch.record(name, None);
             let Some((head, _, tail)) = fence(source, &file)? else {
                 continue;
             };
-            let remaining = format!("{head}{tail}");
             batch.report(format!("remove fence {}", file.display()));
-            (!remaining.trim_start_matches('\u{feff}').trim().is_empty())
-                .then(|| remaining.into_bytes())
+            restore(head, tail, origin)?
         } else {
-            let text = update(source, &file)?;
+            let (text, origin) = update(source, &file, state.bytes.is_some())?;
+            if let Some(origin) = origin {
+                batch.record_fence(name, serde_json::to_string(&origin)?);
+            }
             let status = if source == text {
                 "up-to-date"
             } else if state.bytes.is_some() {
@@ -262,12 +338,13 @@ mod tests {
     fn preserve_bom_crlf_and_other_rules() -> Result<()> {
         let source = format!("\u{feff}hdr\r\n{BEGIN}\r\nold\r\n{END}\r\ntail  ");
         let file = Path::new("AGENTS.md");
-        let updated = update(&source, file)?;
+        let (updated, origin) = update(&source, file, true)?;
+        assert!(origin.is_none());
         assert_eq!(
             updated,
             format!("\u{feff}hdr\r\n{}\r\ntail  ", BLOCK.replace('\n', "\r\n"))
         );
-        assert_eq!(updated, update(&updated, file)?);
+        assert_eq!(updated, update(&updated, file, true)?.0);
         for bad in [
             BEGIN,
             END,
@@ -275,7 +352,81 @@ mod tests {
             &format!("{BLOCK}\n{BLOCK}"),
             &format!("prefix{BLOCK}"),
         ] {
-            assert!(update(bad, file).is_err());
+            assert!(update(bad, file, true).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fence_round_trips_preserve_bytes_and_existence() -> Result<()> {
+        let file = Path::new("AGENTS.md");
+        for original in [
+            None,
+            Some(""),
+            Some("\u{feff}"),
+            Some("\u{feff}notes\r\nmore\n"),
+            Some("local note"),
+            Some("local note\n"),
+            Some("local note\n\n"),
+            Some("local note\r\n"),
+            Some(" \t\r\n  "),
+            Some("\n\n\n"),
+        ] {
+            let (text, origin) = update(original.unwrap_or_default(), file, original.is_some())?;
+            assert!(origin.is_some());
+            let (head, _, tail) = fence(&text, file)?.unwrap();
+            assert_eq!(
+                restore(head, tail, origin)?.as_deref(),
+                original.map(str::as_bytes)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn edited_fence_boundaries_are_independent() -> Result<()> {
+        for (head, tail, expected) in [
+            ("changed\n\n", "\n", "changed\n"),
+            ("changed\r\n\r\n", "\n", "changed\r\n"),
+            ("changed\n", "\n", "changed\n"),
+            ("note\n\n", "\n\nmore", "note\nmore"),
+            ("note\n\n", "\r\n\r\nmore", "note\r\nmore"),
+            ("note\n\n", "\nmore", "note\nmore"),
+            ("", "\nnote", "\nnote"),
+        ] {
+            let (_, origin) = update("note", Path::new("AGENTS.md"), true)?;
+            assert_eq!(restore(head, tail, origin)?.unwrap(), expected.as_bytes());
+        }
+        // When Sitrepd created the file it inserted no left separator.
+        let (_, origin) = update("", Path::new("AGENTS.md"), false)?;
+        assert_eq!(restore(" \n\n", "\n", origin)?.unwrap(), b" \n\n");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_provenance_cannot_claim_user_text() -> Result<()> {
+        let (_, origin) = update("note", Path::new("AGENTS.md"), true)?;
+        let mut origin = origin.unwrap();
+        origin.left_sep = "note\n\n".into();
+        assert!(restore("note\n\n", "\n", Some(origin)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_fences_preserve_boundary_whitespace() -> Result<()> {
+        for tail in ["", "\n", "\r\n"] {
+            assert_eq!(restore("", tail, None)?, None);
+        }
+        for (head, tail) in [
+            ("\n", ""),
+            ("", "\n\n"),
+            ("\u{feff}", "\r\n"),
+            ("  ", " \t"),
+        ] {
+            assert_eq!(
+                restore(head, tail, None)?.unwrap(),
+                format!("{head}{tail}").as_bytes()
+            );
         }
         Ok(())
     }
