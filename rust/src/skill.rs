@@ -119,6 +119,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_skill_is_lf_and_v05_upgrade_hashes_remain_known() {
+        use crate::security::config_guard::SHIPPED_BLOCKS;
+        assert!(!BUNDLE.contains(&b'\r'));
+        assert!(
+            SHIPPED_SKILLS
+                .contains(&"2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe")
+        );
+        assert!(
+            SHIPPED_BLOCKS
+                .contains(&"92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4")
+        );
+    }
+
+    #[test]
     fn agy_shares_only_the_project_destination() {
         let dirs = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
