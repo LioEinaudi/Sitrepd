@@ -248,7 +248,9 @@ impl HistoricalPolicy {
                     if key == "task_id" && value.as_str().is_some_and(super::request_task_id) {
                         return true;
                     }
-                    !super::auth::any_string(value, &restricted_text)
+                    !super::auth::any_string(value, &|s| {
+                        super::terminal::restricted(s, restricted_text)
+                    })
                 })
             })
     }

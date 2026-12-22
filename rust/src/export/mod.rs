@@ -22,6 +22,8 @@ pub(crate) use render::ExportFormat;
 use selection::{Included, NodeRole, SelectionRequest, StageSegment};
 use serde::Serialize;
 use source::Guard;
+#[cfg(test)]
+pub(crate) use source::fixture;
 pub(crate) use source::{TaskSnapshot, TaskTarget, load_task};
 use std::sync::Arc;
 use std::{ffi::OsString, path::PathBuf, time::Duration};
@@ -77,12 +79,29 @@ pub(crate) enum ExportError {
 }
 
 /// Contains no raw IDs, endpoints or unrestricted terminal text.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct NodeSummary {
     pub seq: u64,
     pub segment: usize,
     pub restricted: bool,
     pub text: Option<String>,
+    pub kind: Option<String>,
+    pub outcome: Option<String>,
+    pub subagent: Option<String>,
+    pub parent_seq: Option<u64>,
+    pub ref_seq: Option<u64>,
+    pub closure_seq: Option<u64>,
+}
+
+pub struct NodeDetail {
+    pub summary: NodeSummary,
+    pub stage: Option<String>,
+    pub actor: Option<String>,
+    pub detail: Option<String>,
+    pub evidence: Option<String>,
+    pub files: Vec<String>,
+    pub next: Option<String>,
+    pub result: Option<String>,
 }
 
 pub struct SelectionPlan {
@@ -283,7 +302,6 @@ pub struct PreparedExport {
 impl TaskSnapshot {
     // Lazily materialized for interactive consumers only. The CLI need not
     // copy or screen the prose of unrelated nodes for a small selection.
-    #[allow(dead_code)]
     pub fn nodes(&self) -> &[NodeSummary] {
         self.summaries.get_or_init(|| {
             self.index
@@ -292,18 +310,32 @@ impl TaskSnapshot {
                 .enumerate()
                 .map(|(i, event)| {
                     let restricted = !self.policy.permits(event);
+                    let links = &self.index.links[i];
+                    let sequence =
+                        |pos: Option<usize>| pos.filter(|_| !restricted).map(|n| n as u64 + 1);
+                    let text = |key| {
+                        render::field(event, key)
+                            .filter(|_| !restricted)
+                            .and_then(|v| v.as_str())
+                            .map(terminal)
+                    };
                     NodeSummary {
                         seq: i as u64 + 1,
                         segment: self.index.ordinals[i],
                         restricted,
-                        text: (!restricted).then(|| terminal(event["text"].as_str().unwrap())),
+                        text: text("text"),
+                        kind: (!restricted).then(|| event["type"].as_str().unwrap().to_owned()),
+                        outcome: text("outcome"),
+                        subagent: text("subagent"),
+                        parent_seq: sequence(links.parent),
+                        ref_seq: sequence(links.target),
+                        closure_seq: sequence(links.closure),
                     }
                 })
                 .collect()
         })
     }
 
-    #[allow(dead_code)]
     pub fn segments(&self) -> &[StageSegment] {
         self.segments.get_or_init(|| {
             self.index
@@ -324,6 +356,32 @@ impl TaskSnapshot {
                     s
                 })
                 .collect()
+        })
+    }
+
+    pub fn detail(&self, seq: u64) -> Result<NodeDetail, ExportError> {
+        let i = self.index.position(seq)?;
+        // The policy and events are frozen together. Reuse the same decision
+        // as the summary so a restricted node has no searchable fields.
+        let summary = &self.nodes()[i];
+        let event = (!summary.restricted).then(|| &self.index.events[i]);
+        let field = |key| event.and_then(|e| render::field(e, key));
+        let text = |key| field(key).and_then(|v| v.as_str()).map(terminal);
+        Ok(NodeDetail {
+            summary: summary.clone(),
+            stage: event.map(|_| self.segments()[summary.segment - 1].name.clone()),
+            actor: text("actor"),
+            detail: text("detail"),
+            evidence: text("evidence"),
+            files: field("files")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(terminal)
+                .collect(),
+            next: text("next"),
+            result: text("result"),
         })
     }
 

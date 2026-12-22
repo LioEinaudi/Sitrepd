@@ -50,6 +50,30 @@ pub(super) struct Document {
     pub nodes: Vec<Node>,
 }
 
+// Both the interactive inspector and the local document draw from this list.
+// Opaque IDs are only for document links between included nodes.
+const LOCAL_FIELDS: &[&str] = &[
+    "text",
+    "actor",
+    "subagent",
+    "subtopic",
+    "detail",
+    "next",
+    "evidence",
+    "files",
+    "outcome",
+    "result",
+    "parent_id",
+    "ref",
+];
+
+pub(super) fn field<'a>(event: &'a Value, key: &str) -> Option<&'a Value> {
+    LOCAL_FIELDS
+        .contains(&key)
+        .then(|| event.get(key))
+        .flatten()
+}
+
 impl Document {
     pub fn project(
         index: &Index,
@@ -71,29 +95,17 @@ impl Document {
             let direct = item.role == NodeRole::Selected;
             selected += usize::from(direct);
             let mut fields = Map::new();
-            fields.insert("text".into(), e["text"].clone());
-            if direct || item.seq != 1 {
-                for name in [
-                    "actor",
-                    "subagent",
-                    "subtopic",
-                    "detail",
-                    "next",
-                    "evidence",
-                    "files",
-                    "outcome",
-                    "result",
-                    "parent_id",
-                    "ref",
-                ] {
-                    if let Some(value) = e.get(name) {
-                        if matches!(name, "parent_id" | "ref")
-                            && !value.as_str().is_some_and(|id| ids.contains(id))
-                        {
-                            continue;
-                        }
-                        fields.insert(name.into(), value.clone());
+            for &name in LOCAL_FIELDS {
+                if !direct && item.seq == 1 && name != "text" {
+                    continue;
+                }
+                if let Some(value) = e.get(name) {
+                    if matches!(name, "parent_id" | "ref")
+                        && !value.as_str().is_some_and(|id| ids.contains(id))
+                    {
+                        continue;
                     }
+                    fields.insert(name.into(), value.clone());
                 }
             }
             nodes.push(Node {

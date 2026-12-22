@@ -21,6 +21,12 @@ pub(crate) fn terminal(text: &str) -> String {
     result
 }
 
+pub(super) fn restricted(text: &str, blocked: fn(&str) -> bool) -> bool {
+    blocked(text)
+        || (text.chars().any(control)
+            && blocked(&text.chars().filter(|&c| !control(c)).collect::<String>()))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TerminalText(String);
 
@@ -46,10 +52,7 @@ impl TerminalText {
     }
 
     fn screen(text: &str, blocked: fn(&str) -> bool) -> Self {
-        if blocked(text)
-            || (text.chars().any(control)
-                && blocked(&text.chars().filter(|&c| !control(c)).collect::<String>()))
-        {
+        if restricted(text, blocked) {
             Self("[restricted]".to_owned())
         } else {
             Self(terminal(text))
