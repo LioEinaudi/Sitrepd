@@ -19,10 +19,9 @@ const byId = (id: string) => document.getElementById(id)!;
 class HistoryView {
   expandedCapsuleIds = new Set<string>();
   expandedMemberIds = new Set<string>();
-  private expandedThrough = new Map<string, number>();
   // Store only adjacent pairs observed inside an expanded capsule. Each
   // member has at most one successor because grouping requires seq + 1.
-  private nextMember = new Map<string, { id: string; seq: number }>();
+  private nextMember = new Map<string, string>();
   constructor(public compactMode: 'compact' | 'full') {}
 
   expand(capsule: Capsule) {
@@ -31,30 +30,28 @@ class HistoryView {
     for (const { event } of capsule.members) {
       const id = event.event_id;
       this.expandedMemberIds.add(id);
-      if (previousId && this.nextMember.get(previousId)?.id !== id) {
-        this.nextMember.set(previousId, { id, seq: event.seq });
-      }
+      if (previousId) this.nextMember.set(previousId, id);
       previousId = id;
     }
-    const previous = this.expandedThrough.get(capsule.id) ?? 0;
-    this.expandedThrough.set(capsule.id, Math.max(previous, capsule.lastSeq));
   }
 
-  collapse(capsule: Capsule, cursor?: number) {
-    const forget = (eventId: string) => {
-      this.expandedMemberIds.delete(eventId);
-      this.expandedCapsuleIds.delete(capsuleId(eventId));
-      this.expandedThrough.delete(capsuleId(eventId));
+  collapse(capsule: Capsule, projection: ProjectedTree) {
+    const forget = (id: string) => {
+      const next = this.nextMember.get(id);
+      this.expandedMemberIds.delete(id);
+      this.expandedCapsuleIds.delete(capsuleId(id));
+      this.nextMember.delete(id);
+      return next;
     };
-    const through = this.expandedThrough.get(capsule.id) ?? capsule.lastSeq;
-    for (const node of capsule.members) forget(node.event.event_id);
-    // Forget a rewound tail only along the group's own membership links.
-    // A visible fragment or a separate lane retains its independent state.
-    if (cursor === undefined) return;
-    let next = this.nextMember.get(capsule.members.at(-1)!.event.event_id);
-    while (next && next.seq > cursor && next.seq <= through) {
-      forget(next.id);
-      next = this.nextMember.get(next.id);
+    let next: string | undefined;
+    for (const node of capsule.members) next = forget(node.event.event_id);
+    // Follow only previous group links. An absent state means a rewound
+    // tail. A newly visible dispatch between fragments must also lose its
+    // old membership, but another group or a masked member stays independent.
+    while (next) {
+      const state = projection.states.get(next);
+      if (state !== undefined && (state !== 'visible' || projection.membership.has(next))) break;
+      next = forget(next);
     }
   }
 
@@ -519,10 +516,11 @@ export class TreeCanvas {
   private toggle = (id: string) => {
     this.replay?.pause();
     this.camera.hold();
-    const capsule = this.projection?.capsules.get(id);
-    if (capsule) {
+    const projection = this.projection;
+    const capsule = projection?.capsules.get(id);
+    if (projection && capsule) {
       const view = this.replay?.view ?? this.live;
-      if (capsule.expanded) view.collapse(capsule, this.replay?.cursor);
+      if (capsule.expanded) view.collapse(capsule, projection);
       else view.expand(capsule);
     } else {
       if (this.replay || !this.tree.nodes.has(id)) return;

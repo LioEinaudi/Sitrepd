@@ -2631,6 +2631,18 @@ test('closing a rejoined replay capsule also closes both fragments on the next s
   await page.locator('#view-mode [data-mode=condensed]').click();
   const first = page.locator('.cluster-toggle[data-first=d2]');
   const second = page.locator('.cluster-toggle[data-first=d6]');
+  // Expand only the later fragment, then rewind until just its head is
+  // revealed. The rejoined group inherits and can close its entire tail.
+  await replayRange(page).fill('9');
+  await second.press('Enter');
+  await replayRange(page).fill('6');
+  assert.equal(await first.getAttribute('aria-expanded'), 'true');
+  await first.press('Space');
+  for (const cursor of ['7', '8', '9']) {
+    await replayRange(page).fill(cursor);
+    assert.equal(await first.getAttribute('aria-expanded'), 'false');
+  }
+  assert.equal(await second.getAttribute('aria-expanded'), 'false');
   for (const rewind of ['8', '4']) {
     await replayRange(page).fill('8');
     await first.press('Enter');
@@ -2651,6 +2663,9 @@ test('closing a rejoined replay capsule also closes both fragments on the next s
   await first.press('Space');
   assert.equal(await first.getAttribute('aria-expanded'), 'false');
   assert.equal(await second.getAttribute('aria-expanded'), 'true');
+  await second.press('Space');
+  await replayRange(page).fill('8');
+  assert.equal(await first.getAttribute('aria-expanded'), 'false');
 });
 
 test('rewinding one investigation leaves a separately expanded parallel lane open', async t => {
