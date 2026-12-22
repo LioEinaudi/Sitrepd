@@ -85,3 +85,20 @@ test('a successful write retires the in-memory selection so other tabs can updat
   sync(null);
   assert.deepEqual(visible(), NODE_KINDS);
 });
+
+test('another tab can replace or clear an unsaved selection once storage is readable', t => {
+  const { data, storage, notice, save, sync, visible } = browser(t);
+  for (const name of [key, null]) {
+    storage.blocked = true;
+    save(new Set(['decision']));
+    sync(name);
+    assert.deepEqual(visible(), ['decision']);
+    assert.equal(notice.hidden, false);
+    storage.blocked = false;
+    if (name) data.set(key, '{"v":1,"hidden":["start"]}');
+    else data.clear();
+    sync(name);
+    assert.deepEqual(visible(), name ? NODE_KINDS.slice(1) : NODE_KINDS);
+    assert.equal(notice.hidden, true);
+  }
+});

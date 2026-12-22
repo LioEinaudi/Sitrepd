@@ -5,14 +5,21 @@ import { button, el, icon, type Detail, type Summary } from './ui.js';
 
 const fallback = new Map<string, string>();
 const settingsKey = 'sitrepd:modules';
-function get(key: string) {
-  if (fallback.has(key)) return fallback.get(key)!;
-  try { return localStorage.getItem(key); } catch { return null; }
+function clearFallback(key: string) {
+  if (fallback.delete(key) && !fallback.size) document.getElementById('storage')!.hidden = true;
+}
+function get(key: string, refresh = false) {
+  if (!refresh && fallback.has(key)) return fallback.get(key)!;
+  try {
+    const value = localStorage.getItem(key);
+    if (refresh) clearFallback(key);
+    return value;
+  } catch { return fallback.get(key) ?? null; }
 }
 function save(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
-    if (fallback.delete(key) && !fallback.size) document.getElementById('storage')!.hidden = true;
+    clearFallback(key);
   }
   catch {
     fallback.set(key, value);
@@ -22,10 +29,10 @@ function save(key: string, value: string) {
 
 const kindsKey = 'sitrepd:node-kinds';
 
-function visibleNodeKinds() {
+function visibleNodeKinds(raw: string | null) {
   const visible = new Set(NODE_KINDS);
   try {
-    const value = JSON.parse(get(kindsKey) ?? 'null');
+    const value = JSON.parse(raw ?? 'null');
     if (value?.v === 1 && Array.isArray(value.hidden) && Object.keys(value).length === 2) {
       // Deletion rejects unknown keys and duplicates without coercion.
       for (const kind of value.hidden) if (!visible.delete(kind)) return new Set(NODE_KINDS);
@@ -36,9 +43,9 @@ function visibleNodeKinds() {
 
 export function setupNodeKinds(update: (visible: ReadonlySet<NodeKind>, reset: boolean) => void) {
   window.addEventListener('storage', event => {
-    if (event.key === kindsKey || event.key === null) update(visibleNodeKinds(), false);
+    if (event.key === kindsKey || event.key === null) update(visibleNodeKinds(get(kindsKey, true)), false);
   });
-  update(visibleNodeKinds(), false);
+  update(visibleNodeKinds(get(kindsKey)), false);
   return (selection?: ReadonlySet<NodeKind>) => {
     const visible = selection ?? new Set(NODE_KINDS);
     const hidden = NODE_KINDS.filter(kind => !visible.has(kind));
