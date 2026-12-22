@@ -140,6 +140,78 @@ test('uninstall from the home directory still requires opt-in to remove global S
   assert.ok(paths.every(path => !existsSync(path)));
 });
 
+test('four generic enable and uninstall cycles keep the original 11 bytes', async t => {
+  const { cli, agents, managed } = await fixture(t);
+  const original = Buffer.from('local note\n');
+  writeFileSync(agents, original);
+  const sizes = [statSync(agents).size];
+  for (let i = 0; i < 4; i++) {
+    await cli('enable', '--generic');
+    await cli('uninstall');
+    sizes.push(statSync(agents).size);
+    assert.deepEqual(readFileSync(agents), original);
+    assert.ok(!existsSync(managed));
+  }
+  assert.deepEqual(sizes, [11, 11, 11, 11, 11]);
+  t.diagnostic('AGENTS.md bytes: ' + sizes.join(' → '));
+});
+
+test('uninstall preserves empty files, BOM, whitespace, mixed EOLs and missing final EOL', async t => {
+  const { cli, agents, claude, managed } = await fixture(t);
+  for (const [a, c] of [
+    [null, ''], ['local note', 'local note\n\n'], ['local note\r\n', '\uFEFF'],
+    ['\uFEFFone\r\ntwo\n', ' \t\r\n  '],
+  ] as const) {
+    if (a !== null) writeFileSync(agents, a);
+    writeFileSync(claude, c);
+    await cli('init');
+    const installed = [agents, claude, managed].map(read);
+    await cli('enable', '--generic', '--claude');
+    await cli('uninstall', '--dry-run');
+    assert.deepEqual([agents, claude, managed].map(read), installed);
+    await cli('uninstall');
+    if (a === null) assert.ok(!existsSync(agents));
+    else assert.equal(read(agents), a);
+    assert.equal(read(claude), c);
+    assert.ok(!existsSync(managed));
+  }
+});
+
+test('outside edits survive forced removal and rollback restores both fence records', async t => {
+  const { cli, agents, claude, managed } = await fixture(t);
+  writeFileSync(agents, 'old');
+  writeFileSync(claude, 'old\r\n');
+  await cli('enable');
+  const block = read(agents).slice('old\n\n'.length, -1);
+  writeFileSync(agents, 'edited\n\n' + block.replace('Continuous', 'Custom') + '\n\nmore');
+  writeFileSync(claude, read(claude).replace('old\r\n\r\n', 'edited\r\n'));
+  const edited = [agents, claude, managed].map(read);
+  await assert.rejects(cli('uninstall'), conflict);
+  await cli('uninstall', '--force', '--dry-run');
+  assert.deepEqual([agents, claude, managed].map(read), edited);
+  await cli('uninstall', '--force');
+  assert.equal(read(agents), 'edited\n\nmore');
+  assert.equal(read(claude), 'edited\r\n');
+  assert.ok(!existsSync(managed));
+  await cli('rollback');
+  assert.deepEqual([agents, claude, managed].map(read), edited);
+});
+
+test('legacy manifests never claim blank lines around moved fences', async t => {
+  const { cli, agents, claude, managed } = await fixture(t);
+  await cli('init');
+  const block = read(agents).slice(0, -1);
+  const entries = json(managed);
+  delete entries['fence:AGENTS.md'];
+  delete entries['fence:CLAUDE.md'];
+  writeFileSync(managed, JSON.stringify(entries));
+  writeFileSync(agents, 'user\n\n' + block + '\n\nmore');
+  await cli('enable');
+  await cli('uninstall');
+  assert.equal(read(agents), 'user\n\n\n\nmore');
+  assert.ok(!existsSync(claude) && !existsSync(managed));
+});
+
 test('custom fences require force for init, enable and uninstall, with byte-exact rollback', async t => {
   const { agents, claude, config, cli, backups } = await fixture(t);
   const prefix = '\uFEFF# Project rules\r\n';
@@ -156,6 +228,7 @@ test('custom fences require force for init, enable and uninstall, with byte-exac
     assert.ok(result.startsWith(prefix) && result.endsWith('User notes  '));
     assert.ok(!result.includes('Private edits'));
     assert.equal(result.includes('<!-- sitrepd:begin -->'), op !== 'uninstall');
+    if (op === 'uninstall') assert.equal(result, prefix + suffix);
     await cli('rollback', '--id', id);
     assert.equal(read(claude), custom);
     assert.ok(!existsSync(agents) && !existsSync(config));

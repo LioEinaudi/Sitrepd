@@ -390,8 +390,9 @@ test('legacy bindings, invalid pointers and a shared service never imply ownersh
   const created = await begin();
   assert.equal(created.action, 'created');
   assert.equal((await client.list()).length, 3);
-  assert.equal((await begin('auto', 'Codex', '--port', '1')).action, 'endpoint_mismatch');
-  assert.equal((await doctor('--port', '1')).binding.state, 'endpoint_mismatch');
+  const otherPort = String(await freePort());
+  assert.equal((await begin('auto', 'Codex', '--port', otherPort)).action, 'endpoint_mismatch');
+  assert.equal((await doctor('--port', otherPort)).binding.state, 'endpoint_mismatch');
   writeFileSync(pointer, JSON.stringify({ ...json(pointer), task_id: 'missing' }));
   assert.equal((await begin()).action, 'task_not_found');
   assert.equal((await doctor()).binding.state, 'task_not_found');

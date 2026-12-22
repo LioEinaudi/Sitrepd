@@ -71,6 +71,8 @@ Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and
 
 The installers check release archives against `SHA256SUMS.txt`. Prebuilt binaries cover macOS (Apple Silicon and Intel), Linux (`x86_64` and ARM64), and Windows (`x86_64`).
 
+Prebuilt Linux GNU binaries require **glibc >= 2.39** on both `x86_64` and ARM64. Check with `LC_ALL=C getconf GNU_LIBC_VERSION` before installing. For older hosts, see the [Linux compatibility notes and source build steps](docs/operations.md#linux-gnu).
+
 The commands below install `v0.5.0`. If you are upgrading, [stop the service and back up your data](docs/hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
 
 #### Pinned installer scripts
@@ -118,14 +120,16 @@ Download the release archive and adjacent `SHA256SUMS.txt` into a fresh director
 
 To verify build provenance before extraction, install the GitHub CLI (`gh`) and uncomment the `gh attestation verify` line.
 
-Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
+Homebrew is another installation option.
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
 
+To build from a clean checkout, use a compatible local toolchain with Node.js 22.19+, npm, stable Rust and a C compiler. Generate the web assets before compiling the binary.
+
 ```sh
-npm ci && npm run build
+npm ci && npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml
 ```
 
 The compiled binary is written to `rust/target/release/sitrepd` (`sitrepd.exe` on Windows).

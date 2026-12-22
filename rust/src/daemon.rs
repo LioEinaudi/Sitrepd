@@ -11,6 +11,7 @@ use crate::{
     security::auth::{self, Scope},
     session::Trace,
     transport::Connection,
+    workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -167,7 +168,6 @@ pub(crate) fn detach_pipes() {
 }
 
 fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>, trace: Trace) -> Result<Child> {
-    auth::prepare_dir(&endpoint.data_dir).context("请检查 --data-dir 权限。")?;
     let mut log = fs::OpenOptions::new();
     let mut command = Command::new(env::current_exe()?);
     #[cfg(unix)]
@@ -229,25 +229,78 @@ pub async fn ensure_tracing(endpoint: &Endpoint, trace: Option<Trace>) -> Result
     ensure_with_stale(endpoint, 1800, None, trace).await
 }
 
+// Only the launcher holds this non-inheritable File. Never unlink the guard:
+// all waiters must coordinate on the same file, including after a crash.
+async fn startup_guard(dir: &Path) -> Result<fs::File> {
+    auth::prepare_dir(dir).context("请检查 --data-dir 权限。")?;
+    let path = dir.join("startup.guard");
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Some(guard) = workspace::try_guard(&path)? {
+            // Reopen without following links to check ownership and mode/DACL
+            // on the exact file we locked, including pre-existing guards.
+            let private = auth::open_regular(&path)?.context("missing startup.guard")?;
+            ensure!(workspace::handle_identity(&private)? == workspace::handle_identity(&guard)?);
+            return Ok(guard);
+        }
+        ensure!(Instant::now() < deadline, "等待 startup.guard 超时。");
+        sleep(Duration::from_millis(30)).await;
+    }
+}
+
+async fn check_owner(endpoint: &Endpoint) -> Result<()> {
+    let Some(owner) = read_owner(&endpoint.data_dir.join("daemon.json"))? else {
+        return Ok(());
+    };
+    ensure!(
+        same_dir(&owner.data_dir, &endpoint.data_dir),
+        "daemon.json 数据目录不匹配。"
+    );
+    if owner.port != endpoint.port {
+        let other = Endpoint {
+            port: owner.port,
+            data_dir: endpoint.data_dir.clone(),
+        };
+        // Only an explicit refusal permits stale registration recovery.
+        // get_health authenticates the port and directory before returning.
+        if let Some(info) = get_health(&other).await? {
+            ensure!(
+                info["pid"] == owner.pid && info["started_at"] == owner.started_at,
+                "daemon.json 与在线服务不匹配，请检查 --data-dir。"
+            );
+            bail!(
+                "数据目录已由端口 {0} 使用，无法以 --port {1} 启动。请复用 --port {0} 或指定其他 --data-dir。",
+                owner.port,
+                endpoint.port
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn ensure_with_stale(
     endpoint: &Endpoint,
     stale: u64,
     privacy: Option<&str>,
     trace: Option<Trace>,
 ) -> Result<Value> {
-    if let Some(info) = get_health(endpoint).await? {
+    let reuse = |info: Value| -> Result<Value> {
         ensure!(
             privacy.is_none_or(|p| info["privacy_policy"] == p),
             "请使用 sitrepd restart --privacy 更改在线服务的隐私策略。"
         );
-        return Ok(info);
+        Ok(info)
+    };
+    if let Some(info) = get_health(endpoint).await? {
+        return reuse(info);
     }
-    if let Some(owner) = read_owner(&endpoint.data_dir.join("daemon.json"))? {
-        ensure!(
-            same_dir(&owner.data_dir, &endpoint.data_dir),
-            "daemon.json 数据目录不匹配。"
-        );
+    let _guard = startup_guard(&endpoint.data_dir)
+        .await
+        .context("无法取得 startup.guard，请检查 --data-dir。")?;
+    if let Some(info) = get_health(endpoint).await? {
+        return reuse(info);
     }
+    check_owner(endpoint).await?;
     let trace = match trace {
         Some(policy) => policy,
         None => Trace::server(&Args::default())?,

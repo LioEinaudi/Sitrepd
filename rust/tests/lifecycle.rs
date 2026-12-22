@@ -197,6 +197,16 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
 #[test]
 fn competing_launchers_return_the_same_owner_without_late_revival() {
     let f = Fixture::new();
+    // Prepare the directory ACL, then simulate a slow launcher. Even after
+    // successful startup the daemon child must not retain the parent's lock.
+    f.run("up", &["--no-open"]);
+    f.run("down", &[]);
+    let guard = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(f.dir.path().join("startup.guard"))
+        .unwrap();
+    guard.try_lock().unwrap();
     let barrier = Barrier::new(3);
     thread::scope(|scope| {
         let jobs = (0..3)
@@ -207,6 +217,9 @@ fn competing_launchers_return_the_same_owner_without_late_revival() {
                 })
             })
             .collect::<Vec<_>>();
+        thread::sleep(Duration::from_millis(200));
+        assert!(!f.dir.path().join("daemon.json").exists());
+        guard.unlock().unwrap();
         let outputs = jobs
             .into_iter()
             .map(|j| j.join().unwrap())
@@ -217,6 +230,7 @@ fn competing_launchers_return_the_same_owner_without_late_revival() {
                 .all(|o| o == &outputs[0] && o.contains("PID"))
         );
     });
+    guard.try_lock().unwrap();
     assert!(f.run("down", &[]).starts_with("Sitrepd 已离线"));
     assert!(f.run("status", &[]).starts_with("Sitrepd 离线"));
     assert!(!f.dir.path().join("daemon.json").exists());

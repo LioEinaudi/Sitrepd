@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +39,9 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      - name: Check glibc requirements and smoke-test the Linux binary
+        if: runner.os == 'Linux'
+        run: node scripts/verify-linux.mjs rust/target/release/sitrepd
       - run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
       - run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
       - name: Check locked Rust dependency sources offline

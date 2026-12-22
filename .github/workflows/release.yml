@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
@@ -88,7 +88,11 @@ jobs:
             $copy = Get-FileHash -LiteralPath "$check/$name/$($file.Name)" -Algorithm SHA256
             if ($original.Hash -ne $copy.Hash) { throw "Corrupt archive member $file" }
           }
-          & "$check/$name/$binary" --help | Out-Null
+          if ($IsLinux) {
+            node scripts/verify-linux.mjs "$check/$name/$binary"
+          } else {
+            & "$check/$name/$binary" --help | Out-Null
+          }
           if ($LASTEXITCODE) { throw 'Extracted binary failed' }
           $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash *$(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
@@ -103,7 +107,7 @@ jobs:
   checksums:
     name: Verify all release archives
     needs: package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -145,7 +149,7 @@ jobs:
     name: Attest verified release files
     needs: checksums
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
@@ -166,7 +170,7 @@ jobs:
     name: Publish tag
     needs: [checksums, attest]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

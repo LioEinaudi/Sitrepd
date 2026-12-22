@@ -403,6 +403,7 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 .pair-terminal { border-radius: 10px; background: var(--bg); padding: 6px 8px 6px 14px }
 #pair-command { user-select: all; font-size: 13px; text-wrap: balance }
 #pair-copy { flex: none; margin-left: auto }
+.pair-hint { margin-top: 10px; text-wrap: pretty }
 .pair-actions { margin-top: 12px }
 #pair-refresh { margin-left: auto; flex: none; color: var(--sky) }
 #pair-refresh:disabled { color: var(--sub) }

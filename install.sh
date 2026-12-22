@@ -81,6 +81,20 @@ fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
+if [ "$OS" = "Linux" ]; then
+  if ! LIBC="$(LC_ALL=C getconf GNU_LIBC_VERSION 2>/dev/null)" ||
+     ! printf '%s\n' "$LIBC" | LC_ALL=C awk -F '[ .]' '
+       /^glibc [0-9]+\.[0-9]+$/ { ok = ($2 > 2 || ($2 == 2 && $3 >= 39)) }
+       END { exit !(NR == 1 && ok) }
+     '; then
+    printf 'Error: detected %s.\n' "${LIBC:-unknown libc (getconf GNU_LIBC_VERSION unavailable)}" >&2
+    echo "Prebuilt Linux GNU binaries require glibc >= 2.39 (e.g. Ubuntu 24.04+, Debian 13+, Fedora 40+)." >&2
+    echo "Build from a clean checkout with a compatible toolchain:" >&2
+    echo "npm ci && npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml" >&2
+    exit 1
+  fi
+fi
+
 case "${OS}:${ARCH}" in
   Linux:x86_64|Linux:amd64)
     TARGET="x86_64-unknown-linux-gnu"
@@ -206,7 +220,11 @@ if [ ! -f "$EXTRACTED" ] || [ -L "$EXTRACTED" ]; then
 fi
 
 chmod 0755 "$EXTRACTED"
-"$EXTRACTED" --help >/dev/null
+if ! "$EXTRACTED" --help >/dev/null 2>"$TMP_DIR/help.stderr" || [ -s "$TMP_DIR/help.stderr" ]; then
+  cat "$TMP_DIR/help.stderr" >&2
+  echo "Error: extracted binary did not pass a clean --help check." >&2
+  exit 1
+fi
 
 mkdir -p "$INSTALL_DIR"
 STAGE="${INSTALL_DIR}/.sitrepd.tmp.$$"
