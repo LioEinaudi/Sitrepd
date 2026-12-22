@@ -89,6 +89,96 @@ fn key(app: &mut App, k: crossterm::event::KeyCode) -> Option<Work> {
     effect
 }
 
+async fn open_doctor(app: &mut App, actions: &mut Actions) -> Result<String> {
+    key(app, Char('d'));
+    assert!(matches!(app.modal, Modal::Doctor));
+    app.schedule(|work| actions.start(work));
+    assert!(app.inspecting);
+    let reply = actions.requests.join_next().await.unwrap()?;
+    assert!(matches!(reply, Reply::Report(_)));
+    actions.complete(app, reply);
+    assert!(!app.inspecting);
+    let screen = draw(app, 160, 50);
+    key(app, Esc);
+    Ok(screen)
+}
+
+#[tokio::test]
+async fn doctor_reopens_with_current_config_and_binding_but_never_switches_endpoint() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    let opts = Args::parse(
+        &[
+            format!("--workspace={}", root.display()),
+            format!("--port={port}"),
+        ],
+        &["workspace", "port"],
+        &[],
+    )?;
+    std::fs::create_dir(root.join(".sitrepd"))?;
+    let configure = |name: &str, dir: &str| {
+        let settings = serde_json::json!({
+            "v": 1, "enabled": true, "project": name, "data_dir": root.join(dir)
+        });
+        std::fs::write(root.join(crate::project::FILE), settings.to_string())
+    };
+    configure("Before", "selected")?;
+    let target = doctor::resolve(&opts, doctor::InspectionMode::Tui)?;
+    assert!(!target.can_manage);
+    let mut app = App {
+        can_manage: target.can_manage,
+        ..App::default()
+    };
+    let mut actions = Actions::new(target, opts);
+    app.receive(Reply::Index(0, ServiceState::Offline, vec![], None));
+    let first = open_doctor(&mut app, &mut actions).await?;
+    assert!(first.contains("Before") && first.contains("state missing"));
+    assert!(first.contains("Read-only") && key(&mut app, Char('s')).is_none());
+
+    configure("After", "selected")?;
+    std::fs::write(root.join(".sitrepd/current.json"), b"{")?;
+    let second = open_doctor(&mut app, &mut actions).await?;
+    assert!(second.contains("After") && second.contains("state invalid"));
+    assert!(!second.contains("Before"));
+
+    configure("Redirected", "other")?;
+    let third = open_doctor(&mut app, &mut actions).await?;
+    assert!(third.contains("endpoint changed") && !third.contains("Redirected"));
+    app.receive(Reply::Index(0, online(), vec![], None));
+    for action in ['x', 'R'] {
+        assert!(key(&mut app, Char(action)).is_none());
+        assert!(matches!(app.modal, Modal::None));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn doctor_shows_controlled_diagnostics_for_oversized_responses() -> Result<()> {
+    for (path, expected) in [
+        ("/api/health/full", "state unverified"),
+        ("/api/tasks", "state online"),
+    ] {
+        let (opts, _server) = doctor::limits::fixture(path).await?;
+        let target = doctor::resolve(&opts, doctor::InspectionMode::Tui)?;
+        let mut actions = Actions::new(target, opts);
+        let mut app = App::default();
+        let screen = open_doctor(&mut app, &mut actions).await?;
+        assert!(screen.contains(expected));
+        if path == "/api/tasks" {
+            assert!(
+                app.report
+                    .iter()
+                    .any(|line| line.as_str().contains("Could not read tasks."))
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn only_confirm_a_presented_action_on_the_same_verified_service() {
     let mut a = App {
