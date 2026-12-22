@@ -238,6 +238,14 @@ impl Client {
                 "服务离线，请先启动服务。",
             )),
             Ok(Err(e)) if e.is::<AppError>() => Err(e.downcast::<AppError>().unwrap()),
+            Ok(Err(e))
+                if self.response_limit != usize::MAX
+                    && body.is_none()
+                    && *dispatched
+                    && e.is::<crate::transport::InvalidResponse>() =>
+            {
+                Err(AppError::new(502, "INVALID_RESPONSE", "Invalid response"))
+            }
             _ => Err(AppError::new(
                 503,
                 "SERVICE_UNAVAILABLE",
@@ -281,6 +289,7 @@ impl Client {
             }
             let (status, data) = match self.send(scope, path, body, &mut dispatched).await {
                 Ok(value) => value,
+                Err(e) if e.code == "INVALID_RESPONSE" => return Err(e),
                 Err(e) => {
                     if bootstrap && e.code == "SERVICE_OFFLINE" && delay != 450 {
                         bootstrap = false;
@@ -295,6 +304,8 @@ impl Client {
                 return Err(response_error(status, &data));
             } else if status.is_success() && valid(&data) {
                 return Ok(data);
+            } else if status.is_success() && body.is_none() && self.response_limit != usize::MAX {
+                return Err(AppError::new(502, "INVALID_RESPONSE", "Invalid response"));
             }
         }
         Err(if body.is_some() && !dispatched {

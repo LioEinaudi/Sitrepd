@@ -4,12 +4,12 @@ use crate::{
     config::Endpoint,
     security::auth::{self, Scope},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::body::{Body, to_bytes};
-use hyper::{Request, StatusCode, client::conn::http1::SendRequest};
+use hyper::{Request, StatusCode, body::Body as _, client::conn::http1::SendRequest};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
-use std::io;
+use std::{future::poll_fn, io, pin::Pin};
 use subtle::ConstantTimeEq;
 
 // The Windows default retries even a refused loopback SYN for about two
@@ -42,6 +42,38 @@ fn fast_loopback(socket: &tokio::net::TcpSocket) {
             None,
         );
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid or oversized response")]
+pub(crate) struct InvalidResponse;
+
+// Distinguish a size violation (including chunked bodies) from an interrupted read.
+async fn bounded_json(mut body: Body, limit: usize) -> Result<Value> {
+    ensure!(body.size_hint().lower() <= limit as u64, InvalidResponse);
+    let mut bytes = Vec::new();
+    while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        if let Ok(chunk) = frame?.into_data() {
+            ensure!(chunk.len() <= limit - bytes.len(), InvalidResponse);
+            bytes.extend_from_slice(&chunk);
+        }
+    }
+    serde_json::from_slice(&bytes).context(InvalidResponse)
+}
+
+#[tokio::test]
+async fn bounded_json_checks_declared_and_streamed_sizes() {
+    let streamed = Body::from_stream(Body::from("[1]").into_data_stream());
+    assert_eq!(streamed.size_hint().lower(), 0);
+    for body in [Body::from("[1]"), streamed] {
+        assert!(
+            bounded_json(body, 2)
+                .await
+                .unwrap_err()
+                .is::<InvalidResponse>()
+        );
+    }
+    assert_eq!(bounded_json(Body::from("[1]"), 3).await.unwrap()[0], 1);
 }
 
 pub struct Connection {
@@ -84,7 +116,11 @@ impl Connection {
         self.sender.ready().await?;
         let response = self.sender.send_request(request).await?;
         let status = response.status();
-        let bytes = to_bytes(Body::new(response.into_body()), limit).await?;
+        let body = Body::new(response.into_body());
+        if limit != usize::MAX && status.is_success() {
+            return Ok((status, bounded_json(body, limit).await?));
+        }
+        let bytes = to_bytes(body, limit).await?;
         Ok((status, serde_json::from_slice(&bytes)?))
     }
     pub async fn public_health(&mut self) -> Result<Value> {

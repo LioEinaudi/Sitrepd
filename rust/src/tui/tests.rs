@@ -77,7 +77,7 @@ fn loaded(data: &str) -> App {
         app.ticket,
         "method-latency".into(),
         "fixture".into(),
-        Some(Browser::new(export::fixture(data, "method-latency"))),
+        Ok(Browser::new(export::fixture(data, "method-latency"))),
     ));
     app
 }
@@ -264,12 +264,52 @@ fn project_forest_cycle_orphan_collapse_and_navigation_during_load() {
         ticket,
         id,
         instance,
-        Some(Browser::new(export::fixture(METHOD, "method-latency"))),
+        Ok(Browser::new(export::fixture(METHOD, "method-latency"))),
     ));
     assert!(app.browser.is_none());
     assert_eq!(app.tree.current().unwrap().id, "child");
     app.schedule(|w| pending.push(w));
     assert!(matches!(pending.pop(), Some(Work::Load(_, _, _))));
+}
+
+#[test]
+fn invalid_snapshot_waits_for_a_new_version_instance_or_explicit_refresh() {
+    use export::ExportError::{InvalidSnapshot, ServiceUnavailable};
+    let mut a = App::default();
+    let poll = |a: &mut App, state, version, other| {
+        let mut tasks = vec![task("selected", None), task("other", None)];
+        tasks[0].version = version;
+        tasks[1].version = other;
+        a.receive(Reply::Index(0, state, tasks, None));
+        let mut load = None;
+        a.schedule(|work| {
+            if let Work::Load(ticket, id, instance) = work {
+                assert_eq!(id, "selected");
+                load = Some(move |e| Reply::Loaded(ticket, id, instance, Err(e)));
+            }
+        });
+        load
+    };
+    let stale = poll(&mut a, online(), 6, 1).unwrap();
+    assert!(poll(&mut a, online(), 7, 1).is_none());
+    a.receive(stale(InvalidSnapshot));
+    let retry = poll(&mut a, online(), 7, 1).unwrap();
+    a.receive(retry(ServiceUnavailable));
+    let first = poll(&mut a, online(), 7, 1).unwrap();
+    a.receive(first(InvalidSnapshot));
+    for other in [1, 1, 2] {
+        assert!(poll(&mut a, online(), 7, other).is_none());
+    }
+    key(&mut a, Char('r'));
+    let manual = poll(&mut a, online(), 7, 2).unwrap();
+    a.receive(manual(InvalidSnapshot));
+    let updated = poll(&mut a, online(), 8, 2).unwrap();
+    a.receive(updated(InvalidSnapshot));
+    let new = ServiceState::Online {
+        instance: "next".into(),
+        read_auth: true,
+    };
+    assert!(poll(&mut a, new, 8, 2).is_some());
 }
 
 #[test]

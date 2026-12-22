@@ -99,22 +99,42 @@ pub struct TaskSnapshot {
 }
 
 impl TaskSnapshot {
-    pub fn instance(&self) -> &str {
-        &self.guard.instance
-    }
-
     pub async fn verify(&self) -> Result<(), ExportError> {
         self.guard.verify().await
     }
 }
 
 pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> {
+    load(target, None).await
+}
+
+impl TaskTarget {
+    pub async fn load_for_instance(self, instance: &str) -> Result<TaskSnapshot, ExportError> {
+        load(self, Some(instance)).await
+    }
+}
+
+async fn load(target: TaskTarget, instance: Option<&str>) -> Result<TaskSnapshot, ExportError> {
     let (id, workspace, client) = target.resolve()?;
     let health = client
         .require_online()
         .await
         .map_err(|_| ServiceUnavailable)?;
-    let mut task = client.get(&id, None).await.map_err(|_| InvalidSnapshot)?;
+    let client = if let Some(id) = instance {
+        if health["instance"] != id {
+            return Err(ExportError::StalePlan);
+        }
+        client.for_instance(id)
+    } else {
+        client
+    };
+    let mut task = client.get(&id, None).await.map_err(|e| {
+        if instance.is_some() && e.code == "READ_FAILED" {
+            ServiceUnavailable
+        } else {
+            InvalidSnapshot
+        }
+    })?;
     let events = std::mem::take(task["events"].as_array_mut().ok_or(InvalidSnapshot)?);
     let index = Index::new(&id, events)?;
     let start = &index.events[0];

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     daemon::{ServiceAction, ServiceState},
-    export::{NodeDetail, TaskSnapshot},
+    export::{ExportError, NodeDetail, TaskSnapshot},
     security::terminal::TerminalText,
 };
 use crossterm::event::KeyCode::*;
@@ -46,6 +46,8 @@ pub struct Tree {
     pub rows: Vec<Row>,
     pub closed: HashSet<Item>,
     pub cursor: usize,
+    // The entire tree is reset on a service instance change.
+    failed: HashMap<String, u64>,
 }
 
 impl Tree {
@@ -57,8 +59,14 @@ impl Tree {
     fn rebuild(&mut self) {
         let previous = self.rows.get(self.cursor).map(|r| r.item.clone());
         self.rows.clear();
+        let mut failed = std::mem::take(&mut self.failed);
         let mut groups = BTreeMap::<_, Vec<usize>>::new();
         for (i, t) in self.tasks.iter().enumerate() {
+            if let Some((id, version)) = failed.remove_entry(&t.id)
+                && t.version == version
+            {
+                self.failed.insert(id, version);
+            }
             groups.entry(t.project.clone()).or_default().push(i);
         }
         for (name, indices) in groups {
@@ -298,6 +306,7 @@ impl App {
         if self.want_load
             && !self.loading
             && let Some(t) = self.tree.current()
+            && !self.tree.failed.contains_key(&t.id)
             && let Some(ServiceState::Online { instance, .. }) = &self.service
         {
             self.want_load = false;
@@ -384,15 +393,20 @@ impl App {
                 {
                     return;
                 }
-                if let Some(b) = &browser
-                    && self.tree.current().unwrap().version != b.snapshot.nodes().len() as u64
+                let version = self.tree.current().unwrap().version;
+                if let Ok(b) = &browser
+                    && version != b.snapshot.nodes().len() as u64
                 {
                     self.refresh();
                     return;
                 }
-                self.browser = browser;
+                if matches!(browser, Err(ExportError::InvalidSnapshot)) {
+                    self.tree.failed.insert(id, version);
+                }
+                self.browser = browser.ok();
                 if self.browser.is_none() {
-                    self.message = "Task unavailable or blocked by privacy policy".into();
+                    self.message =
+                        "Task unavailable or blocked by privacy policy. [r] Retry".into();
                 }
             }
             Reply::Managed(ok) => {
@@ -625,7 +639,10 @@ impl App {
                 self.modal = Modal::Doctor;
                 self.want_doctor = true;
             }
-            Char('r') => self.refresh(),
+            Char('r') => {
+                self.tree.failed.clear();
+                self.refresh();
+            }
             Char('o') if self.online() && !self.web_busy => {
                 let state = self.service.clone()?;
                 if !self.can_manage
