@@ -70,6 +70,7 @@ pub fn verify_dir(dir: &Path) -> Result<()> {
 }
 
 pub fn prepare_dir(dir: &Path) -> Result<()> {
+    super::config_guard::directories(dir)?;
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -78,28 +79,10 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
     }
     builder.recursive(true).create(dir)?;
     #[cfg(windows)]
-    if workspace::entry(dir)?.is_some_and(|m| m.is_dir()) && verify_dir(dir).is_err() {
-        // A cold restore may include both databases and their journals.
-        // Never adopt orphan journals, unrelated files or credentials.
-        let main = workspace::entry(&dir.join(MAIN_FILES[0]))?.is_some();
-        let session = main && workspace::entry(&dir.join(SESSION_FILES[0]))?.is_some();
-        for item in fs::read_dir(dir)? {
-            let path = item?.path();
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .context("invalid file name")?;
-            ensure!(
-                name == "daemon.log"
-                    || (main && MAIN_FILES.contains(&name))
-                    || (session && SESSION_FILES.contains(&name))
-            );
-            ensure!(workspace::single_file(
-                &path,
-                &workspace::entry(&path)?.context("missing file")?
-            )?);
-        }
-        super::windows::directory(dir, true)?;
+    if verify_dir(dir).is_err() {
+        // Another launcher can secure the directory and create startup.guard
+        // while we scan it. Only a verified private ACL permits that handoff.
+        initialize_dir(dir).or_else(|_| verify_dir(dir))?;
     }
     verify_dir(dir)?;
     // A restored Windows file may carry explicit access rules even inside
@@ -118,6 +101,31 @@ pub fn prepare_dir(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn initialize_dir(dir: &Path) -> Result<()> {
+    // A cold restore may include both databases and their journals.
+    // Never adopt orphan journals, unrelated files or credentials.
+    let main = workspace::entry(&dir.join(MAIN_FILES[0]))?.is_some();
+    let session = main && workspace::entry(&dir.join(SESSION_FILES[0]))?.is_some();
+    for item in fs::read_dir(dir)? {
+        let path = item?.path();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("invalid file name")?;
+        ensure!(
+            name == "daemon.log"
+                || (main && MAIN_FILES.contains(&name))
+                || (session && SESSION_FILES.contains(&name))
+        );
+        ensure!(workspace::single_file(
+            &path,
+            &workspace::entry(&path)?.context("missing file")?
+        )?);
+    }
+    super::windows::directory(dir, true)
 }
 
 pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
