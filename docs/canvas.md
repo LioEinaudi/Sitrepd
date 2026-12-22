@@ -31,13 +31,25 @@ Each **+N details** card shows the receipt range, unread count and latest title.
 
 Look for the fuchsia wrench labeled **Method**. In the inspector, select a method or jump to its measured result. Direct `progress` children show **Result** even before an `outcome` is recorded. Compact view keeps both nodes separate. The Decisions panel lists only `decision` events. When a problem closes, the canvas can show an earlier unmarked method with no children as dropped. This inference never changes stored outcomes or handoff history.
 
-Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues, methods, results and decisions in either view. Switching views leaves the stored history and read cursor unchanged.
+**Full** turns off automatic grouping and keeps your node type selection. **Focus** dims unrelated cards in either view.
+
+## Node types
+
+Open **Node types** next to **Compact** and **Full**. On small screens, look for the filter icon. All 11 types start enabled. A count of **9/11** means nine types are visible. Use `Tab` to move between checkboxes, `Space` to toggle a type and `Esc` to close the panel.
+
+Try hiding **Method**. The canvas reconnects the **Result** cards to the issue and keeps the **Resolution** connected. The minimap follows the visible cards. The project map, module histories, unread counts, resolutions and answers stay intact. Open a hidden report from a module or inspector link and choose **Show category** to bring back that type.
+
+Choose **Reset All** in the panel or on the canvas when nothing matches. This restores all types and keeps your view mode, **Focus** setting and any open groups that still apply. To see every report, including folded branches, choose **Full** and then **Reset All**.
+
+The selection applies to all tasks and syncs across tabs on the same origin. The `sitrepd:node-kinds` entry in `localStorage` contains only a version and the hidden type keys. If saving fails, the selection applies only to the current page.
 
 ## Timeline replay
 
 Choose **Replay** in L2 to start at the first report. Select a stage and choose **Replay from this stage** to start at its first root, or choose **Replay from here** in the L3 Node Inspector. Each starting point includes all earlier reports. Playback continues across all agents in server sequence order.
 
 At #7, the canvas, inspector and module histories show only what reports #1–7 revealed. Replay starts in **Full**. Switch to **Compact** at any point. The cursor still counts individual receipts and highlights the group containing the current one. Expanding a group during replay leaves live groups unchanged. Opening the inspector pauses playback. You can navigate up to the current report.
+
+Replay counts hidden reports too. If the current report is hidden, the controls show its number, for example **#3 hidden**. Changing node types updates the canvas immediately, preserves the replay position and endpoint, and carries over to the live view.
 
 - Press `Space` to play or pause, `,` to step back and `.` to step forward. Drag the slider to pause and seek. Play at the end rewinds.
 - Pan, zoom or use the minimap to stop following. Resume or recenter to follow again. On phones, open **⋯** for pacing, idle skipping and recentering.
