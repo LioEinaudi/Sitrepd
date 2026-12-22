@@ -329,7 +329,13 @@ impl TaskSnapshot {
                         subagent: text("subagent"),
                         parent_seq: sequence(links.parent),
                         ref_seq: sequence(links.target),
-                        closure_seq: sequence(links.closure),
+                        // Unlike parent and ref, this reverse link comes from
+                        // the closing event. Do not reveal a restricted edge.
+                        closure_seq: sequence(
+                            links
+                                .closure
+                                .filter(|&pos| self.policy.permits(&self.index.events[pos])),
+                        ),
                     }
                 })
                 .collect()

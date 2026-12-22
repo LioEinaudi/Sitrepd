@@ -201,6 +201,18 @@ mod tests {
     }
 
     #[test]
+    fn restricted_closure_keeps_its_slot_without_exposing_the_reverse_edge() {
+        let mut snapshot = fixture();
+        snapshot.index.events[6]["text"] = "read.token".into();
+        let problem = snapshot.detail(3).unwrap();
+        assert!(!problem.summary.restricted);
+        assert_eq!(problem.summary.closure_seq, None);
+        let closure = snapshot.detail(7).unwrap();
+        assert!(closure.summary.restricted);
+        assert_eq!(closure.summary.ref_seq, None);
+    }
+
+    #[test]
     fn details_are_screened_in_receipt_order_with_numeric_links_only() {
         let mut snapshot = fixture();
         snapshot.index.events[13]["actor"] = "coo\u{2066}kie=canary".into();
