@@ -310,10 +310,13 @@ fn same_update(a: &Value, b: &Value) -> bool {
 fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>) -> Vec<usize> {
     let mut operational = Vec::new();
     let mut signals = Vec::new();
+    let mut adoptions = Vec::new();
     let mut ordinary = Vec::new();
     let mut noise = Vec::new();
-    let protected = |event: &Value| event["type"] != "progress" || event["outcome"].is_string();
-    let runs = milestones.chunk_by(|a, b| !protected(a) && !protected(b) && same_update(a, b));
+    let dedup_boundary =
+        |event: &Value| event["type"] != "progress" || event["outcome"].is_string();
+    let runs =
+        milestones.chunk_by(|a, b| !dedup_boundary(a) && !dedup_boundary(b) && same_update(a, b));
     let mut end = milestones.len();
     for run in runs.rev() {
         let i = end - 1;
@@ -331,6 +334,11 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
             }
             continue;
         }
+        // A full signal window can't rule out an earlier branch arrival.
+        // Keep scanning for those without collecting more lower-ranked rows.
+        if operational.len() + signals.len() >= limit {
+            continue;
+        }
         let text = string(event, "text").trim();
         let json = raw_json(text);
         // Details and files distinguish observations within recent history.
@@ -342,12 +350,18 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
                 && !(json && json_poll(text)))
         {
             signals.push(i);
-            if signals.len() + operational.len() == limit {
-                break;
-            }
             continue;
         }
-        let tier = if json { &mut noise } else { &mut ordinary };
+        // A standalone adoption can simply acknowledge a previous report.
+        // Keep it ahead of routine updates (even for JSON titles), but let
+        // distinct changes and linked results retain their own slots first.
+        let tier = if event["outcome"] == "adopted" {
+            &mut adoptions
+        } else if json {
+            &mut noise
+        } else {
+            &mut ordinary
+        };
         if tier.len() < limit {
             tier.push(i);
         }
@@ -359,6 +373,7 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
     operational
         .into_iter()
         .chain(signals)
+        .chain(adoptions)
         .chain(ordinary)
         .chain(noise)
         .take(limit)
@@ -910,6 +925,52 @@ mod tests {
         assert_eq!(recent(5), [5, 2, 0, 4, 1]);
         assert_eq!(recent(6), [5, 2, 0, 4, 1, 7]);
         assert_eq!(recent(20), [5, 2, 0, 4, 1, 7, 6, 3]);
+    }
+
+    #[test]
+    fn recent_finds_earlier_waiting_results_even_after_filling_the_signal_window() -> Result<()> {
+        // New v1 writes cannot advance the trunk while waiting. Still honor
+        // the pending ask when a read supplies interleaved historical rows.
+        let mut events: Vec<_> = (1..=16)
+            .map(|seq| json!({"type":"decision","seq":seq,"event_id":format!("d{seq}")}))
+            .collect();
+        events[9] = json!({"type":"ask","seq":10,"event_id":"ask","text":"Continue?"});
+        for (seq, branch) in [(11, "w1"), (16, "w2")] {
+            events[seq - 1] = json!({"type":"progress","seq":seq,"event_id":branch,
+                "outcome":"adopted","subagent":branch});
+        }
+        let recent = |through: usize, limit| -> Result<Value> {
+            let brief = build(
+                &json!({"task_id":"handoff","status":"waiting","pending_ask":events[9],
+                    "events":&events[..through]}),
+                "http://localhost/",
+                false,
+                &Endpoint::defaults(),
+                None,
+                Mode::Compact(limit),
+                None,
+            )?;
+            Ok(brief["recent"].clone())
+        };
+        assert_eq!(ids(&recent(12, 1)?), ["w1"]);
+        assert_eq!(ids(&recent(16, 5)?), ["w1", "d13", "d14", "d15", "w2"]);
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_adoptions_outrank_ordinary_progress_without_displacing_distinct_changes() {
+        let events = [
+            json!({"type":"progress","text":"Changed parser","files":["parser.rs"]}),
+            json!({"type":"progress","text":"Accepted report","outcome":"adopted"}),
+            json!({"type":"progress","text":r#"{"passed":10}"#,"outcome":"adopted"}),
+            json!({"type":"progress","text":"Syncing"}),
+            json!({"type":"progress","text":"Updated"}),
+            json!({"type":"progress","text":"Verified","detail":"All tests passed"}),
+        ];
+        let items: Vec<_> = events.iter().collect();
+        assert_eq!(recent_indices(&items, 2, None), [5, 0]);
+        assert_eq!(recent_indices(&items, 4, None), [5, 0, 2, 1]);
+        assert_eq!(recent_indices(&items, 6, None), [5, 0, 2, 1, 4, 3]);
     }
 
     #[test]
