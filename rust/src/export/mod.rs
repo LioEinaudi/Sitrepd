@@ -13,6 +13,7 @@ use crate::adapter::{
     visualize::{INSTRUCTION, InputProtocol, OutputProtocol, VisualizerStatus},
 };
 use crate::args::Args;
+use crate::security::terminal::terminal;
 pub(crate) use invoke::{Cancellation, ProgressSink};
 use output::Destination;
 pub(crate) use output::OutputOptions;
@@ -295,8 +296,7 @@ impl TaskSnapshot {
                         seq: i as u64 + 1,
                         segment: self.index.ordinals[i],
                         restricted,
-                        text: (!restricted)
-                            .then(|| render::terminal(event["text"].as_str().unwrap())),
+                        text: (!restricted).then(|| terminal(event["text"].as_str().unwrap())),
                     }
                 })
                 .collect()
@@ -319,7 +319,7 @@ impl TaskSnapshot {
                     {
                         format!("Segment {}", s.ordinal)
                     } else {
-                        render::terminal(&s.name)
+                        terminal(&s.name)
                     };
                     s
                 })
