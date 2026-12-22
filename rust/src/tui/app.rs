@@ -183,7 +183,7 @@ impl Browser {
                     d.detail.as_ref(),
                     d.evidence.as_ref(),
                     d.next.as_ref(),
-                    d.result.as_ref(),
+                    n.result.as_ref(),
                 ]
                 .into_iter()
                 .flatten()

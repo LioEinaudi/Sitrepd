@@ -86,6 +86,7 @@ pub struct NodeSummary {
     pub restricted: bool,
     pub text: Option<String>,
     pub kind: Option<String>,
+    pub result: Option<String>,
     pub outcome: Option<String>,
     pub subagent: Option<String>,
     pub parent_seq: Option<u64>,
@@ -101,7 +102,6 @@ pub struct NodeDetail {
     pub evidence: Option<String>,
     pub files: Vec<String>,
     pub next: Option<String>,
-    pub result: Option<String>,
 }
 
 pub struct SelectionPlan {
@@ -304,15 +304,23 @@ impl TaskSnapshot {
     // copy or screen the prose of unrelated nodes for a small selection.
     pub fn nodes(&self) -> &[NodeSummary] {
         self.summaries.get_or_init(|| {
+            let visible: Vec<_> = self
+                .index
+                .events
+                .iter()
+                .map(|e| self.policy.permits(e))
+                .collect();
             self.index
                 .events
                 .iter()
                 .enumerate()
                 .map(|(i, event)| {
-                    let restricted = !self.policy.permits(event);
+                    let restricted = !visible[i];
                     let links = &self.index.links[i];
-                    let sequence =
-                        |pos: Option<usize>| pos.filter(|_| !restricted).map(|n| n as u64 + 1);
+                    let sequence = |pos: Option<usize>| {
+                        pos.filter(|&n| !restricted && visible[n])
+                            .map(|n| n as u64 + 1)
+                    };
                     let text = |key| {
                         render::field(event, key)
                             .filter(|_| !restricted)
@@ -326,16 +334,11 @@ impl TaskSnapshot {
                         text: text("text"),
                         kind: (!restricted).then(|| event["type"].as_str().unwrap().to_owned()),
                         outcome: text("outcome"),
+                        result: text("result"),
                         subagent: text("subagent"),
                         parent_seq: sequence(links.parent),
                         ref_seq: sequence(links.target),
-                        // Unlike parent and ref, this reverse link comes from
-                        // the closing event. Do not reveal a restricted edge.
-                        closure_seq: sequence(
-                            links
-                                .closure
-                                .filter(|&pos| self.policy.permits(&self.index.events[pos])),
-                        ),
+                        closure_seq: sequence(links.closure),
                     }
                 })
                 .collect()
@@ -387,7 +390,6 @@ impl TaskSnapshot {
                 .map(terminal)
                 .collect(),
             next: text("next"),
-            result: text("result"),
         })
     }
 

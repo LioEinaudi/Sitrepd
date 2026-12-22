@@ -381,6 +381,18 @@ fn restricted_history_and_control_sequences_never_reach_frames() {
         .replace("Order history takes", r"token=CANARY")
         .replace("Index items", r"中😀\u001b]52;c;x\u0007\u009b\u202e");
     let mut a = loaded(&data);
+    let snapshot = &a.browser.as_ref().unwrap().snapshot;
+    for seq in [2, 3, 5, 7] {
+        let node = snapshot.detail(seq).unwrap().summary;
+        assert_eq!(node.restricted, seq == 2);
+        assert_eq!(node.parent_seq, (seq == 7).then_some(6));
+        assert_eq!(node.ref_seq, None);
+        assert_eq!(node.closure_seq, None);
+    }
+    let hidden = loaded(&METHOD.replace("Order history meets", "token=CANARY"));
+    let snapshot = &hidden.browser.as_ref().unwrap().snapshot;
+    assert!(snapshot.nodes()[6].restricted);
+    assert_eq!(snapshot.nodes()[1].closure_seq, None);
     key(&mut a, Tab);
     key(&mut a, Down);
     assert!(draw(&a, 120, 40).contains("[restricted]"));
@@ -404,6 +416,27 @@ fn restricted_history_and_control_sequences_never_reach_frames() {
         ]));
         let screen = draw(&a, 120, 40);
         assert!(screen.contains(state) && screen.contains("Hooks") && screen.contains("Read-only"));
+    }
+}
+
+#[test]
+fn finish_color_reflects_the_recorded_result() {
+    use ratatui::style::Color::{Green, Red};
+    for (result, color) in [("done", Green), ("failed", Red), ("cancelled", Red)] {
+        let data = include_str!("../../../tests/fixtures/legacy.ndjson").replace("done", result);
+        let app = App {
+            browser: Some(Browser::new(export::fixture(&data, "docs-legacy"))),
+            focus: 1,
+            ..Default::default()
+        };
+        let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+        term.draw(|f| views::render(f, &app)).unwrap();
+        let cells = term.backend().buffer().content();
+        let row = cells
+            .windows(6)
+            .find(|s| s.iter().map(|c| c.symbol()).collect::<String>() == "finish")
+            .unwrap();
+        assert_eq!(row[0].fg, color);
     }
 }
 
