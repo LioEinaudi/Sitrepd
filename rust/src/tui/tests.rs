@@ -303,6 +303,39 @@ fn receipt_order_search_filter_inspect_and_select() {
 }
 
 #[test]
+fn altgr_is_text_only_in_search_and_form_fields() {
+    let altgr = |code| {
+        input::translate(Event::Key(KeyEvent::new(
+            code,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        )))
+    };
+    let mut app = loaded(METHOD);
+    for c in ['q', 'x', 'R', 'c'] {
+        assert!(app.update(altgr(Char(c)).unwrap()).is_none());
+    }
+    assert!(!app.quit && matches!(app.modal, Modal::None));
+    assert!(altgr(Enter).is_none() && altgr(Char('\n')).is_none());
+    key(&mut app, Char('/'));
+    app.update(altgr(Char('@')).unwrap());
+    assert_eq!(app.browser.as_ref().unwrap().query, "@");
+    key(&mut app, Esc);
+    key(&mut app, Char('0'));
+    key(&mut app, Char(' '));
+    key(&mut app, Char('e'));
+    key(&mut app, Char('o'));
+    key(&mut app, Delete);
+    for c in "a\\b".chars() {
+        app.update(altgr(Char(c)).unwrap());
+    }
+    assert!(draw(&app, 120, 40).contains("a\\b"));
+    assert!(matches!(
+        input::translate(Event::Key(KeyEvent::new(Char('c'), KeyModifiers::CONTROL,))),
+        Some(Input::Quit)
+    ));
+}
+
+#[test]
 fn restricted_history_and_control_sequences_never_reach_frames() {
     let data = METHOD
         .replace("Order history takes", r"token=CANARY")
