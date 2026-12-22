@@ -14,6 +14,17 @@ const run = promisify(execFile);
 const goal = '迁移帮助中心并验证旧链接';
 const next = '按批次核对发布清单';
 
+test('CLI and protocol guides give the same recent priorities in both languages', async () => {
+  for (const folder of ['docs', 'docs/zh']) {
+    const cli = await readFile(join(folder, 'cli.md'), 'utf8');
+    const protocol = await readFile(join(folder, 'protocol.md'), 'utf8');
+    const selection = protocol.split(/\r?\n/).find(line => line.startsWith('1. ') &&
+      line.includes('`recent`') && line.includes('`detail`') && line.includes('`files`'));
+    assert.ok(selection && cli.split(/\r?\n/).some(line =>
+      line.includes('`--compact --json`') && line.includes(selection.slice(3))), folder);
+  }
+});
+
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'sitrepd compact-'));
   const dataDir = join(root, 'service');
