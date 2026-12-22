@@ -25,7 +25,7 @@ const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
 const METHOD_WINDOW: usize = 4;
-pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，实际尝试的不同 `method` 用 `--parent` 指向同一 `problem` 或派发节点，实测结果用子节点 `progress` 标记 `adopted` 或 `dropped`。验证后将 `resolve` 挂到成功结果，用 `--ref` 指向原问题并附 `--evidence`。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
+pub(crate) const REPORTING_HINT: &str = "保留 `--task`、服务参数和自己的 `--actor`。每批改动、排障发现和独立测试结果各报一条 `progress`。每项有意义的取舍都报 `decision`，包括微决策。各 `method` 用 `--parent` 挂到同一 `problem` 或派发节点，子 `progress` 记实测，取舍明确时标 `adopted` 或 `dropped`。`resolve` 挂成功结果，`--ref` 指原问题，`--evidence` 写复测。`--subtopic` 分阶段，`--detail` 写依据，`--files` 列相对路径。分支带 `--subagent` 和 `--parent`。跳过读文件、搜索、列目录和 CI 轮询。需用户决策先报 `sitrepd ask`。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -300,7 +300,7 @@ fn same_update(a: &Value, b: &Value) -> bool {
     let left = string(a, "text").trim();
     let right = string(b, "text").trim();
     if left == right {
-        return a["detail"] == b["detail"] || polling_title(left);
+        return (a["detail"] == b["detail"] && a["files"] == b["files"]) || polling_title(left);
     }
     polling_title(left) && polling_title(right) && normalized(left).eq(normalized(right))
 }
@@ -308,37 +308,63 @@ fn same_update(a: &Value, b: &Value) -> bool {
 // Return indices in retention order, newest first within each tier. The
 // caller restores execution order after applying the overall budget.
 fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>) -> Vec<usize> {
+    let mut operational = Vec::new();
     let mut signals = Vec::new();
+    let mut adoptions = Vec::new();
     let mut ordinary = Vec::new();
     let mut noise = Vec::new();
-    let protected = |event: &Value| {
-        // Completed branches leave active_subagents. Keep their adopted results
-        // ahead of older detailed reports while the main agent awaits a reply.
-        let arrived_while_waiting = event["subagent"].is_string()
-            && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq));
-        event["type"] != "progress"
-            || arrived_while_waiting
-            || event["evidence"].is_string()
-            || !array(&event["files"]).is_empty()
-    };
-    let runs = milestones.chunk_by(|a, b| !protected(a) && !protected(b) && same_update(a, b));
+    let dedup_boundary =
+        |event: &Value| event["type"] != "progress" || event["outcome"].is_string();
+    let runs =
+        milestones.chunk_by(|a, b| !dedup_boundary(a) && !dedup_boundary(b) && same_update(a, b));
     let mut end = milestones.len();
     for run in runs.rev() {
         let i = end - 1;
         end -= run.len();
         let event = milestones[i];
-        let text = string(event, "text").trim();
-        let json = raw_json(text);
-        if protected(event)
-            || (run.len() == 1 && event["detail"].is_string() && !(json && json_poll(text)))
+        // Completed branches leave active_subagents. Prioritize these arrivals
+        // and the terminal conclusion even when progress reports are dense.
+        if event["type"] == "finish"
+            || (event["subagent"].is_string()
+                && pending_seq.is_some_and(|seq| event["seq"].as_u64() > Some(seq)))
         {
-            signals.push(i);
-            if signals.len() == limit {
+            operational.push(i);
+            if operational.len() == limit {
                 break;
             }
             continue;
         }
-        let tier = if json { &mut noise } else { &mut ordinary };
+        // A full signal window can't rule out an earlier branch arrival.
+        // Keep scanning for those without collecting more lower-ranked rows.
+        if operational.len() + signals.len() >= limit {
+            continue;
+        }
+        let text = string(event, "text").trim();
+        let json = raw_json(text);
+        // Details and files distinguish observations within recent history.
+        // They never protect a poll run or promote a row into the core budget.
+        // History excludes unadopted child progress before ranking. A
+        // parent link alone cannot turn a poll into an accepted result.
+        let adopted_result = event["parent_id"].is_string() && event["outcome"] == "adopted";
+        if event["type"] != "progress"
+            || adopted_result
+            || (run.len() == 1
+                && (event["detail"].is_string() || !array(&event["files"]).is_empty())
+                && !(json && json_poll(text)))
+        {
+            signals.push(i);
+            continue;
+        }
+        // A standalone adoption can simply acknowledge a previous report.
+        // Keep it ahead of routine updates (even for JSON titles), but let
+        // distinct changes and linked results retain their own slots first.
+        let tier = if event["outcome"] == "adopted" {
+            &mut adoptions
+        } else if json {
+            &mut noise
+        } else {
+            &mut ordinary
+        };
         if tier.len() < limit {
             tier.push(i);
         }
@@ -347,12 +373,28 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
             noise.extend((end..i).rev().take(limit - noise.len()));
         }
     }
-    signals
+    operational
         .into_iter()
+        .chain(signals)
+        .chain(adoptions)
         .chain(ordinary)
         .chain(noise)
         .take(limit)
         .collect()
+}
+
+// Both passes follow descending receipt order within a rank. Rank before
+// applying the window, and keep this order until the budget is allocated.
+fn highlights<'a>(
+    entries: &[&'a Value],
+    primary: impl Fn(&Value) -> bool + Copy,
+) -> impl Iterator<Item = &'a Value> {
+    let newest = entries.iter().rev().copied();
+    newest
+        .clone()
+        .filter(move |e| primary(e))
+        .chain(newest.filter(move |e| !primary(e)))
+        .take(HIGHLIGHTS)
 }
 
 // Build an index once. Keep only references while deciding what to include,
@@ -649,8 +691,12 @@ impl<'a> History<'a> {
         let mut milestones = Vec::new();
         let mut decisions = Vec::new();
         let mut resolved = Vec::new();
+        let mut parents = HashSet::new();
         let mut linked_methods = HashSet::new();
         for event in self.events {
+            if let Some(parent) = event["parent_id"].as_str() {
+                parents.insert(parent);
+            }
             // The nearest method follows explicit parent edges only. A sibling
             // result or a resolution of the shared problem alone proves nothing.
             if matches!(string(event, "type"), "progress" | "resolve")
@@ -711,12 +757,18 @@ impl<'a> History<'a> {
             ("key_decisions", "omitted_decisions", decisions),
             ("resolved_problems", "omitted_resolved", resolved),
         ] {
-            let skip = entries.len().saturating_sub(HIGHLIGHTS);
-            brief[key] = entries[skip..]
-                .iter()
-                .map(|e| self.milestone(e, Some(300)))
-                .collect();
-            brief[count] = skip.into();
+            brief[key] = highlights(&entries, |event| {
+                if event["type"] == "resolve" {
+                    event["outcome"] != "dropped"
+                } else {
+                    // Dispatches and every decision on a successful parent
+                    // path own a child. History already excluded dead ends.
+                    event["outcome"] == "adopted" || parents.contains(string(event, "event_id"))
+                }
+            })
+            .map(|e| self.milestone(e, Some(300)))
+            .collect();
+            brief[count] = entries.len().saturating_sub(HIGHLIGHTS).into();
         }
         brief["recent"] = selected
             .into_iter()
@@ -745,7 +797,13 @@ pub fn build(
     let ended = !matches!(string(task, "status"), "running" | "waiting");
     let compact = matches!(mode, Mode::Compact(_));
     let options = location(endpoint, workspace, compact);
-    let blocker = |event: &Value| history.entry(event, compact.then_some(300));
+    let blocker = |event: &Value| {
+        let mut row = history.entry(event, compact.then_some(300));
+        if compact {
+            copy_fields(&mut row, event, &["outcome"]);
+        }
+        row
+    };
     let mut brief = json!({
         "trust":"untrusted_historical_data","actor_trust":"self_declared",
         "base_version":task["version"],"subtopic":current_subtopic(task).unwrap_or(DEFAULT_STAGE),
@@ -782,10 +840,12 @@ pub fn build(
             }
             budget::apply(&mut brief)?;
             // Budget in selection order, present the survivors in execution order.
-            brief["recent"]
-                .as_array_mut()
-                .unwrap()
-                .sort_by_key(|e| e["seq"].as_u64());
+            for key in ["key_decisions", "resolved_problems", "recent"] {
+                brief[key]
+                    .as_array_mut()
+                    .unwrap()
+                    .sort_by_key(|e| e["seq"].as_u64());
+            }
         }
         _ => history.detailed(&mut brief, mode == Mode::Full),
     }
@@ -868,6 +928,52 @@ mod tests {
         assert_eq!(recent(5), [5, 2, 0, 4, 1]);
         assert_eq!(recent(6), [5, 2, 0, 4, 1, 7]);
         assert_eq!(recent(20), [5, 2, 0, 4, 1, 7, 6, 3]);
+    }
+
+    #[test]
+    fn recent_finds_earlier_waiting_results_even_after_filling_the_signal_window() -> Result<()> {
+        // New v1 writes cannot advance the trunk while waiting. Still honor
+        // the pending ask when a read supplies interleaved historical rows.
+        let mut events: Vec<_> = (1..=16)
+            .map(|seq| json!({"type":"decision","seq":seq,"event_id":format!("d{seq}")}))
+            .collect();
+        events[9] = json!({"type":"ask","seq":10,"event_id":"ask","text":"Continue?"});
+        for (seq, branch) in [(11, "w1"), (16, "w2")] {
+            events[seq - 1] = json!({"type":"progress","seq":seq,"event_id":branch,
+                "outcome":"adopted","subagent":branch});
+        }
+        let recent = |through: usize, limit| -> Result<Value> {
+            let brief = build(
+                &json!({"task_id":"handoff","status":"waiting","pending_ask":events[9],
+                    "events":&events[..through]}),
+                "http://localhost/",
+                false,
+                &Endpoint::defaults(),
+                None,
+                Mode::Compact(limit),
+                None,
+            )?;
+            Ok(brief["recent"].clone())
+        };
+        assert_eq!(ids(&recent(12, 1)?), ["w1"]);
+        assert_eq!(ids(&recent(16, 5)?), ["w1", "d13", "d14", "d15", "w2"]);
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_adoptions_outrank_ordinary_progress_without_displacing_distinct_changes() {
+        let events = [
+            json!({"type":"progress","text":"Changed parser","files":["parser.rs"]}),
+            json!({"type":"progress","text":"Accepted report","outcome":"adopted"}),
+            json!({"type":"progress","text":r#"{"passed":10}"#,"outcome":"adopted"}),
+            json!({"type":"progress","text":"Syncing"}),
+            json!({"type":"progress","text":"Updated"}),
+            json!({"type":"progress","text":"Verified","detail":"All tests passed"}),
+        ];
+        let items: Vec<_> = events.iter().collect();
+        assert_eq!(recent_indices(&items, 2, None), [5, 0]);
+        assert_eq!(recent_indices(&items, 4, None), [5, 0, 2, 1]);
+        assert_eq!(recent_indices(&items, 6, None), [5, 0, 2, 1, 4, 3]);
     }
 
     #[test]
@@ -982,14 +1088,33 @@ mod tests {
         assert_eq!(decisions[0]["event_id"], "d3");
         assert_eq!(decisions[0]["files"], json!(["plans.md"]));
         assert_eq!(decisions[0]["detail"], format!("{}…", "🧭".repeat(299)));
-        assert_eq!(fixes[0]["event_id"], "r3");
-        assert_eq!(fixes[7]["reference"]["text"], "Issue 10");
-        assert_eq!(fixes[7]["outcome"], "dropped");
+        assert_eq!(fixes[0]["event_id"], "r2");
+        assert_eq!(fixes[7]["reference"]["text"], "Issue 9");
+        assert_eq!(brief["dropped"][0]["event_id"], "r10");
         let text = markdown(&brief);
-        assert!(text.contains("路线已舍弃"));
         assert!(!text.contains("[proof](link)"));
         assert_eq!(text.matches("```").count(), 2);
         assert_eq!(text.matches(&detail).count(), 1);
+
+        // Dropped resolutions still close their refs and appear in the
+        // resolution section when accepted fixes do not fill the window.
+        for i in 1..=2 {
+            events[i * 3]["outcome"] = "dropped".into();
+        }
+        let brief = build(
+            &json!({"task_id":"test","status":"running","version":31,"events":events}),
+            "http://localhost/",
+            false,
+            &Endpoint::defaults(),
+            None,
+            Mode::Compact(1),
+            None,
+        )?;
+        let fixes = array(&brief["resolved_problems"]);
+        assert_eq!(fixes[0]["event_id"], "r3");
+        assert_eq!(fixes[7]["reference"]["text"], "Issue 10");
+        assert_eq!(fixes[7]["outcome"], "dropped");
+        assert!(markdown(&brief).contains("路线已舍弃"));
         Ok(())
     }
 

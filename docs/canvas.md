@@ -19,15 +19,17 @@ The embedded web UI provides a read-only browser view organized into three level
 | **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight issues, methods and decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
 
-## Condensed and Full Views
+## Compact and Full Views
 
-L2 opens in **Condensed** mode on each page load. It groups three or more consecutive main-path `progress` events from the same actor in the same stage when their titles match after trimming, folding case, collapsing whitespace and replacing digit runs with a common marker. A node with children or any of `parent_id`, `subagent`, `outcome`, `detail`, `evidence` or `files` stays separate.
+L2 opens in **Compact**. The canvas builds the full tree and resolves relationships before grouping details. Each group needs at least three consecutive eligible reports in the same stage from the same actor and sub-agent. Each of these patterns forms its own group.
 
-For example, “Completed Pattern Rewrite”, “Passed 50 tests” and “Measured a 1.8× speedup” stay visible as three results. Three numbered CI waits form one group. Titles that differ only in numbers can also group.
+- Repeated plain main-path `progress` with matching titles after trimming, folding case, collapsing whitespace and replacing digit runs with a common marker. Numbered CI waits can group, as can results that differ only in numbers.
+- Main-path progress with `detail` or nonempty `files`, optionally interleaved with small, unmarked main-path decisions that have no children.
+- Single-child investigation chains. Connections continue through the group to later results. Problems, methods, direct method results, forks, questions, answers, fixes and nodes with explicit or inferred outcomes stay separate.
 
-Each group previews the latest original title alongside the sequence range, total updates and unread count. Click to expand it in place. Open any original node in L3 or click **Collapse** on the first node to regroup. Keyboard navigation and record jumps automatically reveal hidden targets.
+Each **+N details** card shows the receipt range, unread count and latest title. Click or press `Enter` or `Space` to expand it in place. Choose **Collapse** on the first member to close just that group. Open any original card in L3. The Decisions panel and keyboard navigation reveal grouped targets automatically.
 
-Look for the fuchsia wrench labeled **Method**. In the inspector, select a method or jump to its measured result. Direct `progress` children show **Result** even before an `outcome` is recorded. Condensed view keeps both nodes separate. The Decisions panel lists only `decision` events. When a problem closes, the canvas can show an earlier unmarked method with no children as dropped. This inference never changes stored outcomes or handoff history.
+Look for the fuchsia wrench labeled **Method**. In the inspector, select a method or jump to its measured result. Direct `progress` children show **Result** even before an `outcome` is recorded. Compact view keeps both nodes separate. The Decisions panel lists only `decision` events. When a problem closes, the canvas can show an earlier unmarked method with no children as dropped. This inference never changes stored outcomes or handoff history.
 
 Choose **Full** at the bottom right to reveal every event. **Focus** highlights issues, methods, results and decisions in either view. Switching views leaves the stored history and read cursor unchanged.
 
@@ -35,7 +37,7 @@ Choose **Full** at the bottom right to reveal every event. **Focus** highlights 
 
 Choose **Replay** in L2 to start at the first report. Select a stage and choose **Replay from this stage** to start at its first root, or choose **Replay from here** in the L3 Node Inspector. Each starting point includes all earlier reports. Playback continues across all agents in server sequence order.
 
-At #7, the canvas, inspector and module histories show only what reports #1–7 revealed. Replay temporarily uses **Full** history and reserves space for branches so nodes stay in place. Opening the inspector pauses playback. You can navigate up to the current report.
+At #7, the canvas, inspector and module histories show only what reports #1–7 revealed. Replay starts in **Full**. Switch to **Compact** at any point. The cursor still counts individual receipts and highlights the group containing the current one. Expanding a group during replay leaves live groups unchanged. Opening the inspector pauses playback. You can navigate up to the current report.
 
 - Press `Space` to play or pause, `,` to step back and `.` to step forward. Drag the slider to pause and seek. Play at the end rewinds.
 - Pan, zoom or use the minimap to stop following. Resume or recenter to follow again. On phones, open **⋯** for pacing, idle skipping and recentering.

@@ -57,6 +57,63 @@ function snapshot(backups: string, operation: string) {
   return { id, dir, path, manifest };
 }
 
+// Both v0.5 releases shipped these same bytes. The fence hash excludes its
+// external line ending, while the bundled Skill includes the final newline.
+for (const managedInstall of [false, true]) {
+  const op = managedInstall ? 'enable' : 'init';
+  test(`v0.5.x ${managedInstall ? 'managed' : 'unmanaged'} ${op} and Skill upgrades round-trip exactly`, async t => {
+    const { root, cli, install, agents, managed, backups } = await fixture(t);
+    const block = read('tests/fixtures/v0.5.1-block.txt').replaceAll('\r\n', '\n').trimEnd();
+    const bundle = read('tests/fixtures/v0.5.1-skill.txt').replaceAll('\r\n', '\n');
+    assert.equal(sha256(block), '92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4');
+    assert.equal(sha256(bundle), '2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe');
+    const eol = managedInstall ? '\n' : '\r\n';
+    const prefix = '\uFEFF# Local' + eol + eol, suffix = eol + 'Keep this  ';
+    const old = prefix + block.replaceAll('\n', eol) + suffix;
+    const prior = bundle.replaceAll('\n', eol);
+    const file = skill(root);
+    const update = (...flags: string[]) => cli(op, '--generic', ...flags);
+    if (managedInstall) {
+      // Create a private manifest using the native writer before seeding the old ownership records.
+      await update();
+      writeFileSync(managed, JSON.stringify({
+        'AGENTS.md': sha256(block), '.agents/skills/agent-report/SKILL.md': sha256(prior),
+      }));
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(agents, old);
+    writeFileSync(file, prior);
+    const before = ids(backups);
+    const ownership = () => existsSync(managed) ? read(managed) : undefined;
+    const original = ownership();
+    assert.match(await update('--dry-run'), /updated /);
+    assert.match(await install('--generic', '--dry-run'), /updated /);
+    assert.deepEqual(ids(backups), before);
+    assert.deepEqual([read(agents), read(file), ownership()], [old, prior, original]);
+    assert.match(await update(), /updated /);
+    const fenceBackup = snapshot(backups, op).id;
+    assert.match(await install('--generic'), /updated /);
+    const skillBackup = snapshot(backups, 'install-skill').id;
+    const upgraded = read(agents);
+    assert.notEqual(upgraded, old);
+    assert.ok(upgraded.startsWith(prefix) && upgraded.endsWith(suffix));
+    assert.equal(upgraded, upgraded.replace(/\r?\n/g, eol));
+    assert.equal(read(file), bundled);
+    assert.match(await update(), /up-to-date /);
+    assert.match(await install('--generic'), /up-to-date /);
+    assert.equal(ids(backups).length, before.length + 2);
+    await cli('rollback', '--id', skillBackup);
+    await cli('rollback', '--id', fenceBackup);
+    assert.deepEqual([read(agents), read(file), ownership()], [old, prior, original]);
+    const custom = old.replace('What did we try', 'Local guidance');
+    writeFileSync(agents, custom);
+    writeFileSync(file, prior + 'Local edit');
+    await assert.rejects(update(), conflict);
+    await assert.rejects(install('--generic'), conflict);
+    assert.deepEqual([read(agents), read(file), ownership()], [custom, prior + 'Local edit', original]);
+  });
+}
+
 test('project Skill dry runs and conflicts leave both hosts untouched, force saves a private snapshot', async t => {
   const { root, home, git, cli, install, backups, managed } = await fixture(t);
   await git('init', '-q');

@@ -363,7 +363,7 @@ sitrepd disable
 ### Five questions for a useful handoff
 
 1. Why did the work start, and what counts as done?
-2. Which decisions mattered, and why?
+2. Which technical choices shaped the implementation, even small ones, and why?
 3. What did the team try and rule out?
 4. What shipped, and how was it verified?
 5. Which risks are still open, and what should the next agent do?
@@ -373,18 +373,18 @@ A simple task may need only 2–4 nodes. Branch only for real alternatives or pa
 | Situation | What to report |
 | --- | --- |
 | Goal and acceptance | The main agent uses `begin` or a manual `start` to record the goal, acceptance criteria and first step. |
-| Milestones | Report substantive changes with `progress`. Set `--subtopic` when the stage changes. For key events, use `--detail` for 2–4 sentences of context, changes and measurements. |
-| Trade-offs | Reserve `decision` for consequential choices. Give shareable reasons in `--detail`. Skip this event when the outcome explains the choice. |
+| Changes and findings | Give each change batch, diagnostic finding and distinct test result its own `progress`. Use `--detail` for 2–4 factual sentences and `--files` for permitted relative paths. Change `--subtopic` when you change stages. |
+| Technical choices | Give each meaningful choice, even a small one, its own `decision`. Explain the shareable reasons in `--detail`. |
 | Problems and methods | Describe the obstacle in a `problem`. For each distinct technique actually tried, report a `method` with `--parent` pointing to the same problem or dispatch. Name the technique in `text` and put shareable constraints in `detail`. Skip untried ideas, repeated actions and private reasoning. |
-| Measurements | Report results with `progress --parent <method_id>`. Mark each result `--outcome adopted` or `--outcome dropped` and explain rejected paths. |
+| Measurements | Keep preparation outside the result chain. Report actual observations with `progress --parent <method_id>`. Once known, mark the outcome `--outcome adopted` or `--outcome dropped` and explain rejected paths. |
 | Fixes and risks | Attach `resolve` to the successful result with `--parent`. Close the original problem with `--ref <problem_id> --evidence "<retest>"`. Link directly to the method if verification covers the whole result. Keep unresolved risks as open problems and set `--next`. |
 | Parallel work | Record a dispatch on the trunk. Pin each sub-agent to `--task` or `SITREPD_TASK` and start its branch with `--subagent <name> --parent <dispatch_event_id>`. Keep the name and link subsequent reports to the preceding branch event with `--parent`. Mark results `--outcome adopted` or `--outcome dropped`. The main agent summarizes on the trunk. |
-| Verification and closure | Summarize repeated checks and performance results once. Only the main agent calls `finish` when the user accepts, closes or starts a new independent major phase. A `done` result requires `--evidence` and no open problems. |
-| Routine activity | Fold ordinary commits and pushes into details or final evidence. Skip review starts, session resumes, CI polls, raw JSON, tool calls and file reads. |
+| Verification and closure | Report checks separately when scope, environment, implementation or results change. Combine identical checks that add no findings. Only the main agent calls `finish` when the user accepts, closes or starts a new independent major phase. A `done` result requires `--evidence` and no open problems. |
+| Routine activity | Fold ordinary commits and pushes into details or final evidence. Skip review starts, session resumes, CI polls, raw JSON, tool calls, file reads, searches and directory listings. |
 
 Follow-up reports accept `--json` for the existing JSON receipt. If a report has `--subagent` without `--parent`, the CLI prints a hint to stderr after a successful write and leaves the receipt intact.
 
-Match the language of the user's current conversation (concise Chinese in Chinese conversations and concise English in English conversations). Keep `text` to a one-sentence canvas summary (10–25 Chinese characters or one short English conclusion sentence). For key milestones, problems, decisions, fixes, and final handoff, prefer filling `detail` (up to 4,000 UTF-16 code units) with 2–4 sentences covering background, concrete changes, observed failures, or comparison data without exposing internal reasoning, raw logs, or private data. Use optional `files` (up to 20 non-whitespace self-reported paths, each up to 256 UTF-16 code units, pure text with zero disk probing) while staying within the 16 KiB event payload limit. Submit `ask` only when a human decision is genuinely required, and record `answer` with `ref` only after receiving a real reply in the original host session.
+Match the language of the user's current conversation (concise Chinese in Chinese conversations and concise English in English conversations). Keep `text` to a one-sentence canvas summary (10–25 Chinese characters or one short English conclusion sentence). Fill `detail` (up to 4,000 UTF-16 code units) with 2–4 sentences covering background, concrete changes, observed failures, or comparison data without exposing internal reasoning, raw logs, or private data. Use optional `files` (up to 20 non-whitespace self-reported paths, each up to 256 UTF-16 code units, pure text with zero disk probing) while staying within the 16 KiB event payload limit. Submit `ask` only when a human decision is genuinely required, and record `answer` with `ref` only after receiving a real reply in the original host session.
 
 ## Isolated Live Troubleshooting Drill
 

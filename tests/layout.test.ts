@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReportEvent, StoredEvent } from '../web/types.js';
 import { createReplayPlan, curve, layoutTree, type Box, type Edge } from '../web/layout.js';
-import { buildTree, parallel, progressClusters, type EventTree, type TreeNode } from '../web/tree.js';
+import { buildTree, parallel, type EventTree, type TreeNode } from '../web/tree.js';
+import { projectTree } from '../web/projection.js';
 import { interleaved } from './interleaved.js';
 import { noiseEvents } from './noise.js';
 
@@ -132,7 +133,7 @@ test('两种方法与各自结果在宽窄画布上水平续接，只有修复�
   assert.equal(parallel(tree.nodes.get('m1')!, 1), tree.nodes.get('m2'));
   assert.equal(parallel(tree.nodes.get('r2')!, -1), tree.nodes.get('r1'));
   for (const narrow of [false, true]) {
-    const scene = layoutTree(tree, new Set(), narrow, undefined, progressClusters(tree));
+    const scene = layoutTree(projectTree(tree), new Set(), narrow);
     checkLayout(scene);
     assert.equal(scene.tiles.size, 8);
     assert.deepEqual(links(scene, 'fork'), [[2, 3], [2, 5]]);

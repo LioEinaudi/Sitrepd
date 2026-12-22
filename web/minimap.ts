@@ -63,6 +63,7 @@ export class Minimap {
   }
 
   replay({ tiles, frames, bounds }: ReturnType<typeof layoutTree>) {
+    if (!tiles.size || !bounds.width || !bounds.height) return this.clear();
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
     this.left = (width - bounds.width * this.scale) / 2;
     this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;
@@ -147,7 +148,7 @@ export class Minimap {
   // The scene only changes on layout. Camera frames move a single rectangle.
   update(view: View) {
     this.view = view;
-    if (!this.visible) return;
+    if (!this.visible || !this.scene.hasChildNodes()) return;
     const ratio = this.scale / view.zoom;
     const x = this.left - view.x * ratio, y = this.top - view.y * ratio;
     const left = clamp(x, width), top = clamp(y, height);

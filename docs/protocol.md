@@ -44,7 +44,7 @@ All nine fields below are optional. Except for legacy `session` (accepted over H
 | `parent_task` | `start` only | `task_id` of an existing prerequisite task (CLI `--parent-task <task_id>`). Links tasks across the L1 Project / Task Map. When both tasks specify `project`, they must share the same project or the service rejects with HTTP `409` `INVALID_PARENT_TASK`. Distinct from intra-task `parent_id` (`--parent`). |
 | `subtopic` | All | Short title for the current logical stage (CLI `--subtopic`). The L2 Execution Canvas groups consecutive main-trunk events into tight dashed Stage frames displaying only the stage name and time. Branch nodes and parentless `subagent` events stay inside their current main-trunk stage frame while keeping their own original `subtopic` without splitting the frame, and `subagent` events do not change the main-trunk stage. In the CLI, an explicit main-trunk stage switch updates the pointer only when port, data directory, and task ID all match, and subsequent commands omitting `--subtopic` prefer the server's current stage. |
 | `session` | All | Legacy grouping identifier accepted over HTTP, MCP `report_event`, and NDJSON replay (no CLI `--session` flag). On the main task, `subtopic` takes precedence over `session`. If both are absent, an unattached event uses the default canvas frame (`默认阶段`) while handoff retains the last named main phase. An adjacent explicit `默认阶段` shares that frame. The CLI inherits only names that fit the 64 UTF-16 code unit limit. |
-| `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Strongly recommended (2–4 sentences) for key milestones, problems, decisions, fixes, and completion. Shown in the L3 Node Inspector as plain text. |
+| `detail` | All | Optional detailed description (up to 4,000 UTF-16 code units, CLI `--detail`). Use 2–4 factual sentences for context, changes and measurements. Shown in the L3 Node Inspector as plain text. |
 | `files` | All | Array of up to 20 self-reported path strings (each up to 256 UTF-16 code units, non-whitespace, CLI `--files a,b`). Pure text only with zero disk probing. |
 | `parent_id` | All except `start` | `event_id` of an already committed event in the same task (CLI `--parent`). Parallel options attach to the same `problem` or dispatch node, and execution results attach to their respective option. Distinct from cross-task `parent_task`. |
 | `subagent` | `progress`, `decision`, `problem`, `method`, `resolve` only | Display name of the sub-agent executing a branch (CLI `--subagent`, which requires an explicit `--task` or `SITREPD_TASK` and never infers an ID from a shared pointer). Reuse the same name on both the sub-task start and its result node. Setting `subagent` on `ask`, `answer`, or `finish` returns HTTP `403` `SUBAGENT_FORBIDDEN`. Setting it on `start` returns HTTP `400` `INVALID_EVENT`. |
@@ -68,11 +68,11 @@ Write `text` as a one-sentence canvas **Summary** (recommended 10–25 Chinese c
 | `type` | Meaning of `text` | Type-Specific Fields | Resulting Task Status |
 |---|---|---|---|
 | `start` | Goal and acceptance criteria | `next`, optional `project`, optional `parent_task` | Created, `running` |
-| `progress` | Concrete milestone or branch result | `next` | Unchanged |
+| `progress` | Change batch, diagnostic finding, distinct test result or branch result | `next` | Unchanged |
 | `problem` | Observable obstacle to resolve | `next` | Unchanged, adds to `open_problems` |
 | `method` | A distinct technique actually tried | `next` | Unchanged |
 | `resolve` | Fix applied | `next`, `ref`, `evidence` | Unchanged, closes the referenced `problem` |
-| `decision` | Chosen direction and shareable rationale | `next` | Unchanged |
+| `decision` | Meaningful technical choice, even a small one, with shareable reasons | `next` | Unchanged |
 | `ask` | Specific question requiring a human decision | `next` | `waiting` |
 | `answer` | Actual reply received in the original host session | `next`, `ref` | `running` |
 | `finish` | Final conclusion | `result` required (`done`, `failed`, `cancelled`), `evidence` required for `done` and optional otherwise (`next` forbidden) | `done`, `failed`, or `cancelled`, `next` cleared to `null` |
@@ -177,12 +177,17 @@ When `begin` returns a compact `handoff` for a running task, it includes a top-l
 
 A single `sitrepd resume --compact` or MCP `get_handoff` compact brief has a **14,000 UTF-16 code unit budget**. Both escaped Markdown and compact JSON must fit, including one unit for the final newline. For MCP, count the serialized `structuredContent` once, excluding the RPC envelope and duplicate text.
 
-The selection protects the goal and status, current blockers and pending question, then the main agent’s `next` step and pinned commands. It allocates space to decisions and verified fixes, recent milestones and active branches, then dropped paths and finally stage summaries. It keeps summaries ahead of long details. Long text can end in `…`, and file lists or route context can be omitted. Commands stay intact. If the required commands alone cannot fit, use full mode.
+Granularity is derived on read. The nine v1 event types have no `tier` field. The CLI and MCP use the same four rounds when a compact brief exceeds its budget.
+
+1. Keep task identity, status, trust metadata, pinned commands, the main `next` step, pending question and up to four methods without results.
+2. Reserve one open problem, one key decision and one linked resolution with evidence when available. Alternate among those sections for additional summaries.
+3. Add branch results received while waiting, the terminal conclusion, active branches and recent milestones.
+4. Use remaining space for details, route context and files, then dropped paths and stage summaries. Long text can end in `…`. Commands stay intact. If the required commands alone cannot fit, use full mode.
 
 Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` and `omitted_stages`. All omission counts include rows excluded by the budget. Use `sitrepd resume --full --json`, `get_handoff` with `mode="full"` (omit `recent` and `actor`), or `get_task` without `after_seq` to read every event.
 
 - `open_problems` and `pending_ask` summarize current blockers and the pending question, with up to 300 characters of `detail` each.
-- `key_decisions` and `resolved_problems` independently select up to 8 recent adopted decisions and 8 resolutions, including dropped resolutions that still closed a problem. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
+- `key_decisions` and `resolved_problems` each select up to 8 entries. Explicitly adopted decisions, dispatches and decisions on successful paths rank ahead of standalone choices. Accepted fixes rank ahead of dropped resolutions, which still close their problems. Within a rank, newer entries win. Both lists display in execution order. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
 - Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count excluded entries.
 - `dropped` keeps up to 8 recent rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
 - Only explicitly adopted methods count as milestones. A method marked `dropped` appears in `dropped`. An unmarked method remains in `active_subagents` when it is the latest report on that branch. Only decisions enter `key_decisions`.
@@ -191,8 +196,8 @@ Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` an
 
 `recent` selects up to `N` adopted milestones, newest first within each tier, then displays them in ascending `seq` order. It includes `detail`, `evidence` and `files` when available and space permits. `omitted_adopted` counts every adopted milestone outside `recent`, including those shown in other sections.
 
-1. Prefer explicitly adopted `method` events, `decision`, `resolve`, `finish`, substantive detailed progress, non-empty `files` and adopted branch results received after the pending `ask`.
-2. Ordinary progress comes next. Consecutive identical reports in one stage and branch count once here. Common English and Chinese polling titles differing in counters, case or punctuation also keep only the latest report, even when `detail` changes. Different numeric results or details under a non-polling title remain distinct.
+1. When selecting `recent` entries, Sitrepd prioritizes task completion and any adopted branch results received after a pending `ask`. It then considers adopted methods, decisions, resolutions, linked results and distinct changes, followed by standalone adoption acknowledgments and routine progress. Adding `detail` or `files` alone never reserves protected handoff space. Selected entries appear in execution order.
+2. Consecutive identical reports in one stage and branch count once here. Common English and Chinese polling titles differing in counters, case or punctuation also keep only the latest report, even when `detail` changes. Different numeric results or details under a non-polling title remain distinct.
 3. Raw JSON polling and earlier copies of plain non-polling updates can fill spare slots. Earlier polling copies and repeated detailed reports never fill those slots.
 
 ### Task Snapshot Fields

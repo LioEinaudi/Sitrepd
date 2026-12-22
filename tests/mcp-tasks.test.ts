@@ -104,6 +104,23 @@ test('begin_task serializes competing goals and honors explicit intent and opt-o
   assert.deepEqual((await http.list()).map(row => row.version), [1, 1]);
 });
 
+test('v1 rejects tier in HTTP, CLI and both MCP reporting tools without advancing history', async t => {
+  const { cli, http, call, workspace } = await fixture(t);
+  const task_id = 'granularity';
+  await http.report({ v: 1, task_id, event_id: 's', actor: 'lead', type: 'start', base_version: 0,
+    text: 'Verify receipts', next: 'Inspect history' });
+  const prior = await http.get(task_id);
+  const progress = { task_id, actor: 'lead', event_id: 'p', type: 'progress', text: 'Checked links',
+    next: 'Review', tier: 'detail' };
+  const wire = { v: 1, base_version: 1, ...progress };
+  await assert.rejects(http.report(wire), { status: 400, code: 'INVALID_EVENT' });
+  await assert.rejects(cli('progress', progress.text, '--task', task_id, '--actor', progress.actor,
+    '--event-id', 'p', '--next', progress.next, '--tier', progress.tier), /Unknown option '--tier'/);
+  await call('report_event', wire, 'INVALID_EVENT');
+  await call('report_update', { workspace, ...progress }, 'INVALID_EVENT');
+  assert.deepEqual(await http.get(task_id), prior);
+});
+
 test('method retries agree across the CLI, HTTP and both MCP reporting tools', async t => {
   const { cli, http, call } = await fixture(t);
   const task_id = 'methods';

@@ -1,5 +1,5 @@
 use super::{array, markdown, shorten};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 // Measure the actual compact payload in both formats, including escaping and
@@ -19,17 +19,16 @@ fn clip(item: &mut Value, field: &str, limit: usize) {
 
 // Keep IDs, references and verification evidence together. Paths and commands
 // must never be shortened into something that looks like a different target.
-fn preview(item: &Value) -> Value {
+fn preview(item: &Value, limit: usize) -> Value {
     let mut row = item.clone();
-    for key in ["files", "context"] {
+    for key in ["files", "context", "detail"] {
         row.as_object_mut().unwrap().shift_remove(key);
     }
-    clip(&mut row, "detail", 80);
     for key in ["text", "evidence", "next"] {
-        clip(&mut row, key, 160);
+        clip(&mut row, key, limit);
     }
     if let Some(reference) = row.get_mut("reference") {
-        clip(reference, "text", 120);
+        clip(reference, "text", limit.min(120));
     }
     row
 }
@@ -44,6 +43,53 @@ const SECTIONS: [(&str, &str); 7] = [
     ("stage_summary", "omitted_stages"),
 ];
 
+struct Section {
+    key: &'static str,
+    count: &'static str,
+    rows: Vec<Value>,
+}
+
+impl Section {
+    fn append(&self, brief: &mut Value, row: Value) -> bool {
+        let remaining = brief[self.count].as_u64().unwrap();
+        brief[self.count] = (remaining - 1).into();
+        brief[self.key].as_array_mut().unwrap().push(row);
+        if fits(brief) {
+            return true;
+        }
+        brief[self.key].as_array_mut().unwrap().pop();
+        brief[self.count] = remaining.into();
+        false
+    }
+
+    fn restore(&self, brief: &mut Value) {
+        let kept = array(&brief[self.key]).len();
+        for (i, row) in self.rows.iter().take(kept).enumerate() {
+            if brief[self.key][i] != *row {
+                restore(brief, |b| &mut b[self.key][i], row.clone());
+            }
+        }
+    }
+}
+
+// Give each section one turn before consuming a second row from any of
+// them. Keep a prefix of each ranked list, so restoration never swaps IDs.
+fn interleave(brief: &mut Value, sections: &[Section], start: usize, limit: usize) {
+    for i in start.. {
+        let mut added = false;
+        for section in sections {
+            if array(&brief[section.key]).len() == i
+                && let Some(row) = section.rows.get(i)
+            {
+                added |= section.append(brief, preview(row, limit));
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+}
+
 pub(super) fn apply(brief: &mut Value) -> Result<()> {
     // Skip rendering unbounded lists that cannot possibly fit even as JSON.
     if SECTIONS
@@ -57,41 +103,63 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
     let sections = SECTIONS.map(|(key, count)| {
         let mut rows = std::mem::take(brief[key].as_array_mut().unwrap());
         brief[count] = (brief[count].as_u64().unwrap_or(0) + rows.len() as u64).into();
-        if key != "recent" {
+        if !matches!(key, "key_decisions" | "resolved_problems" | "recent") {
             rows.reverse();
         }
-        (key, count, rows)
+        Section { key, count, rows }
     });
-    let ask = brief["pending_ask"].take();
-    if !ask.is_null() {
-        brief["pending_ask"] = preview(&ask);
-    }
-    // Reserve all four method identities before adding historical sections.
-    // Only their text can shrink, never their branch, seq, ID or parent.
-    let methods = brief["methods_without_outcome"].take();
-    brief["methods_without_outcome"] = array(&methods).iter().map(preview).collect();
-    if !fits(brief) {
-        for method in brief["methods_without_outcome"].as_array_mut().unwrap() {
-            clip(method, "text", 40);
-        }
-    }
-    // Escaped control characters can expand a valid 1000-unit field sixfold.
-    for field in ["next", "goal"] {
-        if !fits(brief) {
-            clip(brief, field, 240);
-        }
-    }
-    ensure!(
-        fits(brief),
-        "固定命令超出紧凑简报预算，请使用 resume --full。"
-    );
-
-    // Reserve summaries for the live handoff first. Restore extra detail
-    // in the same priority order, then spend any slack on historical context.
     let [open, decisions, fixes, recent, active, dropped, stages] = sections;
-    let primary = [open, decisions, fixes, recent, active];
-    for (key, count, rows) in &primary {
-        append(brief, key, count, rows.iter().map(preview));
+    let protected = [open, decisions, fixes];
+    let operational = [recent, active];
+
+    // 1. Keep commands, identities, the main next step, pending question and
+    // unmatched methods. Probe the first three protected rows together: an
+    // escaped question or goal can otherwise consume the entire remaining budget.
+    let ask = brief["pending_ask"].take();
+    let methods = brief["methods_without_outcome"].take();
+    let heading = ["next", "goal"].map(|key| (key, brief[key].clone()));
+    // Probe from richest to shortest. If a protected row's IDs alone are
+    // too large, shrink other previews only when that retains more rows.
+    let mut best: Option<(usize, usize, Value)> = None;
+    for (limit, heading_limit) in [(160, 1000), (40, 240), (16, 96), (16, 16), (8, 8), (2, 2)] {
+        if !ask.is_null() {
+            brief["pending_ask"] = preview(&ask, limit);
+        }
+        brief["methods_without_outcome"] =
+            array(&methods).iter().map(|m| preview(m, limit)).collect();
+        for (field, _) in &heading {
+            clip(brief, field, heading_limit);
+        }
+        let mut head = brief.clone();
+        let mut missing = 0;
+        for section in &protected {
+            if let Some(row) = section.rows.first()
+                && !section.append(&mut head, preview(row, limit))
+            {
+                missing += 1;
+            }
+        }
+        if fits(&head) && best.as_ref().is_none_or(|(n, ..)| missing < *n) {
+            best = Some((missing, limit, head));
+            if missing == 0 {
+                break;
+            }
+        }
+    }
+    let (_, limit, head) = best.context("固定命令超出紧凑简报预算，请使用 resume --full。")?;
+    *brief = head;
+
+    // 2. The highest-ranked summaries are reserved. Interleave additional
+    // problems, decisions and fixes before spending anything on recent detail.
+    interleave(brief, &protected, 1, limit);
+    // 3. Recent starts with terminal conclusions and arriving branch results.
+    interleave(brief, &operational, 0, limit);
+
+    // 4. Restore optional fields in priority order, then historical context.
+    for (key, value) in heading {
+        if brief[key] != value {
+            restore(brief, |b| &mut b[key], value);
+        }
     }
     if !ask.is_null() {
         restore(brief, |b| &mut b["pending_ask"], ask);
@@ -105,47 +173,44 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
             );
         }
     }
-    for (key, _, rows) in primary {
-        let kept = array(&brief[key]).len();
-        for (i, row) in rows.into_iter().take(kept).enumerate() {
-            if brief[key][i] != row {
-                restore(brief, |b| &mut b[key][i], row);
-            }
+    for section in protected.iter().chain(&operational) {
+        section.restore(brief);
+    }
+    interleave(brief, std::slice::from_ref(&dropped), 0, limit);
+    dropped.restore(brief);
+    for row in &stages.rows {
+        if !stages.append(brief, row.clone()) {
+            break;
         }
     }
-    let (key, count, rows) = dropped;
-    append(brief, key, count, rows.iter().map(preview));
-    for (i, row) in rows.into_iter().take(array(&brief[key]).len()).enumerate() {
-        restore(brief, |b| &mut b[key][i], row);
-    }
-    let (key, count, rows) = stages;
-    append(brief, key, count, rows.into_iter());
-    for (key, _) in SECTIONS {
-        if key != "recent" {
-            brief[key].as_array_mut().unwrap().reverse();
-        }
+    for key in [
+        "open_problems",
+        "active_subagents",
+        "dropped",
+        "stage_summary",
+    ] {
+        brief[key].as_array_mut().unwrap().reverse();
     }
     Ok(())
 }
 
-fn append(brief: &mut Value, key: &str, count: &str, rows: impl Iterator<Item = Value>) {
-    for row in rows {
-        let remaining = brief[count].as_u64().unwrap();
-        brief[count] = (remaining - 1).into();
-        brief[key].as_array_mut().unwrap().push(row);
-        if !fits(brief) {
-            brief[key].as_array_mut().unwrap().pop();
-            brief[count] = remaining.into();
-            break;
-        }
-    }
-}
-
 fn restore(brief: &mut Value, slot: impl Fn(&mut Value) -> &mut Value, row: Value) {
     let old = std::mem::replace(slot(brief), row);
-    if !fits(brief) {
-        *slot(brief) = old;
+    if fits(brief) {
+        return;
     }
+    // A long attachment list need not cost the verification evidence or
+    // the original question. Never restore a partial path.
+    for key in ["files", "context", "detail"] {
+        if slot(brief)
+            .as_object_mut()
+            .is_some_and(|m| m.shift_remove(key).is_some())
+            && fits(brief)
+        {
+            return;
+        }
+    }
+    *slot(brief) = old;
 }
 
 #[cfg(test)]
@@ -294,6 +359,185 @@ mod tests {
                 "#{seq} `m{seq}` · parent_id=`{parent}` 【test\\[branch\\]】 Trial {seq}"
             )));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn escaped_blockers_cannot_starve_ranked_decisions_and_verification() -> Result<()> {
+        let dense = "\u{1}".repeat(950);
+        let mut events = vec![
+            json!({"type":"decision","event_id":"key","text":"Adopt stable IDs","outcome":"adopted"}),
+            json!({"type":"problem","event_id":"source","text":format!("Old IDs{dense}")}),
+            json!({"type":"resolve","event_id":"fix","text":format!("Reindexed{dense}"),
+                "ref":"source","subagent":"qa","evidence":format!("Checks pass{dense}")}),
+        ];
+        for n in 1..=120 {
+            events.push(json!({"type":"decision","event_id":format!("micro{n}"),"text":dense}));
+        }
+        let first = events.len();
+        for n in 1..=100 {
+            events.push(json!({"type":"problem","event_id":format!("p{n}"),"text":dense}));
+        }
+        let end = events.len();
+        for n in 1..=4 {
+            events.push(json!({"type":"method","event_id":format!("m{n}"),
+                "parent_id":"p100","subagent":"build","text":dense}));
+        }
+        events.push(json!({"type":"ask","event_id":"approve","text":format!("Proceed?{dense}")}));
+        for (i, event) in events.iter_mut().enumerate() {
+            event["seq"] = (i + 1).into();
+        }
+        let brief = compact(&json!({
+            "task_id":"queues","status":"waiting","goal":format!("Ship{dense}"),"next":format!("Review{dense}"),
+            "events":events,"open_problems":&events[first..end],"pending_ask":events.last(),
+        }))?;
+        assert!(fits(&brief));
+        assert_eq!(brief["key_decisions"][0]["event_id"], "key");
+        assert_eq!(brief["key_decisions"][0]["outcome"], "adopted");
+        let fix = &brief["resolved_problems"][0];
+        assert_eq!(fix["event_id"], "fix");
+        assert_eq!(fix["subagent"], "qa");
+        assert_eq!(fix["ref"], "source");
+        assert_eq!(fix["reference"]["event_id"], "source");
+        assert_eq!(array(&brief["methods_without_outcome"]).len(), 4);
+        let open = array(&brief["open_problems"]);
+        assert_eq!(open.last().unwrap()["event_id"], "p100");
+        assert_eq!(brief["omitted_open_problems"], 100 - open.len());
+        assert_eq!(
+            brief["omitted_decisions"],
+            121 - array(&brief["key_decisions"]).len()
+        );
+        let text = markdown(&brief);
+        for piece in [
+            "Ship",
+            "Review",
+            "Proceed?",
+            "--ref \"approve\"",
+            "Checks pass",
+            "--full",
+        ] {
+            assert!(text.contains(piece), "{piece}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smaller_first_round_previews_also_apply_to_later_rows() -> Result<()> {
+        let dense = "\u{1}".repeat(1000);
+        let mut events = vec![
+            json!({"seq":1,"type":"decision","event_id":"key","outcome":"adopted","text":"K".repeat(120)}),
+        ];
+        for seq in 2..=121 {
+            events.push(
+                json!({"seq":seq,"type":"decision","event_id":format!("micro{seq}"),
+                "text":"M".repeat(160)}),
+            );
+        }
+        // Fill the last few units with short summaries, leaving no room to
+        // restore the full decision after the initial preview selection.
+        let open: Vec<_> = (122..=500)
+            .map(|seq| json!({"seq":seq,"event_id":format!("p{seq}"),"text":"P"}))
+            .collect();
+        let brief = compact(&json!({
+            "task_id":"pressure","status":"waiting","goal":dense,"next":dense,
+            "events":events,"open_problems":open,
+            "pending_ask":{"seq":501,"event_id":"ask","text":dense},
+        }))?;
+        assert!(fits(&brief));
+        let decisions = array(&brief["key_decisions"]);
+        assert_eq!(decisions.len(), 8);
+        assert_eq!(decisions[0]["event_id"], "key");
+        let chars = |row: &Value| row["text"].as_str().unwrap().chars().count();
+        assert!(
+            decisions[1..]
+                .iter()
+                .all(|row| chars(row) <= chars(&decisions[0]))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn impossible_fix_keeps_the_richest_viable_protected_previews() -> Result<()> {
+        // Even without its text, the fix's three long IDs and four escaped
+        // labels exceed the remaining space beside the two pinned commands.
+        let label = "\u{1}".repeat(64);
+        let source = "s".repeat(128);
+        let text = "T".repeat(1000);
+        let events = json!([
+            {"seq":1,"type":"problem","event_id":source,"actor":label,"text":"source"},
+            {"seq":2,"type":"resolve","event_id":"r".repeat(128),"ref":source,"actor":label,
+                "subtopic":label,"subagent":label,"text":"fix","evidence":"checked"},
+            {"seq":3,"type":"decision","event_id":"key","outcome":"adopted","text":text},
+            {"seq":4,"type":"problem","event_id":"risk","text":text},
+            {"seq":5,"type":"progress","event_id":"last","text":text},
+        ]);
+        let brief = build(
+            &json!({"task_id":"dense","version":5,"status":"running","goal":text,"next":text,
+                "events":events,"open_problems":[events[3]]}),
+            "http://localhost/",
+            false,
+            &Endpoint {
+                port: 5184,
+                data_dir: "service".into(),
+            },
+            Some(std::path::Path::new(&"/A&B".repeat(1020))),
+            Mode::Compact(5),
+            Some("lead"),
+        )?;
+        assert!(fits(&brief));
+        assert_eq!(brief["omitted_resolved"], 1);
+        for key in ["goal", "next"] {
+            assert!(brief[key].as_str().unwrap().chars().count() >= 240);
+        }
+        for key in ["open_problems", "key_decisions"] {
+            assert!(brief[key][0]["text"].as_str().unwrap().chars().count() >= 40);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn long_pinned_commands_shrink_escaped_headings_before_losing_a_fix() -> Result<()> {
+        let text = format!("OK{}", "\u{1}".repeat(980));
+        let risk = "p".repeat(128);
+        let source = "s".repeat(128);
+        let mut events = vec![
+            json!({"type":"decision","event_id":"decision","text":text,"outcome":"adopted"}),
+            json!({"type":"problem","event_id":source,"text":text}),
+            json!({"type":"resolve","event_id":"fix","ref":source,"text":text,"evidence":text}),
+            json!({"type":"problem","event_id":risk,"text":text}),
+        ];
+        for n in 1..=4 {
+            events.push(
+                json!({"type":"method","event_id":format!("{}{n}", "m".repeat(127)),
+                "parent_id":risk,"subagent":"ops","text":text}),
+            );
+        }
+        events.push(json!({"type":"ask","event_id":"ask","text":text}));
+        for (i, event) in events.iter_mut().enumerate() {
+            event["seq"] = (i + 1).into();
+            event["actor"] = "lead".into();
+        }
+        // Format only. A shell-special workspace is encoded in both commands.
+        let workspace = "/A&B".repeat(890);
+        let brief = build(
+            &json!({"task_id":"dense","version":9,"status":"waiting","goal":text,"next":text,
+                "events":events,"open_problems":[events[3]],"pending_ask":events.last()}),
+            "http://localhost/",
+            false,
+            &Endpoint {
+                port: 5184,
+                data_dir: "service".into(),
+            },
+            Some(std::path::Path::new(&workspace)),
+            Mode::Compact(5),
+            Some("lead"),
+        )?;
+        assert!(fits(&brief));
+        assert_eq!(brief["open_problems"][0]["event_id"], risk);
+        assert_eq!(brief["key_decisions"][0]["event_id"], "decision");
+        assert_eq!(brief["resolved_problems"][0]["ref"], source);
+        assert_eq!(brief["omitted_resolved"], 0);
+        assert!(markdown(&brief).contains("依据 OK"));
         Ok(())
     }
 

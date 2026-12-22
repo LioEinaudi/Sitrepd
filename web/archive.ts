@@ -118,7 +118,7 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
 }
 
 export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () => void,
-    events: StoredEvent[], replay?: (cursor: number) => void) {
+    events: StoredEvent[], replay?: (cursor: number) => void, showKind?: () => void) {
   const { event, closure } = node;
   const at = (index: number) => tree.nodes.get(events[index]?.event_id);
   const previous = at(event.seq - 2);
@@ -145,6 +145,8 @@ export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () =
   return el('article', 'archive',
     el('div', 'line archive-head', el('span', 'tag', typeName(node)), el('strong', 'mono', '#' + event.seq),
       elapsed && el('span', 'elapsed', elapsed), button('dismiss', t('关闭详情', 'Close details'), close, icon('close'))),
+    showKind && el('div', 'line', t('此类别已隐藏', 'Category hidden'),
+      button('primary', t('显示此类别', 'Show category'), showKind, t('显示此类别', 'Show category'))),
     (node.outcome || 'subagent' in event) && el('div', 'line attribution', agentTag(event), outcomeTag(node)),
     el('section', 'summary', el('h2', '', t('总结', 'Summary')), el('p', 'original', event.text)),
     event.detail && el('section', 'description', el('h2', '', t('详细描述', 'Description')), el('p', 'detail', event.detail)),
