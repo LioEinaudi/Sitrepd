@@ -528,6 +528,9 @@ fn open_url(address: &str) -> bool {
         .stderr(Stdio::null());
     #[cfg(unix)]
     {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return false;
+        }
         tokio::process::Command::from(opener)
             .spawn()
             .map(reap_opener)
@@ -578,9 +581,15 @@ fn forwarding_hint(address: &str) -> String {
         .or_else(|_| env::var("HOSTNAME"))
         .or_else(|_| fs::read_to_string("/etc/hostname"))
         .unwrap_or_else(|_| "<host>".to_string());
+    forwarding_line(port, &user, &host)
+}
+
+fn forwarding_line(port: u16, user: &str, host: &str) -> String {
+    use crate::security::terminal::TerminalText;
     format!(
-        "ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} {user}@{}",
-        host.trim()
+        "ssh -N -L 127.0.0.1:{port}:127.0.0.1:{port} {}@{}",
+        TerminalText::resource(user),
+        TerminalText::resource(host.trim())
     )
 }
 
@@ -832,6 +841,25 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwarding_hint_screens_user_and_host_before_display() {
+        let line = forwarding_line(1234, "alice\x1b]0;title\x07", "host\u{202e}\n");
+        assert!(!line.chars().any(crate::security::terminal::control));
+        assert!(!forwarding_line(1234, "token=CANARY", "host").contains("CANARY"));
+        assert_eq!(
+            forwarding_line(1234, "alice", "host\n"),
+            "ssh -N -L 127.0.0.1:1234:127.0.0.1:1234 alice@host"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opener_requires_a_waiter_runtime() -> Result<()> {
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        assert!(!open_url(&format!("http://{}/", probe.local_addr()?)));
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[tokio::test]
