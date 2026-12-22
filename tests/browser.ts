@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { chromium, type Locator, type Page } from 'playwright';
@@ -299,6 +299,54 @@ test('seeded temporary demo opens directly on the canvas', async t => {
   assert.equal(paired, false);
 });
 
+test('pairing explains custom data directories without disclosing the host path', async t => {
+  const { url, port, dataDir, env } = await launchService(t, false);
+  const browser = await launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ colorScheme: 'light' });
+  page.setDefaultTimeout(8500);
+  const start = page.waitForResponse(url + '/api/web-auth/start');
+  const poll = page.waitForResponse(url + '/api/web-auth/poll');
+  await page.goto(url);
+  const hint = page.locator('#pair-challenge > .pair-terminal + #pair-dir-hint');
+  await hint.waitFor();
+  const challenge = await (await start).json();
+  const health = await page.evaluate(async () => (await fetch('/api/health')).json());
+  const publicData = JSON.stringify([await page.content(), health, challenge, await (await poll).json()]);
+  assert.ok(!publicData.includes(basename(dataDir)) && !publicData.includes('custom_data_dir'));
+
+  for (const [theme, text] of [
+    ['light', 'If Sitrepd uses a custom data directory, append --data-dir "<dir>" with the same path on the service host.'],
+    ['dark', '如果 Sitrepd 使用自定义数据目录，请在服务主机上追加 --data-dir "<目录>"（填写启动服务时的相同路径）。'],
+  ]) {
+    if (theme === 'dark') {
+      await page.locator('#lang-toggle').click();
+      await page.locator('#theme-toggle').click();
+    }
+    await page.locator('html[data-theme=' + theme + ']').waitFor();
+    assert.equal(await hint.innerText(), text);
+    for (const [width, height] of [[1440, 900], [320, 675]]) {
+      await page.setViewportSize({ width, height });
+      const card = page.locator('#pairing');
+      const bounds = await box(card);
+      assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.right <= width && bounds.bottom <= height);
+      assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+    }
+  }
+
+  const args = ['pair', challenge.code, '--port', port];
+  assert.equal(await page.locator('#pair-command').textContent(), 'sitrepd ' + args.join(' '));
+  const pair = (...extra: string[]) => promisify(execFile)(executable, [...args, ...extra],
+    { cwd: dataDir, env, windowsHide: true, timeout: 15_000 });
+  await assert.rejects(pair(), { code: 1 });
+  const pending = await page.waitForResponse(url + '/api/web-auth/poll');
+  assert.equal((await pending.json()).status, 'pending');
+  assert.ok(await hint.isVisible());
+  await pair('--data-dir', dataDir);
+  await page.locator('#lock').waitFor();
+  assert.ok(await hint.isHidden());
+});
+
 test('private canvas requires CLI approval, rotates both factors and forgets the task on logout', async t => {
   const { browser, url, submit, approve } = await setup(t, 1800, false);
   await submit(...sample.slice(0, 2));
@@ -337,7 +385,9 @@ test('private canvas requires CLI approval, rotates both factors and forgets the
     });
   });
   await page.locator('#pair-copy').click();
-  assert.equal(await page.evaluate(() => sessionStorage.getItem('test:command')), 'sitrepd pair ' + challenge.code + ' --port ' + port);
+  const command = 'sitrepd pair ' + challenge.code + ' --port ' + port;
+  assert.equal(await page.locator('#pair-command').textContent(), command);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('test:command')), command);
   for (let i = 0; i < 3; i++) await page.waitForResponse(url + '/api/web-auth/poll');
   assert.equal(requests.filter(path => path.includes('/api/tasks')).length, 1);
 
