@@ -164,6 +164,12 @@ test('interleaved trunk choices and investigation details collapse independently
   assert.equal(focus.states.get('b'), 'capsule');
   const expandedCapsuleIds = new Set(['@d:a', '@d:d0']);
   assert.equal(projectTree(tree, { expandedCapsuleIds }).items.length, dense.length);
+  for (const hidden of ['start', 'decision', undefined]) {
+    const visibleNodeKinds = new Set(NODE_KINDS.filter(kind => kind !== hidden));
+    const filtered = projectTree(tree, { expandedCapsuleIds, visibleNodeKinds });
+    assert.equal(filtered.capsules.get('@d:a')?.expanded, true);
+    assert.equal(filtered.capsules.get('@d:d0')?.expanded, hidden === 'decision' ? undefined : true);
+  }
   expandedCapsuleIds.delete('@d:d0');
   assert.equal(projectTree(tree, { compactMode: 'full', expandedCapsuleIds }).items.length, dense.length);
   const back = projectTree(tree, { expandedCapsuleIds });

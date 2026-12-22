@@ -161,7 +161,7 @@ function createSession(task: Detail, cursor: number) {
 
   resume();
   return {
-    stop, toggle, advance, cancel, arrivals: hud.arrivals,
+    stop, toggle, advance, cancel, present, arrivals: hud.arrivals,
     refresh(translate = false) {
       if (translate) hud.translate();
       hud.controls(state);
@@ -439,7 +439,7 @@ const pairing = setupPairing(() => {
   connected(true);
 }, poll);
 
-const relocalize = setupBoard(render, () => openProject(project), startReplay);
+const relocalize = setupBoard(render, () => openProject(project), startReplay, () => replay?.present());
 setupLanguage(() => {
   pairing.translate();
   query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');

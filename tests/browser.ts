@@ -847,7 +847,7 @@ async function checkHistoryLayout(page: Page, count: number) {
     els.map(el => el.getBoundingClientRect().toJSON()));
   const tiles = await rects('#tiles > *');
   assert.equal(tiles.length, count);
-  const controls = await rects('#help, #view-mode button, #spotlight, #topic-rail, #minimap:visible, .zoom-controls');
+  const controls = await rects('#help, #view-mode button, #node-types, #spotlight, #topic-rail, #minimap:visible, .zoom-controls');
   const { width, height } = page.viewportSize()!;
   for (const r of controls) assert.ok(r.x >= 0 && r.y >= 0 && r.right <= width && r.bottom <= height);
   for (const group of [tiles, controls]) {
@@ -1533,6 +1533,7 @@ test('首报、任务已读游标及浏览器隔离，飞行中的续接事件�
   const { newPage, submit, approve } = await setup(t);
   const page = await newPage();
   await page.getByText('等待第一条简报').waitFor();
+  assert.ok(await page.locator('#node-types').isHidden());
   await submit(...sample.slice(0, 3));
   await unread(page, 3);
   assert.equal(await mark(page).innerText(), '+3 新节点 ✓');
@@ -1910,6 +1911,7 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
   assert.equal(url().searchParams.get('task'), null);
   assert.equal(await page.locator('.project-node').count(), 4);
   assert.ok(await page.locator('#view-mode').isHidden());
+  assert.ok(await page.locator('#node-types').isHidden());
   assert.equal(await page.locator('#minimap .map-node').count(), 4);
   assert.equal(await page.locator('#links path').count(), 3);
   assert.equal(await edge(page, 'docs-move', 'docs-index').count(), 1);
@@ -2691,6 +2693,12 @@ test('rewinding one investigation leaves a separately expanded parallel lane ope
   assert.equal(await a.getAttribute('data-count'), '4');
   await a.press('Enter');
   await b.press('Enter');
+  await typeButton(page).click();
+  await typeOption(page, 'attempt').uncheck();
+  assert.equal(await page.locator('.cluster-toggle').count(), 0);
+  await page.locator('#reset-types').click();
+  await escape(page);
+  for (const group of [a, b]) assert.equal(await group.getAttribute('aria-expanded'), 'true');
   for (const cursor of ['6', '10']) {
     await replayRange(page).fill(cursor);
     await a.press('Space');
@@ -2701,43 +2709,184 @@ test('rewinding one investigation leaves a separately expanded parallel lane ope
   }
 });
 
-test('sparse stage rails, masked inspection and a completely hidden replay retain controls', async t => {
+const typeButton = (page: Page) => page.locator('#node-types');
+const typeOption = (page: Page, kind: string) => page.locator('#type-options input[value=' + kind + ']');
+const savedKinds = (page: Page) => page.evaluate(() => localStorage.getItem('sitrepd:node-kinds'));
+
+test('node types reconnect method results, retain selection and restore the category from the inspector', async t => {
+  const { newPage, replay, approve } = await setup(t);
+  await replay('demo/method.ndjson');
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const trigger = typeButton(page);
+  const panel = page.locator('#type-panel');
+  await trigger.waitFor();
+  assert.equal(await trigger.getAttribute('aria-label'), 'Node types · 11/11');
+  assert.equal(await trigger.getAttribute('aria-controls'), 'type-panel');
+  await trigger.press('Enter');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+  assert.ok(await page.locator('#reset-types').isDisabled());
+  assert.deepEqual(await panel.locator('label').allTextContents(), [
+    'Start', 'Progress', 'Attempt', 'Result', 'Method', 'Problem',
+    'Resolution', 'Decision', 'Question', 'Answer', 'Finish',
+  ]);
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
+  assert.ok(await typeOption(page, 'method').evaluate(input => input === document.activeElement));
+  const before = await camera(page);
+  await page.keyboard.press('Space');
+  await escape(page);
+  assert.ok(await trigger.evaluate(button => button === document.activeElement));
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(await trigger.getAttribute('aria-label'), 'Node types · 10/11');
+  assert.equal(await savedKinds(page), '{"v":1,"hidden":["method"]}');
+  assert.deepEqual(await camera(page), before);
+  assert.equal(await page.locator('.map-node').count(), 5);
+  assert.equal(await page.locator('.node[data-type=method]').count(), 0);
+  for (const [from, to] of [['p1', 'r1'], ['p1', 'r2'], ['r2', 'fix']]) {
+    assert.equal(await edge(page, from, to).count(), 1);
+  }
+  await page.reload();
+  await approve(page);
+  await node(page, 'fix').click();
+  const fix = await inspector(page, 'fix');
+  assert.equal(await fix.locator('.lineage [data-jump=p1]').count(), 1);
+  await fix.locator('.lineage [data-jump=r2]').click();
+  const result = await inspector(page, 'r2');
+  const selected = await camera(page);
+  await trigger.click();
+  await typeOption(page, 'problem').uncheck();
+  assert.deepEqual(await camera(page), selected);
+  assert.equal(await page.locator('.node.selected').getAttribute('data-event-id'), 'r2');
+  await typeOption(page, 'result').uncheck();
+  await escape(page);
+  assert.equal(await node(page, 'r2').count(), 0);
+  assert.ok(await result.getByRole('button', { name: 'Show category' }).isVisible());
+  await result.locator('.lineage [data-jump=m2]').click();
+  assert.ok(await page.locator('#node-inspector[data-event-id=m2]').isVisible());
+  await moduleButton(page, 'problems').click();
+  assert.ok(await panel.isHidden());
+  await page.locator('#hud-panel [data-jump=p1]').click();
+  const problem = page.locator('#node-inspector[data-event-id=p1]');
+  assert.ok(await problem.locator('.resolution').isVisible());
+  assert.ok(await problem.locator('.show-category:focus').isVisible());
+  await problem.getByRole('button', { name: 'Show category' }).click();
+  await inspector(page, 'p1');
+  assert.equal(await savedKinds(page), '{"v":1,"hidden":["result","method"]}');
+  assert.equal(await trigger.getAttribute('aria-label'), 'Node types · 9/11');
+  await trigger.click();
+  assert.ok(await typeOption(page, 'problem').isChecked());
+  assert.ok(!await typeOption(page, 'method').isChecked());
+  await page.locator('#lang-toggle').click();
+  assert.ok(await panel.isHidden());
+  assert.equal(await trigger.getAttribute('aria-label'), '节点类型 · 9/11');
+  await trigger.click();
+  assert.deepEqual(await panel.locator('label').allTextContents(),
+    ['开始', '进展', '尝试', '结果', '方法', '问题', '修复', '决策', '提问', '答复', '结束']);
+});
+
+test('sparse stage rails and a completely hidden history retain controls and recover all receipts', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);
-  const page = await newPage(1440, false, '/', 'en-US', async tab => {
-    // Exercise the Step 13 presentation API without a preference or menu.
-    await tab.route('**/board.js', async route => {
-      const response = await route.fetch();
-      await route.fulfill({ response, body: await response.text() +
-        '\nwindow.addEventListener("mask", e => canvas.setVisibleNodeKinds(new Set(e.detail)));' });
-    });
-  });
-  const mask = (...kinds: string[]) => page.evaluate(detail => {
-    window.dispatchEvent(new CustomEvent('mask', { detail }));
-  }, kinds);
-  await page.locator('#replay').waitFor();
-  await mask('finish');
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#spotlight').click();
+  await page.locator('#view-mode [data-mode=full]').click();
+  await node(page, 'e08').locator('.branch-toggle').click();
+  await typeButton(page).click();
+  for (const input of await page.locator('#type-options input:not([value=finish])').all()) await input.uncheck();
+  await escape(page);
   assert.equal(await page.locator('.subtopic-go').getAttribute('data-index'), '2');
   await page.locator('.subtopic-go').click();
   assert.equal(await page.locator('.subtopic-go').getAttribute('aria-pressed'), 'true');
-  await mask();
+  await typeButton(page).click();
+  await typeOption(page, 'finish').uncheck();
+  await escape(page);
   assert.equal(await page.locator('#tiles > *, #map-scene > *, #frames > *').count(), 0);
   assert.ok(await page.locator('#view-mode').isVisible());
-  await moduleButton(page, 'decisions').click();
-  await page.locator('#hud-panel [data-jump=e08]').click();
-  await page.getByRole('button', { name: 'Show category' }).click();
-  assert.ok(await node(page, 'e08').isVisible());
-  await escape(page);
-  await mask();
+  assert.ok(await page.locator('#topic-rail').isHidden());
+  assert.equal(await typeButton(page).getAttribute('aria-label'), 'Node types · 0/11');
+  assert.match(await page.locator('#no-matches').innerText(), /All node types are hidden/);
+  assert.match(await moduleButton(page, 'decisions').innerText(), /6/);
+  assert.equal(await mark(page).innerText(), '+15 new ✓');
   await page.locator('#replay').click();
-  await playPause(page).click();
   await replayRange(page).fill('12');
   assert.equal(await page.locator('#replay-hidden').innerText(), '#12 hidden');
   assert.equal(await page.locator('#tiles > *, #map-scene > *, #frames > *').count(), 0);
-  await mask('decision');
-  assert.equal(await replayRange(page).inputValue(), '12');
-  assert.ok(await node(page, 'e08').isVisible());
+  assert.ok(await page.locator('#no-matches button').isVisible());
   await returnLive(page).click();
+  await page.locator('#no-matches button').click();
+  assert.equal(await savedKinds(page), '{"v":1,"hidden":[]}');
+  assert.equal(await page.locator('.node').count(), sample.length);
+  assert.equal(await page.locator('.map-node').count(), sample.length);
+  assert.equal(await page.locator('#view-mode [data-mode=full]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#spotlight').getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.locator('#no-matches').isHidden());
+  assert.equal(await typeButton(page).getAttribute('aria-label'), 'Node types · 11/11');
+});
+
+test('320px live and replay filters sync across tabs without fetching or moving the raw cursor', async t => {
+  const { newPage, submit, detailRequests, url } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(320, true, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 568 });
+  const trigger = typeButton(page);
+  const panel = page.locator('#type-panel');
+  const recovery = page.locator('#no-matches');
+  const tab = await page.context().newPage();
+  await tab.goto(url + '/icon.svg');
+  await page.bringToFront();
+  const hide = (...hidden: string[]) => tab.evaluate(hidden =>
+    localStorage.setItem('sitrepd:node-kinds', JSON.stringify({ v: 1, hidden })), hidden);
+  await trigger.tap();
+  await hide('decision');
+  await trigger.filter({ hasText: '10/11' }).waitFor();
+  assert.ok(!await typeOption(page, 'decision').isChecked());
+  assert.equal(await node(page, 'e08').count(), 0);
+  assert.equal(await page.locator('.node').count(), 9);
+  await page.locator('#reset-types').tap();
+  await escape(page);
+  await page.locator('#replay').tap();
+  await replayRange(page).fill('3');
+  await checkReplay(page, 3, 15);
+  await node(page, 'e03').locator('.node-open').tap();
+  await trigger.tap();
+  const menu = await box(panel);
+  const transport = await box(page.locator('#transport'));
+  assert.ok(menu.x >= 0 && menu.right <= 320 && menu.y >= 0 && menu.bottom <= transport.y);
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+  assert.ok(separate(await box(page.locator('#stage-controls')), transport));
+  await typeOption(page, 'problem').tap();
+  assert.equal(await page.locator('#replay-hidden').innerText(), '#3 hidden');
+  assert.equal(await page.locator('.playhead').count(), 0);
+  assert.equal(await page.locator('.node').count(), 2);
+  await hide('start', 'progress', 'problem');
+  await recovery.waitFor();
+  assert.match(await recovery.innerText(), /No visible nodes match/);
+  assert.ok(await typeOption(page, 'decision').isChecked());
+  assert.ok(!await typeOption(page, 'start').isChecked());
+  assert.equal(await replayRange(page).inputValue(), '3');
+  assert.equal(await replayRange(page).getAttribute('max'), '15');
+  assert.equal(await page.locator('#replay-count').innerText(), '3 / 15');
+  assert.equal(await page.locator('#tiles > *, #map-scene > *, #frames > *').count(), 0);
+  assert.ok((await box(returnLive(page))).right <= 320);
+  await page.locator('#replay-next').tap();
+  assert.ok(await panel.isHidden());
+  assert.ok(await page.locator('#node-inspector[data-event-id=e03]').isVisible());
+  await checkReplay(page, 4, 15);
+  await page.locator('#replay-prev').tap();
+  assert.ok(separate(await box(recovery), await box(page.locator('#node-inspector'))));
+  await recovery.locator('button').tap();
+  await checkReplay(page, 3, 15);
+  await hide('problem');
+  await page.locator('#replay-hidden').waitFor();
+  await tab.evaluate(() => localStorage.clear());
+  await page.locator('#replay-hidden').waitFor({ state: 'hidden' });
+  await checkReplay(page, 3, 15);
+  assert.equal(await typeButton(page).getAttribute('aria-label'), 'Node types · 11/11');
+  await returnLive(page).tap();
+  assert.equal(await page.locator('.node').count(), 15);
+  assert.deepEqual(detailRequests, ['/api/tasks/' + taskId]);
 });
 
 test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame budgets', async t => {

@@ -6,7 +6,7 @@ import { seen } from './preferences.js';
 import { layoutProject, projectEdge, projectTile } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
-import { capsuleId, nodeKind, projectTree, type Capsule, type NodeKind, type ProjectedTree } from './projection.js';
+import { capsuleId, NODE_KINDS, nodeKind, projectTree, type Capsule, type NodeKind, type ProjectedTree } from './projection.js';
 import { t } from './i18n.js';
 import { buildTree, parallel } from './tree.js';
 import { button, type Detail, type Summary } from './ui.js';
@@ -114,10 +114,7 @@ export class TreeCanvas {
           if (!this.inspector.hidden) this.center(false);
           return;
         }
-        if (mode === 'full') {
-          this.folded.clear();
-          this.foldAnchor = undefined;
-        }
+        if (mode === 'full') this.unfold();
         if (this.target === 'manual' && this.inspector.hidden) this.target = 'all';
         this.draw();
         this.center(true);
@@ -126,7 +123,7 @@ export class TreeCanvas {
     document.addEventListener('keydown', e => {
       if (this.inspector.hidden || e.isComposing || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey ||
           e.shiftKey || document.querySelector('dialog[open]') ||
-          (e.target as Element).closest('input,textarea,select,[contenteditable]')) return;
+          (e.target as Element).closest('input,textarea,select,[contenteditable],#node-filter')) return;
       if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
       e.preventDefault();
       const current = this.tree.nodes.get(this.inspector.dataset.eventId!)!;
@@ -169,6 +166,7 @@ export class TreeCanvas {
   }
 
   startReplay?: (cursor: number) => void;
+  showCategory?: (kind: NodeKind) => void;
 
   beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void) {
     this.endReplay();
@@ -343,6 +341,13 @@ export class TreeCanvas {
   }
 
   private updateTopics() {
+    const recovery = byId('no-matches');
+    recovery.hidden = !this.events.length || !!this.scene.tiles.size;
+    if (!recovery.hidden) {
+      recovery.querySelector('p')!.textContent = this.visibleNodeKinds?.size === 0
+        ? t('所有节点类型均已隐藏。', 'All node types are hidden.')
+        : t('当前没有符合所选类型的节点。', 'No visible nodes match the selected node types.');
+    }
     const strip = byId('subtopics');
     const frames = this.scene.frames;
     strip.hidden = !frames.length;
@@ -401,8 +406,7 @@ export class TreeCanvas {
     if (reset) {
       this.live = new HistoryView('compact');
       this.escapeArmed = false;
-      this.folded.clear();
-      this.foldAnchor = undefined;
+      this.unfold();
       this.target = 'all';
       this.closeInspector();
     }
@@ -447,12 +451,26 @@ export class TreeCanvas {
     };
   }
 
-  setVisibleNodeKinds(visible: ReadonlySet<NodeKind>) {
-    this.visibleNodeKinds = visible;
+  private unfold() {
+    this.folded.clear();
+    this.foldAnchor = undefined;
+  }
+
+  get hasFullViewFolds() {
+    return !this.replay && this.live.compactMode === 'full' && this.folded.size > 0;
+  }
+
+  setVisibleNodeKinds(visible: ReadonlySet<NodeKind>, reset = false) {
+    // An absent mask keeps Full replay on its incremental path.
+    this.visibleNodeKinds = visible.size === NODE_KINDS.length ? undefined : visible;
+    if (!this.events.length) return;
     if (this.replay) return this.showReplayCursor(this.replay.cursor);
+    if (reset && this.hasFullViewFolds) this.unfold();
+    const empty = !this.scene.tiles.size;
     this.draw();
     const id = this.inspector.dataset.eventId;
     if (id) this.renderInspector(id, this.inspector.scrollTop);
+    if (empty && this.target !== 'manual') this.center(false);
   }
 
   private modeButtons(view: HistoryView) {
@@ -470,9 +488,10 @@ export class TreeCanvas {
     stage.dataset.layout = compact ? 'compact' : 'desktop';
     byId('spotlight').hidden = !!this.project;
     const modes = byId('view-mode');
-    modes.hidden = !this.events.length;
+    byId('node-filter').hidden = modes.hidden = !this.events.length;
     this.modeButtons(this.live);
     if (this.project) {
+      byId('no-matches').hidden = true;
       const { tasks, open, preview } = this.project;
       const map = layoutProject(tasks, compact);
       this.minimap.draw(map);
@@ -615,7 +634,9 @@ export class TreeCanvas {
     }
     const card = this.elements.get(id);
     card?.classList.add('selected');
-    card?.querySelector<HTMLButtonElement>('.node-open')?.focus({ preventScroll: true });
+    const control = card?.querySelector<HTMLButtonElement>('.node-open') ??
+      this.inspector.querySelector<HTMLButtonElement>('.show-category');
+    control?.focus({ preventScroll: true });
     this.target = 'manual';
     this.center(true);
   };
@@ -623,7 +644,7 @@ export class TreeCanvas {
   private renderInspector(id: string, scroll: number) {
     const node = this.tree.nodes.get(id)!;
     const showKind = this.projection?.states.get(id) === 'masked' ? () => {
-      this.setVisibleNodeKinds(new Set(this.visibleNodeKinds).add(nodeKind(node)));
+      this.showCategory!(nodeKind(node));
       this.inspect(id);
     } : undefined;
     this.inspector.replaceChildren(archive(node, this.tree, this.inspect, () => this.closeInspector(),

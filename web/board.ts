@@ -2,7 +2,9 @@ import { projectAt, summaryAt, type ReplaySettings, type ReplayState, type Timel
 import { preciseStamp } from './timing.js';
 import { TreeCanvas } from './canvas.js';
 import { t } from './i18n.js';
-import { markRead, modules, seen, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
+import { markRead, modules, seen, setupNodeKinds, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
+import { NODE_KINDS } from './projection.js';
+import { kindLabel } from './tiles.js';
 import { el, icon, button, statuses, time, type Detail, type Summary } from './ui.js';
 
 const byId = (id: string) => document.getElementById(id)!;
@@ -10,6 +12,8 @@ const drawer = byId('sidebar');
 const modulePanel = byId('hud-panel');
 const taskInfo = byId('task-popover');
 const guide = byId('guide');
+const typePanel = byId('type-panel');
+const typeButton = byId('node-types');
 const empty = byId('empty');
 const unread = byId('unread');
 const back = byId('project-back');
@@ -18,7 +22,7 @@ let loading = true;
 
 function closePopups() {
   document.getElementById('replay-more')?.setAttribute('aria-expanded', 'false');
-  for (const panel of [taskInfo, guide, modulePanel]) {
+  for (const panel of [taskInfo, guide, modulePanel, typePanel]) {
     panel.hidden = true;
     document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(b => b.setAttribute('aria-expanded', 'false'));
   }
@@ -37,6 +41,62 @@ function openPanel(panel: HTMLElement, control: HTMLElement) {
   canvas.closeInspector();
   panel.hidden = false;
   control.setAttribute('aria-expanded', 'true');
+}
+
+function setupNodeTypes(presentReplay: () => void) {
+  const reset = typePanel.querySelector('button')!;
+  const options = byId('type-options');
+  typeButton.prepend(icon('filter'));
+  const count = typeButton.querySelector('.mono')!;
+  const choices = NODE_KINDS.map(kind => {
+    const input = el('input');
+    input.type = 'checkbox';
+    input.value = kind;
+    const label = el('span');
+    options.append(el('label', 'line', input, label));
+    return { kind, input, label };
+  });
+  const selected = () => new Set(choices.filter(c => c.input.checked).map(c => c.kind));
+  function labels() {
+    for (const { label, kind } of choices) label.textContent = kindLabel(kind);
+    const title = t('节点类型', 'Node types') + ' · ' + count.textContent;
+    typeButton.setAttribute('aria-label', title);
+    typeButton.title = title;
+  }
+  const save = setupNodeKinds((visible, resetAll) => {
+    // Flush a pending scrub before projecting the current receipt.
+    presentReplay();
+    canvas.setVisibleNodeKinds(visible, resetAll);
+    for (const { input, kind } of choices) input.checked = visible.has(kind);
+    count.textContent = visible.size + '/' + NODE_KINDS.length;
+    typeButton.classList.toggle('filtered', visible.size < NODE_KINDS.length);
+    reset.disabled = visible.size === NODE_KINDS.length && !canvas.hasFullViewFolds;
+    labels();
+  });
+  options.onchange = () => save(selected());
+  canvas.showCategory = kind => save(selected().add(kind));
+  reset.onclick = () => {
+    save();
+    choices[0].input.focus();
+  };
+  byId('no-matches').querySelector('button')!.onclick = () => {
+    save();
+    typeButton.focus();
+  };
+  typeButton.onclick = () => {
+    if (!typePanel.hidden) return closePopups();
+    dismiss();
+    reset.disabled = selected().size === NODE_KINDS.length && !canvas.hasFullViewFolds;
+    typePanel.hidden = false;
+    typeButton.setAttribute('aria-expanded', 'true');
+    choices[0].input.focus();
+  };
+  function outside(event: Event) {
+    if (!typePanel.hidden && !(event.target as Element).closest('#node-filter')) closePopups();
+  }
+  document.addEventListener('pointerdown', outside);
+  document.addEventListener('focusin', outside);
+  return labels;
 }
 
 function dock(snapshot: () => Detail, read: () => number, counters?: Record<string, string>, pause?: () => void) {
@@ -354,8 +414,10 @@ export function renderBoard(task: Detail, update: () => void, reset = false) {
   liveLabels(task, read);
 }
 
-export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void) {
+export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void,
+    presentReplay: () => void) {
   canvas.startReplay = start;
+  const nodeTypes = setupNodeTypes(presentReplay);
   entry.prepend(icon('start'));
   stageEntry.prepend(icon('branch'));
   entry.onclick = () => start(1);
@@ -408,7 +470,10 @@ export function setupBoard(update: () => void, toProject: () => void, start: (cu
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.isComposing || e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
     const more = document.querySelector('#replay-more[aria-expanded=true]');
-    if (more) more.setAttribute('aria-expanded', 'false');
+    if (!typePanel.hidden) {
+      closePopups();
+      typeButton.focus();
+    } else if (more) more.setAttribute('aria-expanded', 'false');
     else if (!modulePanel.hidden || !taskInfo.hidden || !guide.hidden || !drawer.inert) dismiss();
     else canvas.escape(toProject);
   });
@@ -418,6 +483,7 @@ export function setupBoard(update: () => void, toProject: () => void, start: (cu
     preferences();
     cameraLabels();
     focusLabels();
+    nodeTypes();
     if (map) return; // The project map is rendered from the list without fetching details.
     if (task) liveLabels(task, seen(task));
     else emptyLabels();

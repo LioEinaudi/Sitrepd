@@ -2,7 +2,7 @@ import type { StoredEvent } from './types.js';
 import { t } from './i18n.js';
 import { curve, type Box, type Edge, type Frame, type Tile } from './layout.js';
 import { isBranch, type TreeNode } from './tree.js';
-import { nodeKind, type Capsule } from './projection.js';
+import { nodeKind, type Capsule, type NodeKind } from './projection.js';
 import { branchDuration } from './timing.js';
 import { button, el, icon, statuses, time, types } from './ui.js';
 
@@ -102,15 +102,21 @@ function caption(e: StoredEvent) {
   return { title, badge, proof, short: chars.slice(0, end).join('') };
 }
 
+export function kindLabel(kind: NodeKind) {
+  switch (kind) {
+    case 'progress': return t('进展', 'Progress');
+    case 'attempt': return t('尝试', 'Attempt');
+    case 'result': return t('结果', 'Result');
+    case 'problem': return t('问题', 'Problem');
+    case 'resolve': return t('修复', 'Resolution');
+    default: return types[kind];
+  }
+}
+
 export function kind(node: TreeNode) {
   const { event, closure } = node;
   switch (event.type) {
-    case 'progress':
-      switch (nodeKind(node)) {
-        case 'attempt': return t('尝试', 'Attempt');
-        case 'result': return t('结果', 'Result');
-        default: return types.progress;
-      }
+    case 'progress': return kindLabel(nodeKind(node));
     case 'problem': return closure ? t('已闭环', 'Resolved') : t('排障中', 'Issue');
     case 'finish': return event.result === 'done' ? t('完成', 'Done') : statuses[event.result];
     case 'ask': return closure ? t('已答复', 'Answered') : t('提问', 'Question');

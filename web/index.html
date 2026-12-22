@@ -29,6 +29,10 @@
       <div id="tiles"></div>
     </div>
     <p id="empty" role="status">Loading agent reports…</p>
+    <div id="no-matches" hidden>
+      <p role="status"></p>
+      <button class="primary" data-zh="恢复全显">Reset All</button>
+    </div>
   </main>
 
   <div id="hud-top-left" class="dock">
@@ -119,6 +123,18 @@
       <div id="view-mode" class="pill" role="group" aria-label="History view" data-label-zh="历史视图" hidden>
         <button data-mode="condensed" data-zh="精简" aria-pressed="true" aria-controls="tiles">Compact</button>
         <button data-mode="full" data-zh="完整" aria-pressed="false" aria-controls="tiles">Full</button>
+      </div>
+      <div id="node-filter" hidden>
+        <button id="node-types" class="pill" aria-controls="type-panel" aria-expanded="false">
+          <span data-zh="节点类型">Node types</span><span class="mono"></span>
+        </button>
+        <section id="type-panel" class="floating" aria-labelledby="type-heading" hidden>
+          <div class="line">
+            <h2 id="type-heading" data-zh="节点类型">Node types</h2>
+            <button id="reset-types" data-zh="恢复全显">Reset All</button>
+          </div>
+          <div id="type-options"></div>
+        </section>
       </div>
       <button id="replay" class="pill" aria-label="Replay" title="Replay" data-label-zh="回放" hidden><span data-zh="回放">Replay</span></button>
       <button id="replay-stage" class="pill" aria-label="Replay from this stage" title="Replay from this stage" data-label-zh="从此阶段回放" hidden><span data-zh="从此阶段回放">Replay from this stage</span></button>
