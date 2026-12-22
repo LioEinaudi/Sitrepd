@@ -794,6 +794,11 @@ test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动�
   const view = map.locator('.map-viewport');
   const toggle = page.locator('#minimap-toggle');
   assert.equal(await map.locator('.map-frame').count(), 3);
+  // The first update after the subagent handoff stays visible, the remaining 40 share one marker.
+  assert.equal(await page.locator('.cluster-toggle[data-count="40"]').count(), 1);
+  assert.equal(await map.locator('.map-node').count(), 17);
+  await page.locator('#view-mode [data-mode=full]').click();
+  await settled(page);
   assert.equal(await map.locator('.map-node').count(), 56);
   assert.equal(await map.locator('.map-node[data-outcome=adopted]').count(), 3);
   assert.equal(await map.locator('.map-node[data-outcome=dropped]').count(), 2);
