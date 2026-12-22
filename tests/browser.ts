@@ -2813,6 +2813,24 @@ test('sparse stage rails and a completely hidden history retain controls and rec
   assert.equal(await page.locator('#replay-hidden').innerText(), '#12 hidden');
   assert.equal(await page.locator('#tiles > *, #map-scene > *, #frames > *').count(), 0);
   assert.ok(await page.locator('#no-matches button').isVisible());
+  await typeButton(page).click();
+  // Change the filter in the same frame as a queued scrub. Only the
+  // selected types should be presented at the new receipt.
+  const updates = await typeOption(page, 'finish').evaluate((input: HTMLInputElement) => {
+    const range = document.querySelector<HTMLInputElement>('#replay-range')!;
+    const observer = new MutationObserver(() => {});
+    observer.observe(document.getElementById('replay-hidden')!, { childList: true });
+    range.value = '13';
+    range.dispatchEvent(new Event('input'));
+    input.click();
+    const changes = observer.takeRecords();
+    observer.disconnect();
+    return changes.flatMap(change => [...change.addedNodes].map(n => n.textContent));
+  });
+  assert.deepEqual(updates, ['#13 hidden']);
+  await typeOption(page, 'finish').uncheck();
+  await escape(page);
+  assert.equal(await page.locator('#replay-count').innerText(), '13 / 15');
   await returnLive(page).click();
   await page.locator('#no-matches button').click();
   assert.equal(await savedKinds(page), '{"v":1,"hidden":[]}');

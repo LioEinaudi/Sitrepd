@@ -152,6 +152,7 @@ export class TreeCanvas {
     plan: ReturnType<typeof createReplayPlan>;
     yearChange: number;
     pause: () => void;
+    reproject: () => void;
     view: HistoryView;
     head?: string;
     followTarget?: string;
@@ -168,7 +169,7 @@ export class TreeCanvas {
   startReplay?: (cursor: number) => void;
   showCategory?: (kind: NodeKind) => void;
 
-  beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void) {
+  beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void, reproject: () => void) {
     this.endReplay();
     this.closeInspector();
     this.camera.stop();
@@ -176,7 +177,7 @@ export class TreeCanvas {
     this.read = read;
     const firstYear = new Date(events[0].received_at).getFullYear();
     this.replay = {
-      cursor, follow: true, narrow: narrow.matches, pause,
+      cursor, follow: true, narrow: narrow.matches, pause, reproject,
       yearChange: events.find(e => new Date(e.received_at).getFullYear() !== firstYear)?.seq ?? Infinity,
       plan: createReplayPlan(events, read, narrow.matches), view: new HistoryView('full'),
       cards: new Map(), links: new Map(), frames: new Map(),
@@ -464,7 +465,8 @@ export class TreeCanvas {
     // An absent mask keeps Full replay on its incremental path.
     this.visibleNodeKinds = visible.size === NODE_KINDS.length ? undefined : visible;
     if (!this.events.length) return;
-    if (this.replay) return this.showReplayCursor(this.replay.cursor);
+    // A throttled scrub may already have advanced the raw cursor.
+    if (this.replay) return this.replay.reproject();
     if (reset && this.hasFullViewFolds) this.unfold();
     const empty = !this.scene.tiles.size;
     this.draw();

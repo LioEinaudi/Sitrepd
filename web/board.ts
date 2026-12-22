@@ -43,7 +43,7 @@ function openPanel(panel: HTMLElement, control: HTMLElement) {
   control.setAttribute('aria-expanded', 'true');
 }
 
-function setupNodeTypes(presentReplay: () => void) {
+function setupNodeTypes() {
   const reset = typePanel.querySelector('button')!;
   const options = byId('type-options');
   typeButton.prepend(icon('filter'));
@@ -64,8 +64,6 @@ function setupNodeTypes(presentReplay: () => void) {
     typeButton.title = title;
   }
   const save = setupNodeKinds((visible, resetAll) => {
-    // Flush a pending scrub before projecting the current receipt.
-    presentReplay();
     canvas.setVisibleNodeKinds(visible, resetAll);
     for (const { input, kind } of choices) input.checked = visible.has(kind);
     count.textContent = visible.size + '/' + NODE_KINDS.length;
@@ -235,6 +233,7 @@ function liveLabels(task: Detail, read: number) {
 }
 
 type Actions = {
+  reproject(): void;
   toggle(): void;
   pause(): void;
   seek(cursor: number, drag: boolean): void;
@@ -363,11 +362,11 @@ export function mountReplay(timeline: Timeline, read: number, state: ReplayState
   translate();
   controls(state);
   labels(state.cursor);
-  canvas.beginReplay(timeline.events, read, state.cursor, actions.pause);
+  canvas.beginReplay(timeline.events, read, state.cursor, actions.pause, actions.reproject);
   return {
     controls, labels,
     show(cursor: number) {
-      labels(cursor, false);
+      if (visible !== cursor) labels(cursor, false);
       canvas.showReplayCursor(cursor);
     },
     follow() { dismiss(); canvas.followReplay(); },
@@ -414,10 +413,9 @@ export function renderBoard(task: Detail, update: () => void, reset = false) {
   liveLabels(task, read);
 }
 
-export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void,
-    presentReplay: () => void) {
+export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void) {
   canvas.startReplay = start;
-  const nodeTypes = setupNodeTypes(presentReplay);
+  const nodeTypes = setupNodeTypes();
   entry.prepend(icon('start'));
   stageEntry.prepend(icon('branch'));
   entry.onclick = () => start(1);

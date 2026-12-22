@@ -33,7 +33,7 @@ function createSession(task: Detail, cursor: number) {
   let idleUntil = Infinity, idleGap = 0;
   let displayed = cursor;
   const hud = mountReplay(timeline, seen(task), state, {
-    pause: stop, toggle, step: advance, seek: move, configure, exit: returnLive,
+    pause: stop, toggle, step: advance, seek: move, configure, exit: returnLive, reproject: () => present(true),
   });
 
   function cancel() {
@@ -87,8 +87,8 @@ function createSession(task: Detail, cursor: number) {
     present();
   }
 
-  function present() {
-    if (state.cursor !== displayed) hud.show(displayed = state.cursor);
+  function present(force = false) {
+    if (force || state.cursor !== displayed) hud.show(displayed = state.cursor);
   }
 
   function freeze() {
@@ -161,7 +161,7 @@ function createSession(task: Detail, cursor: number) {
 
   resume();
   return {
-    stop, toggle, advance, cancel, present, arrivals: hud.arrivals,
+    stop, toggle, advance, cancel, arrivals: hud.arrivals,
     refresh(translate = false) {
       if (translate) hud.translate();
       hud.controls(state);
@@ -439,7 +439,7 @@ const pairing = setupPairing(() => {
   connected(true);
 }, poll);
 
-const relocalize = setupBoard(render, () => openProject(project), startReplay, () => replay?.present());
+const relocalize = setupBoard(render, () => openProject(project), startReplay);
 setupLanguage(() => {
   pairing.translate();
   query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');
