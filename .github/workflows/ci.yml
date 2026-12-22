@@ -31,7 +31,7 @@ jobs:
         id: changes
         shell: bash
         run: |
-          if ! git diff --quiet HEAD^1 HEAD -- rust/src/tui; then
+          if ! git diff --quiet HEAD^1 HEAD -- rust/src/tui rust/Cargo.toml rust/Cargo.lock; then
             echo 'tui=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
