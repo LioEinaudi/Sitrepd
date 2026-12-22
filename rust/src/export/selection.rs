@@ -230,7 +230,7 @@ impl Index {
         })
     }
 
-    fn position(&self, seq: u64) -> Result<usize, ExportError> {
+    pub(super) fn position(&self, seq: u64) -> Result<usize, ExportError> {
         if !(1..=self.events.len() as u64).contains(&seq) {
             return Err(InvalidSelection);
         }

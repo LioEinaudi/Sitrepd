@@ -3,7 +3,7 @@
 use super::ExportError::{self, *};
 use crate::{
     adapter::visualize::{InvocationSpec, IsolationRequirements, VisualizerStatus},
-    security::privacy,
+    security::{privacy, terminal::control},
     workspace,
 };
 use sha2::{Digest, Sha256};
@@ -101,7 +101,7 @@ fn approved(key: &str, digest: &str) -> bool {
 
 fn validate_path(path: &Path, data_dir: &Path) -> Result<(), ExportError> {
     let value = path.to_str().ok_or(IsolationUnsupported)?;
-    if privacy::restricted_resource(value) || value.chars().any(super::render::control) {
+    if privacy::restricted_resource(value) || value.chars().any(control) {
         return Err(PrivacyBlocked);
     }
     let stem = path

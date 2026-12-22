@@ -56,6 +56,27 @@ When a write returns `DELIVERY_UNCONFIRMED`, treat the call as unsuccessful even
 
 If a privacy or authorization rejection blocked a queued report, restore access first. After checking history, you can explicitly retry the identical report with the original `--event-id` and `--base-version` or the corresponding `report_update` fields. The task version, phase and policy must still permit it. `flush` alone never resends blocked reports.
 
+## Terminal interface
+
+```sh
+sitrepd tui [--workspace <dir>] [--port <port>] [--data-dir <dir>]
+```
+
+Running `sitrepd` with no arguments opens the terminal interface when both stdin and stdout are terminals. Redirecting either stream keeps no-argument foreground `serve`. Leading server flags and explicit `sitrepd serve` continue to run the server, help flags remain unchanged, and stdio integrations use `sitrepd mcp`. Running `sitrepd tui` when either stdin or stdout is not a terminal exits with status `1`.
+
+### Keyboard reference
+
+- Navigation and focus — `Tab` and `Shift+Tab` cycle focus across the Projects and Standalone task tree, receipt-order nodes (including methods and subagents), and the detail inspector. Arrow keys or `h`, `j`, `k`, and `l` move, collapse, expand, and scroll. `Enter` opens a task or inspector. `Esc` goes back or cancels. `?` opens help.
+- Search and filters — `/` searches permitted node content, and `Enter` ends text input. `1` filters problems, `2` filters methods, `3` filters decisions, `4` filters explicit dropped outcomes of any kind, and `0` resets filters. Restricted rows keep sequence order and hide content.
+- Selection and preview — `Space` toggles selection on the current node. `e` opens local export preview defaulting to JSON, and `v` opens external visualization preview defaulting to HTML. Inside preview, `c` toggles `--with-context`, `f` switches format to or from Markdown, and `o` edits the output file path.
+- Visualization options (`v` preview only) — `a` cycles drivers, `p` edits an optional preference, and `g` sets a generic absolute executable path.
+- Preview field editing and confirmation — `Enter` or `Esc` ends field editing, and `Delete` clears the active field. Preview validates inputs without spawning processes or writing files, and output is tied to the current snapshot so any change requires a fresh preview. Press a separate `Enter` to publish without overwriting existing files, or `Esc` to cancel (and request cancellation while visualization is running).
+- Service, browser, and exit — `s` starts an offline service. `x` stops and uppercase `R` restarts a verified managed service after `Enter` confirmation. `d` opens read-only doctor and project configuration. `r` refreshes. Outside preview, `o` opens the loopback Web canvas. `q` or `Ctrl+C` quits without stopping the daemon.
+
+### Selection and export example
+
+Press `Enter` on a task. Move through execution nodes with `j` and `k`, press `Space` on each node you want to include, and press `e` to open the JSON export preview. Press `c` to include context or `f` to switch to Markdown, press `o` then `Delete` to replace the default path followed by `Enter` to finish editing, and press `Enter` again to write the file without overwriting an existing one.
+
 ## Commands
 
 | Command | Purpose |

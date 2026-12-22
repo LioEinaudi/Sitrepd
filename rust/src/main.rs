@@ -12,6 +12,9 @@ mod hooks;
 mod lifecycle;
 mod mcp;
 mod outbox;
+#[cfg(test)]
+#[path = "../tests/fixtures/pinned_admin.rs"]
+mod pinned_admin;
 mod project;
 mod protocol;
 mod purge;
@@ -24,12 +27,17 @@ mod skill;
 mod store;
 mod tracking;
 mod transport;
+mod tui;
+#[cfg(all(test, unix))]
+#[path = "../tests/fixtures/tui_pty.rs"]
+mod tui_pty;
 mod workspace;
 
 const USAGE: &str = include_str!("usage.txt");
 
-fn dispatch(argv: &[String]) -> (&str, &[String]) {
+fn dispatch(argv: &[String], interactive: bool) -> (&str, &[String]) {
     match argv.split_first() {
+        None if interactive => ("tui", argv),
         Some((s, _)) if s == "--help" || s == "-h" => ("--help", &[]),
         Some((cmd, rest)) if !cmd.starts_with('-') => (cmd, rest),
         _ => ("serve", argv),
@@ -38,8 +46,12 @@ fn dispatch(argv: &[String]) -> (&str, &[String]) {
 
 async fn run() -> anyhow::Result<()> {
     let argv = std::env::args().skip(1).collect::<Vec<_>>();
-    let (command, args) = dispatch(&argv);
+    use std::io::IsTerminal;
+    let interactive =
+        argv.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let (command, args) = dispatch(&argv, interactive);
     match command {
+        "tui" => Box::pin(tui::run(args)).await,
         "--help" => {
             print!("{USAGE}");
             Ok(())
@@ -72,12 +84,22 @@ async fn run() -> anyhow::Result<()> {
 }
 
 #[test]
-fn bare_sitrepd_dispatches_to_serve() {
-    let (command, args) = dispatch(&[]);
-    assert_eq!(command, "serve");
-    assert!(args.is_empty());
-    let flags = ["--temp".to_owned()];
-    assert_eq!(dispatch(&flags), ("serve", flags.as_slice()));
+fn dispatch_reserves_only_bare_interactive_invocations() {
+    for stdin in [true, false] {
+        for stdout in [true, false] {
+            let tty = stdin && stdout;
+            assert_eq!(dispatch(&[], tty).0, if tty { "tui" } else { "serve" });
+            for arg in ["-h", "--help"] {
+                assert_eq!(dispatch(&[arg.into()], tty), ("--help", &[][..]));
+            }
+            let flags = ["--temp", "--demo", "--seed"].map(String::from);
+            assert_eq!(dispatch(&flags, tty), ("serve", &flags[..]));
+            for name in ["serve", "tui", "status", "mcp", "resume"] {
+                let named = [name, "--port", "12345"].map(String::from);
+                assert_eq!(dispatch(&named, tty), (name, &named[1..]));
+            }
+        }
+    }
 }
 
 #[tokio::main(worker_threads = 2)]

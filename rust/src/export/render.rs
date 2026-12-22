@@ -4,6 +4,7 @@ use super::{
     selection::{Included, Index, NodeRole},
 };
 use crate::security::privacy::HistoricalPolicy;
+use crate::security::terminal::{control, terminal};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{collections::HashSet, fmt::Write};
@@ -49,6 +50,30 @@ pub(super) struct Document {
     pub nodes: Vec<Node>,
 }
 
+// Both the interactive inspector and the local document draw from this list.
+// Opaque IDs are only for document links between included nodes.
+const LOCAL_FIELDS: &[&str] = &[
+    "text",
+    "actor",
+    "subagent",
+    "subtopic",
+    "detail",
+    "next",
+    "evidence",
+    "files",
+    "outcome",
+    "result",
+    "parent_id",
+    "ref",
+];
+
+pub(super) fn field<'a>(event: &'a Value, key: &str) -> Option<&'a Value> {
+    LOCAL_FIELDS
+        .contains(&key)
+        .then(|| event.get(key))
+        .flatten()
+}
+
 impl Document {
     pub fn project(
         index: &Index,
@@ -70,29 +95,17 @@ impl Document {
             let direct = item.role == NodeRole::Selected;
             selected += usize::from(direct);
             let mut fields = Map::new();
-            fields.insert("text".into(), e["text"].clone());
-            if direct || item.seq != 1 {
-                for name in [
-                    "actor",
-                    "subagent",
-                    "subtopic",
-                    "detail",
-                    "next",
-                    "evidence",
-                    "files",
-                    "outcome",
-                    "result",
-                    "parent_id",
-                    "ref",
-                ] {
-                    if let Some(value) = e.get(name) {
-                        if matches!(name, "parent_id" | "ref")
-                            && !value.as_str().is_some_and(|id| ids.contains(id))
-                        {
-                            continue;
-                        }
-                        fields.insert(name.into(), value.clone());
+            for &name in LOCAL_FIELDS {
+                if !direct && item.seq == 1 && name != "text" {
+                    continue;
+                }
+                if let Some(value) = e.get(name) {
+                    if matches!(name, "parent_id" | "ref")
+                        && !value.as_str().is_some_and(|id| ids.contains(id))
+                    {
+                        continue;
                     }
+                    fields.insert(name.into(), value.clone());
                 }
             }
             nodes.push(Node {
@@ -135,23 +148,6 @@ impl Document {
         }
         Ok(out)
     }
-}
-
-pub(super) fn control(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-pub(super) fn terminal(text: &str) -> String {
-    let mut result = String::new();
-    for c in text.chars() {
-        if control(c) {
-            write!(result, "{}", c.escape_unicode()).unwrap();
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }
 
 // Each value stays on one line in an indented literal block, including

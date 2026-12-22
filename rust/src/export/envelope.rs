@@ -1,12 +1,9 @@
 //! The sole outbound projection. No string copied from an open-ended
 //! historical field may enter this frame, even as a label or identifier.
-use super::{
-    ExportError,
-    render::{self, Document},
-};
+use super::{ExportError, render::Document};
 use crate::{
     adapter::visualize::{INSTRUCTION, InputProtocol, VisualFormat},
-    security::privacy,
+    security::{privacy, terminal::control},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -39,7 +36,7 @@ pub(super) struct Section {
 fn plain(text: &str, limit: usize) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= limit
-        && !text.chars().any(render::control)
+        && !text.chars().any(control)
         && !text.contains(['<', '>'])
         && !privacy::restricted_text(text)
 }
@@ -79,7 +76,7 @@ fn preference(input: &str) -> Result<String, ExportError> {
     if input.chars().count() > 500 {
         return Err(ExportError::TooLarge);
     }
-    let focus: String = input.chars().filter(|&c| !render::control(c)).collect();
+    let focus: String = input.chars().filter(|&c| !control(c)).collect();
     if privacy::restricted_text(&focus) || privacy::restricted_text(input) {
         return Err(ExportError::PrivacyBlocked);
     }

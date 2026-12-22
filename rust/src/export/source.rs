@@ -57,9 +57,11 @@ impl TaskTarget {
 pub(super) struct Guard {
     client: Client,
     pub workspace: PathBuf,
-    instance: Value,
+    instance: String,
     registry: Value,
     local: Option<Privacy>,
+    #[cfg(test)]
+    _sandbox: Option<tempfile::TempDir>,
 }
 
 fn restrictions(root: &Path) -> Result<Option<Privacy>, ExportError> {
@@ -96,6 +98,16 @@ pub struct TaskSnapshot {
     pub(super) segments: OnceLock<Vec<super::selection::StageSegment>>,
 }
 
+impl TaskSnapshot {
+    pub fn instance(&self) -> &str {
+        &self.guard.instance
+    }
+
+    pub async fn verify(&self) -> Result<(), ExportError> {
+        self.guard.verify().await
+    }
+}
+
 pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> {
     let (id, workspace, client) = target.resolve()?;
     let health = client
@@ -115,9 +127,14 @@ pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> 
     let guard = Arc::new(Guard {
         client,
         workspace,
-        instance: health["instance"].clone(),
+        instance: health["instance"]
+            .as_str()
+            .ok_or(InvalidSnapshot)?
+            .to_owned(),
         registry: health["privacy"].clone(),
         local,
+        #[cfg(test)]
+        _sandbox: None,
     });
     guard.verify().await?;
     Ok(TaskSnapshot {
@@ -130,6 +147,43 @@ pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> 
 }
 
 #[cfg(test)]
+pub(crate) fn fixture(data: &str, task: &str) -> TaskSnapshot {
+    let events = data
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["task_id"] == task)
+        .enumerate()
+        .map(|(i, mut event)| {
+            event["seq"] = (i + 1).into();
+            event
+        })
+        .collect();
+    let health =
+        serde_json::json!({"privacy_policy":"minimal","privacy":{"floor":"minimal","projects":{}}});
+    let sandbox = tempfile::tempdir().unwrap();
+    TaskSnapshot {
+        index: Index::new(task, events).unwrap(),
+        policy: HistoricalPolicy::new(&health, None, None).unwrap(),
+        guard: Arc::new(Guard {
+            client: Client::new(
+                Endpoint {
+                    port: 0,
+                    data_dir: sandbox.path().to_owned(),
+                },
+                false,
+            ),
+            workspace: sandbox.path().to_owned(),
+            instance: "fixture".into(),
+            registry: health["privacy"].clone(),
+            local: None,
+            _sandbox: Some(sandbox),
+        }),
+        summaries: OnceLock::new(),
+        segments: OnceLock::new(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::export::{
@@ -139,38 +193,54 @@ mod tests {
     use serde_json::json;
 
     fn fixture() -> TaskSnapshot {
-        let mut events: Vec<Value> = include_str!("../../../demo/project-en.ndjson")
-            .lines()
-            .take(15)
-            .enumerate()
-            .map(|(i, line)| {
-                let mut event: Value = serde_json::from_str(line).unwrap();
-                event["seq"] = (i + 1).into();
-                event
-            })
-            .collect();
-        events[1]["text"] = "read.token".into();
-        events[6]["text"] = "safe\u{202e}text".into();
-        let health =
-            json!({"privacy_policy":"minimal","privacy":{"floor":"minimal","projects":{}}});
-        TaskSnapshot {
-            index: Index::new("docs-move", events).unwrap(),
-            policy: HistoricalPolicy::new(&health, None, None).unwrap(),
-            guard: Arc::new(Guard {
-                client: Client::new(
-                    Endpoint {
-                        port: 0,
-                        data_dir: PathBuf::new(),
-                    },
-                    false,
-                ),
-                workspace: PathBuf::new(),
-                instance: Value::Null,
-                registry: health["privacy"].clone(),
-                local: None,
-            }),
-            summaries: OnceLock::new(),
-            segments: OnceLock::new(),
+        let mut snapshot =
+            super::fixture(include_str!("../../../demo/project-en.ndjson"), "docs-move");
+        snapshot.index.events[1]["text"] = "read.token".into();
+        snapshot.index.events[6]["text"] = "safe\u{202e}text".into();
+        snapshot
+    }
+
+    #[test]
+    fn restricted_closure_keeps_its_slot_without_exposing_the_reverse_edge() {
+        let mut snapshot = fixture();
+        snapshot.index.events[6]["text"] = "read.token".into();
+        let problem = snapshot.detail(3).unwrap();
+        assert!(!problem.summary.restricted);
+        assert_eq!(problem.summary.closure_seq, None);
+        let closure = snapshot.detail(7).unwrap();
+        assert!(closure.summary.restricted);
+        assert_eq!(closure.summary.ref_seq, None);
+    }
+
+    #[test]
+    fn details_are_screened_in_receipt_order_with_numeric_links_only() {
+        let mut snapshot = fixture();
+        snapshot.index.events[13]["actor"] = "coo\u{2066}kie=canary".into();
+        for seq in [0, 16, u64::MAX] {
+            assert!(matches!(
+                snapshot.detail(seq),
+                Err(ExportError::InvalidSelection)
+            ));
+        }
+        let node = snapshot.detail(7).unwrap();
+        assert_eq!(node.summary.kind.as_deref(), Some("resolve"));
+        assert_eq!(node.summary.parent_seq, Some(6));
+        assert_eq!(node.summary.ref_seq, Some(3));
+        assert_eq!(snapshot.nodes()[2].closure_seq, Some(7));
+        assert_eq!(node.stage.as_deref(), Some("Link repair"));
+        assert!(node.detail.unwrap().contains("\\u{a}"));
+        assert_eq!(node.files[0], "migration/redirects.ts");
+        assert_eq!(snapshot.nodes()[8].subagent.as_deref(), Some("Links"));
+        assert_eq!(snapshot.nodes()[4].outcome.as_deref(), Some("dropped"));
+        for seq in [2, 14] {
+            let node = snapshot.detail(seq).unwrap();
+            assert_eq!(node.summary.seq, seq);
+            assert!(node.summary.restricted);
+            assert!(node.summary.text.is_none() && node.summary.kind.is_none());
+            assert!(node.summary.outcome.is_none() && node.summary.subagent.is_none());
+            assert!(node.summary.parent_seq.is_none() && node.summary.ref_seq.is_none());
+            assert!(node.stage.is_none() && node.actor.is_none() && node.files.is_empty());
+            assert!(node.detail.is_none() && node.next.is_none() && node.evidence.is_none());
         }
     }
 

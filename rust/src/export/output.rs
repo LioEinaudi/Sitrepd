@@ -245,7 +245,7 @@ fn validate_component(name: &str) -> Result<()> {
     let stem = lower.split('.').next().unwrap().trim_end();
     if name.ends_with(['.', ' '])
         || name.contains([':', '\\', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(super::render::control)
+        || name.chars().any(crate::security::terminal::control)
         || matches!(
             stem,
             "con" | "prn" | "aux" | "nul" | "clock$" | "conin$" | "conout$"

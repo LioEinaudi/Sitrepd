@@ -38,6 +38,14 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 Open [the local canvas](http://127.0.0.1:4317/) while the tunnel is active. If you changed the service port, use it on both sides of the tunnel and in the browser URL so the HTTP `Host` check succeeds.
 
+### Terminal access
+
+Agent hosts and automation wrappers can launch stdio MCP explicitly with `sitrepd mcp`, or start the server explicitly with `sitrepd serve` or leading server flags. Running `sitrepd` with no arguments opens the interactive terminal interface when both stdin and stdout are terminals, while redirecting either stream keeps foreground `serve`. Running `sitrepd tui` requires both terminals and exits with status `1` otherwise.
+
+Interactive external visualization (`v`) respects existing driver readiness and checks the preview without launching processes or writing files. Confirming with a separate `Enter` passes the selected graph structure and any optional preference to the external host, which may send them to its provider. Pressing `Esc` cancels preview or requests cancellation while visualization is running.
+
+Existing driver restrictions apply in the terminal interface. Codex and `agy` are limited to preview only. Claude requires an approved native executable configured through `SITREPD_CLAUDE_VISUALIZER_SHA256`, and the generic driver requires an explicit absolute executable path (`g`) approved through `SITREPD_VISUALIZER_SHA256`.
+
 ## Other hosts (`--generic`)
 
 See the [host capability matrix](host-matrix.md) for OpenCode and DeepSeek Harness (`dsh`) stdio examples, test coverage and limitations.

@@ -1,3 +1,6 @@
+sitrepd  无参数且标准输入和输出都是终端时进入交互界面，重定向时仍在前台启动服务。
+sitrepd tui [--workspace 目录] [--port 4317] [--data-dir 目录]  需要交互终端，按 ? 查看快捷键。
+  直接传入服务选项或显式使用 serve 始终启动前台服务。
 sitrepd [serve] [--port 4317] [--data-dir 目录 | --temp] [--stale-seconds 1800] [--demo] [--privacy minimal|standard|strict] [--session-trace [--allow-session-query]]
 sitrepd serve --temp --demo --seed [--lang zh|en] [--port 4317] [--stale-seconds 1800]
   --lang 仅选择演示数据语言，默认 zh。界面默认英文，可在画布右上角切换。

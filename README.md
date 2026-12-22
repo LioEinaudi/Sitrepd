@@ -154,6 +154,10 @@ Three things to try in the demo:
 
 Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremental replay, silence alerts, and disconnect recovery.
 
+### 3. Browse tasks in the terminal
+
+Running `sitrepd` with no arguments in an interactive terminal opens the native keyboard interface so you can browse projects, tasks, and execution nodes without automatically starting a service. You can also launch it explicitly with `sitrepd tui`. Press `?` for key bindings and `q` or `Ctrl+C` to quit while leaving any running service untouched. To run the foreground server instead, use `sitrepd serve`, pass server flags, or redirect standard input or output.
+
 ## Supported Agents
 
 **Claude Code**, **Codex CLI**, and **Antigravity (`agy`)** can report to the same local service through the native CLI or `sitrepd mcp` over stdio. For Antigravity, use `--actor agy` or set the MCP `actor` to `agy`.

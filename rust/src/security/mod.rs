@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config_guard;
 pub mod privacy;
+pub(crate) mod terminal;
 pub mod web;
 #[cfg(windows)]
 pub(crate) mod windows;
