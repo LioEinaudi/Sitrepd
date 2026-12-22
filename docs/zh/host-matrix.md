@@ -8,6 +8,8 @@ Claude Code、Codex CLI 和 Antigravity（`agy`）的配置示例、上游文档
 
 ## Generic 宿主快速开始
 
+Linux GNU 的 `x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。安装前请运行 `LC_ALL=C getconf GNU_LIBC_VERSION` 检查版本。旧版系统请参阅 [Linux 兼容性说明和源码构建步骤](operations.md#linux-gnu)。
+
 确认 `sitrepd` 可执行文件已位于宿主 `PATH` 后，在受信任项目目录运行以下命令。
 
 ```bash

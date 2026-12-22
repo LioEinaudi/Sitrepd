@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, link, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, link, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type RequestListener } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -200,18 +200,43 @@ test('pair commands include explicit and implicit browser ports except the CLI d
   }
 });
 
-if (process.platform === 'win32') {
-  test('startup refuses directory junctions before initializing any files', async t => {
-    const { dataDir, port } = await sandbox(t);
-    const junction = dataDir + '-junction';
-    await symlink(dataDir, junction, 'junction');
-    t.after(() => unlink(junction));
-    await assert.rejects(promisify(execFile)(executable,
-      ['serve', '--port', String(port), '--data-dir', junction],
-      { cwd: dataDir, windowsHide: true, timeout: 5000, env: {
-        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dataDir, USERPROFILE: dataDir,
-      } }), { code: 1 });
-    assert.ok(!existsSync(join(dataDir, 'sitrepd.sqlite')));
-    for (const scope of ['read', 'report', 'admin']) assert.ok(!existsSync(join(dataDir, scope + '.token')));
-  });
-}
+test('startup refuses redirected directories before initializing any files', async t => {
+  const { dataDir, port } = await sandbox(t);
+  const junction = dataDir + '-junction';
+  await symlink(dataDir, junction, 'junction');
+  t.after(() => unlink(junction));
+  for (const command of ['serve', 'up']) {
+    for (const dir of [junction, join(junction, 'child')]) {
+      await assert.rejects(promisify(execFile)(executable,
+        [command, '--port', String(port), '--data-dir', dir],
+        { cwd: dataDir, windowsHide: true, timeout: 5000, env: {
+          PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dataDir, USERPROFILE: dataDir,
+        } }), { code: 1 });
+      assert.deepEqual(await readdir(dataDir), []);
+    }
+  }
+});
+
+test('startup rejects linked and non-private guards without touching their contents', async t => {
+  const { dataDir, cli } = await sandbox(t);
+  const path = join(dataDir, 'startup.guard');
+  const alias = join(dataDir, 'alias');
+  await writeFile(alias, 'keep', { mode: 0o600 });
+  await link(alias, path);
+  await assert.rejects(cli('up'), /startup\.guard/);
+  await unlink(path);
+  if (process.platform !== 'win32') {
+    await symlink(alias, path);
+    await assert.rejects(cli('up'), /startup\.guard/);
+    await unlink(path);
+  }
+  await writeFile(path, 'keep', { mode: 0o600 });
+  if (process.platform === 'win32') {
+    await promisify(execFile)('icacls.exe', [path, '/grant', '*S-1-5-19:R'], { windowsHide: true });
+  } else {
+    await chmod(path, 0o644);
+  }
+  await assert.rejects(cli('up'), /startup\.guard/);
+  assert.deepEqual((await readdir(dataDir)).sort(), ['alias', 'startup.guard']);
+  for (const file of [alias, path]) assert.equal(await readFile(file, 'utf8'), 'keep');
+});

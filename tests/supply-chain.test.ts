@@ -26,6 +26,17 @@ test('workflow actions pin commits with version comments and an explicit stable 
   }
 });
 
+test('Linux CI and release verify the glibc ceiling on pinned native runners', () => {
+  const ci = read('ci.yml');
+  const release = read('release.yml');
+  assert.doesNotMatch(ci + release, /ubuntu-latest/);
+  assert.match(ci, /os: \[ubuntu-24\.04, ubuntu-24\.04-arm,/);
+  assert.match(release, /os: ubuntu-24\.04\n +target: x86_64-unknown-linux-gnu/);
+  assert.match(release, /os: ubuntu-24\.04-arm\n +target: aarch64-unknown-linux-gnu/);
+  assert.match(ci, /if: runner\.os == 'Linux'\n +run: node scripts\/verify-linux\.mjs rust\/target\/release\/sitrepd/);
+  assert.match(release, /if \(\$IsLinux\) \{\n +node scripts\/verify-linux\.mjs "\$check\/\$name\/\$binary"/);
+});
+
 test('CI and release only grant writes to their dedicated release jobs', () => {
   for (const name of ['ci.yml', 'release.yml']) {
     const yaml = read(name);
@@ -65,8 +76,8 @@ test('pinned installers fail closed when gh is missing or rejects a checksum-ver
   const windows = process.platform === 'win32';
   const shell = windows ? join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh';
   const args = windows
-    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('install.ps1'), '-Version', 'v0.4.0', '-VerifyAttestation', '-NoModifyPath']
-    : [resolve('install.sh'), '--version', 'v0.4.0', '--verify-attestation'];
+    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('install.ps1'), '-Version', 'v0.5.1', '-VerifyAttestation', '-NoModifyPath']
+    : [resolve('install.sh'), '--version', 'v0.5.1', '--verify-attestation'];
   const dest = join(work, 'bin');
   const log = join(work, 'gh.log');
   const archive = Buffer.from('untrusted archive');
@@ -98,6 +109,9 @@ test('pinned installers fail closed when gh is missing or rejects a checksum-ver
 
   await expectFailure(work, /required command 'gh'|GitHub CLI \(gh\) is required/);
   assert.equal(file, '');
+  if (process.platform === 'linux') {
+    writeFileSync(join(work, 'getconf'), '#!/bin/sh\necho "glibc 2.39"\n', { mode: 0o700 });
+  }
   const path = work + delimiter + process.env.PATH;
   const stub = windows
     ? '@echo off\r\necho %1 %2 "%~3" %4 %5>"%GH_TEST_LOG%"\r\nexit /b 1\r\n'
@@ -108,7 +122,7 @@ test('pinned installers fail closed when gh is missing or rejects a checksum-ver
   assert.equal(existsSync(log), false);
   checksum = digest;
   await expectFailure(path, /attestation verification failed/i);
-  assert.match(file, /^sitrepd-v0\.4\.0-[\w-]+\.(?:tar\.gz|zip)$/);
+  assert.match(file, /^sitrepd-v0\.5\.1-[\w-]+\.(?:tar\.gz|zip)$/);
   const invocation = readFileSync(log, 'utf8').trim().replaceAll('"', '');
   assert.ok(invocation.startsWith('attestation verify '));
   assert.ok(invocation.endsWith(file + ' --repo LioEinaudi/Sitrepd'), invocation);

@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { executable, startService, getHealth, stopDaemon, TestClient, forward, relayProof } from './backend.js';
-import { mcpFixture, readTask } from './mcp-fixture.js';
+import { assertLatestReceipt, mcpFixture, readTask } from './mcp-fixture.js';
 
 const start = {
   v: 1, task_id: 'retry:01', event_id: 'first', actor: 'test', type: 'start',
@@ -242,10 +242,7 @@ test('MCP 提交成功后断开连接，原文重试只落一条，版本冲突�
     }
   });
   const ack = await report();
-  assert.equal(ack.isError, false);
-  assert.deepEqual(ack.structuredContent, {
-    task_id: start.task_id, event_id: start.event_id, seq: 1, version: 1, duplicate: true,
-  });
+  assert.equal(assertLatestReceipt(ack, start), true);
   assert.equal(writes.length, 2);
   assert.equal(writes[0], writes[1]);
   const conflict = await report({ ...start, type: 'progress', event_id: 'second' });

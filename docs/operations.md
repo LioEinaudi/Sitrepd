@@ -6,22 +6,30 @@ This guide covers managed daemon operations, remote SSH access, upgrades, local 
 
 ## Install a pinned version or try the binary directly
 
-`v0.4.0` is a published example tag with `SHA256SUMS.txt`. It predates the attestation flag and the new lifecycle commands. Use a source build to use the new commands until a new release is published.
+The commands below install `v0.5.1`. If you are upgrading, [stop the service and back up your data](hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
+
+### Linux GNU
+
+Prebuilt `x86_64` and ARM64 binaries require **glibc >= 2.39**. Ubuntu 24.04+, Debian 13+ and Fedora 40+ meet this minimum. Check the service host with `LC_ALL=C getconf GNU_LIBC_VERSION`. The `install.sh` script pinned to `v0.5.1` checks glibc on Linux and exits before downloading any release files if the version is too old, missing or unrecognized.
+
+In earlier tests, running the `x86_64` binary directly on glibc 2.35–2.38 could trigger a loader warning about a weak dependency on `GLIBC_2.39` even when the command succeeded. This occurred on Debian 12 (2.36). Below 2.35, missing required symbol versions can prevent startup. Debian 11 (2.31) cannot load the binary because it lacks `GLIBC_2.32` through `GLIBC_2.34`. Version 2.34 itself is untested and unsupported.
+
+If the host uses an older glibc or a different libc such as musl, [build from source](#build-from-source) with a compatible toolchain.
 
 ### Pinned installer scripts
 
 Download and inspect the pinned script before running it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.1/install.sh
 less install.sh
-sh install.sh --version v0.4.0
+sh install.sh --version v0.5.1
 ```
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.1/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.4.0
+.\install.ps1 -Version v0.5.1
 ```
 
 The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installers exit before extraction if `gh` is unavailable or verification fails.
@@ -35,7 +43,7 @@ Manual release download and checksum verification in a fresh directory (Linux `x
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.4.0
+  tag=v0.5.1
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"
@@ -47,16 +55,20 @@ Manual release download and checksum verification in a fresh directory (Linux `x
 )
 ```
 
-For an attested release, change `tag` and uncomment the `gh attestation verify` line to verify provenance before extraction.
+To verify build provenance before extraction, install the GitHub CLI (`gh`) and uncomment the `gh attestation verify` line.
 
-Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
+Homebrew is another installation option.
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
 
+### Build from source
+
+To build from a clean checkout, use a compatible local toolchain with Node.js 22.19+, npm, stable Rust and a C compiler. Generate the web assets before compiling the binary.
+
 ```sh
-npm ci && npm run build
+npm ci && npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml
 ```
 
 The built binary is at `rust/target/release/sitrepd` (`sitrepd.exe` on Windows).
@@ -161,6 +173,13 @@ Sitrepd runs on `127.0.0.1` as a single-account local daemon. Under the data dir
 Three default credentials separate local authority. `read.token` reads `/api/tasks`, `/api/tasks/{id}` and `/api/health/full`. `report.token` posts to `/api/events`. `admin.token` manages shutdown, web pairing approval or revocation and privacy policy updates. Clients verify `GET /api/auth/proof` on the same direct HTTP/1.1 connection before sending credentials. Approval also requires proof of Read access.
 
 On desktop, run `sitrepd open`, confirm the browser code matches the terminal, and press Enter. Over SSH or noninteractive shells, forward the same loopback port, open the URL, and run `sitrepd pair <CODE>` on the host within 120 seconds. Sessions last up to 12 hours or until daemon restart, and reload requires pairing.
+
+The copied command includes a non-default port and keeps the host path private. If you started Sitrepd with `--data-dir`, append that same directory on the service host. In this example, open the service URL after `up`, then replace `CODE` with the code shown in the browser and run `pair` within 120 seconds.
+
+```sh
+sitrepd up --port 5400 --data-dir "$HOME/sitrepd-data"
+sitrepd pair CODE --port 5400 --data-dir "$HOME/sitrepd-data"
+```
 
 Each read requires both an `HttpOnly` cookie and `X-Sitrepd-Tab` held in tab memory. Pair each tab separately. Locking the canvas signs out all tabs sharing that cookie. Only a fresh `serve --temp --demo --seed` allows anonymous reads after seeding and rejects further event writes. `--demo` alone still requires authentication.
 

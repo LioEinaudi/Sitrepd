@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, utimesSync, writeFileSync,
@@ -89,7 +90,7 @@ test('init 从子目录选取最近的 Git 根，单选宿主时只追加指定�
 });
 
 test('init 幂等升级 v0.3.1 围栏，保留 BOM、CRLF、用户前后文及末尾空格', t => {
-  const { run, agents, claude } = fixture(t);
+  const { run, agents, claude, cwd } = fixture(t);
   run('--claude');
   const block = read(claude).trimEnd().replace(/\r?\n/g, '\r\n');
   const prefix = '\uFEFF# 规则\r\n\r\n', suffix = '\r\n\r\n## 其他\r\n保留  ';
@@ -101,6 +102,31 @@ test('init 幂等升级 v0.3.1 围栏，保留 BOM、CRLF、用户前后文及�
   assert.equal(read(agents), prefix + block + suffix);
   assert.ok(run('--agents').includes('up-to-date ' + agents));
   assert.equal(read(agents), prefix + block + suffix);
+  assert.equal(JSON.parse(read(join(cwd, '.sitrepd/managed.json')))['fence:AGENTS.md'], undefined);
+});
+
+test('init records each separator once and retains it through a managed upgrade', t => {
+  const { run, agents, claude, cwd } = fixture(t);
+  const managed = join(cwd, '.sitrepd/managed.json');
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+  writeFileSync(agents, 'note');
+  writeFileSync(claude, 'note\r\n');
+  run();
+  const first = read(managed);
+  const entries = JSON.parse(first);
+  const block = read(agents).slice('note\n\n'.length, -1);
+  assert.equal(entries['AGENTS.md'], hash(block));
+  assert.equal(entries['CLAUDE.md'], hash(block));
+  for (const [name, left, right] of [['AGENTS.md', '\n\n', '\n'], ['CLAUDE.md', '\r\n', '\r\n']]) {
+    assert.deepEqual(JSON.parse(entries['fence:' + name]), {
+      version: 1, existed: true, left_sep: left, right_sep: right,
+      orig_head_sha: hash('note' + right.repeat(2)), orig_tail_sha: hash(right),
+    });
+  }
+  writeFileSync(agents, 'note\n\n' + read('tests/fixtures/v0.4.0-block.txt').trimEnd().replaceAll('\r\n', '\n') + '\n');
+  run();
+  assert.equal(read(agents), 'note\n\n' + block + '\n');
+  assert.equal(read(managed), first);
 });
 
 for (const version of ['v0.4.0', 'pr28']) {

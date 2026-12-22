@@ -5,11 +5,12 @@ import { once } from 'node:events';
 import { copyFile, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, get, type RequestListener } from 'node:http';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { TestClient, bearer, executable, getHealth, readToken, startService, stopDaemon,
-  privateTempDir, relayProof, scopes } from './backend.js';
+  freePort, privateTempDir, relayProof, scopes } from './backend.js';
 
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 
@@ -244,6 +245,7 @@ test('旧记录的 PID 已被复用时，取得目录独占锁后才能替换该
   try {
     await assert.rejects(cli('restart'), /--data-dir/);
     assert.equal(await readFile(file, 'utf8'), stale);
+    await assert.rejects(stat(join(dir, 'daemon.log')), { code: 'ENOENT' });
   } finally {
     await foreground.close();
   }
@@ -255,6 +257,34 @@ test('旧记录的 PID 已被复用时，取得目录独占锁后才能替换该
   await writeFile(file, JSON.stringify({ ...JSON.parse(stale), port: target.port }), { mode: 0o600 });
   await cli('up');
   assert.equal(JSON.parse(await readFile(file, 'utf8')).pid, (await getHealth(target))?.pid);
+});
+
+test('an unverified registered listener blocks startup without receiving credentials', async t => {
+  const { cli, dir, file, target } = await fixture(t);
+  const credentials: (string | undefined)[] = [];
+  let delay = false;
+  const other = createServer((req, res) => {
+    credentials.push(req.headers.authorization);
+    if (!delay) res.end(JSON.stringify({ proof: 'invalid' }));
+  }).listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  const address = other.address();
+  assert.ok(address && typeof address !== 'string' && address.port !== target.port);
+  const record = JSON.stringify({ pid: process.pid, port: address.port, data_dir: dir, started_at: new Date().toISOString() });
+  try {
+    await writeFile(file, record, { mode: 0o600 });
+    await writeFile(join(dir, 'read.token'), randomBytes(32).toString('hex'), { mode: 0o600 });
+    for (delay of [false, true]) {
+      await assert.rejects(cli('up'), /--data-dir/);
+      assert.equal(await readFile(file, 'utf8'), record);
+      await assert.rejects(stat(join(dir, 'daemon.log')), { code: 'ENOENT' });
+    }
+    assert.deepEqual(credentials, [undefined, undefined]);
+  } finally {
+    await promisify(other.close.bind(other))();
+  }
+  await cli('up'); // Explicit refusal now permits recovery.
+  await cli('down');
 });
 
 test('并发启动都复用同一实例，立即停止后不会被迟到的子进程重新拉起', async t => {
@@ -269,6 +299,86 @@ test('并发启动都复用同一实例，立即停止后不会被迟到的子�
   await stopDaemon(target);
   assert.match(await cli('status'), /离线/);
 });
+
+for (const count of [2, 5]) for (const different of [false, true]) {
+  test(`concurrent up: ${count} callers, ${different ? 'different ports' : 'one port'}, fresh and populated`, async t => {
+    // Each race owns and cleans up its own endpoints. Don't allocate a
+    // fixture port and probe it again after another test may have reused it.
+    const dir = await realpath(privateTempDir());
+    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }));
+    // Repeat the original Linux acceptance sample sizes, including the
+    // five-way race on existing databases. Keep a smaller cross-platform run.
+    const rounds = process.platform === 'linux' ? (count === 2 ? 30 : 10) : 2;
+    for (let round = 0; round < rounds; round++) {
+      const dataDir = join(dir, 'data-' + round);
+      const file = join(dataDir, 'daemon.json');
+      const run = async (port: number, ...args: string[]) => {
+        const { stdout } = await promisify(execFile)(executable, [...args, '--port', String(port), '--data-dir', dataDir],
+          { cwd: dir, windowsHide: true, timeout: 15_000, env: {
+            PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, USERPROFILE: dir,
+          } });
+        return stdout;
+      };
+      let tokens: string[] | undefined;
+      let events: unknown[] = [];
+      for (const populated of [false, true]) {
+        const ports = new Set<number>();
+        while (ports.size < (different ? count : 1)) ports.add(await freePort());
+        const requested = different ? [...ports] : Array<number>(count).fill([...ports][0]);
+        try {
+          const calls = await Promise.allSettled(requested.map(async port => {
+            const output = await run(port, 'up', '--no-open');
+            const health = await getHealth({ port, dataDir });
+            assert.ok(health && output.includes('PID ' + health.pid));
+            return health;
+          }));
+          const winners = calls.filter(result => result.status === 'fulfilled');
+          assert.equal(winners.length, different ? 1 : count, JSON.stringify(calls));
+          const owner = winners[0].value;
+          const { port, pid, started_at } = owner;
+          for (const winner of winners) assert.deepEqual(winner.value, owner);
+          assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { port, pid, started_at, data_dir: dataDir });
+          for (const [i, result] of calls.entries()) {
+            if (result.status === 'fulfilled') continue;
+            assert.equal(result.reason.code, 1);
+            assert.equal(result.reason.stderr.trim(),
+              `数据目录已由端口 ${port} 使用，无法以 --port ${requested[i]} 启动。请复用 --port ${port} 或指定其他 --data-dir。`);
+            assert.match(await run(requested[i], 'status'), /离线/);
+          }
+          assert.deepEqual(await getHealth({ port, dataDir }), owner);
+          const credentials = scopes.map(scope => readToken(dataDir, scope));
+          tokens ??= credentials;
+          assert.ok(credentials.every((token, i) => token === tokens![i]));
+          if (populated) {
+            await run(port, 'restart', '--no-open');
+            assert.notEqual((await getHealth({ port, dataDir }))!.instance, owner.instance);
+            await run(port, 'progress', 'after', '--task', 'race', '--next', 'verify');
+          } else {
+            await run(port, 'start', 'before', '--task', 'race', '--next', 'retry', '--no-open', '--no-bind');
+          }
+          const history = JSON.parse(await run(port, 'resume', 'race', '--full', '--json'));
+          assert.equal(history.events.length, events.length + 1);
+          assert.deepEqual(history.events.slice(0, -1), events);
+          events = history.events;
+          await run(port, 'down');
+          await assert.rejects(stat(file), { code: 'ENOENT' });
+          const db = new DatabaseSync(join(dataDir, 'sitrepd.sqlite'), { readOnly: true });
+          try {
+            assert.equal(db.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
+            assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+          } finally {
+            db.close();
+          }
+        } finally {
+          if (await stat(file).catch(() => null)) {
+            for (const port of ports) await run(port, 'down').catch(() => {});
+          }
+        }
+      }
+    }
+    t.diagnostic(`${rounds} fresh + ${rounds} populated rounds with one verified instance each`);
+  });
+}
 
 test('前台和后台不能在不同端口共享数据目录，关闭后释放锁并能冷备份', async t => {
   const { cli, dir, file, target } = await fixture(t);
@@ -288,7 +398,7 @@ test('前台和后台不能在不同端口共享数据目录，关闭后释放�
   });
   await cli('down');
   assert.deepEqual((await readdir(dir)).sort(),
-    ['admin.token', 'daemon.log', 'privacy.json', 'read.token', 'report.token', 'sitrepd.sqlite']);
+    ['admin.token', 'daemon.log', 'privacy.json', 'read.token', 'report.token', 'sitrepd.sqlite', 'startup.guard']);
   const backup = await mkdtemp(join(dir, 'backup-'));
   await copyFile(join(dir, 'sitrepd.sqlite'), join(backup, 'sitrepd.sqlite'));
   const restored = await startService({ dataDir: backup });
@@ -298,6 +408,11 @@ test('前台和后台不能在不同端口共享数据目录，关闭后释放�
   } finally {
     await restored.close();
   }
+  const guard = join(dir, 'startup.guard');
+  const before = await stat(guard);
+  await cli('purge-history', '--confirm');
+  assert.equal((await stat(guard)).ino, before.ino);
+  await assert.rejects(stat(join(dir, 'sitrepd.sqlite')), { code: 'ENOENT' });
 });
 
 test('健康检查限制 Host 与 Origin，关闭必须验证 PID、实例和凭据', async t => {
@@ -335,6 +450,7 @@ test('其他 HTTP 服务占用端口时不创建守护状态或日志，提示�
   const { cli, dir, file, url } = await fixture(t, (_req, res) => res.end('other service'));
   await assert.rejects(cli('up'), /--port/);
   await assert.rejects(stat(file), { code: 'ENOENT' });
+  await assert.rejects(stat(join(dir, 'startup.guard')), { code: 'ENOENT' });
   await assert.rejects(stat(join(dir, 'daemon.log')), { code: 'ENOENT' });
   assert.equal(await (await fetch(url)).text(), 'other service');
 });
