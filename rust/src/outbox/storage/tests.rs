@@ -397,9 +397,11 @@ async fn missing_guard_recovery_rejects_directory_substitution_and_unsafe_paths(
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
     assert!(Queue::lock(&data, false).await.is_err());
     fs::remove_dir(&dir)?;
-    symlink(&other, &dir)?;
+    let empty = data.join("empty");
+    config_guard::private_dir(&empty)?;
+    symlink(&empty, &dir)?;
     assert!(Queue::lock(&data, false).await.is_err());
-    assert!(!other.join("guard").exists());
+    assert!(!empty.join("guard").try_exists()?);
     Ok(())
 }
 
