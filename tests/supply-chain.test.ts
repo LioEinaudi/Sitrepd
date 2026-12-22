@@ -65,8 +65,8 @@ test('pinned installers fail closed when gh is missing or rejects a checksum-ver
   const windows = process.platform === 'win32';
   const shell = windows ? join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh';
   const args = windows
-    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('install.ps1'), '-Version', 'v0.4.0', '-VerifyAttestation', '-NoModifyPath']
-    : [resolve('install.sh'), '--version', 'v0.4.0', '--verify-attestation'];
+    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('install.ps1'), '-Version', 'v0.5.0', '-VerifyAttestation', '-NoModifyPath']
+    : [resolve('install.sh'), '--version', 'v0.5.0', '--verify-attestation'];
   const dest = join(work, 'bin');
   const log = join(work, 'gh.log');
   const archive = Buffer.from('untrusted archive');
@@ -108,7 +108,7 @@ test('pinned installers fail closed when gh is missing or rejects a checksum-ver
   assert.equal(existsSync(log), false);
   checksum = digest;
   await expectFailure(path, /attestation verification failed/i);
-  assert.match(file, /^sitrepd-v0\.4\.0-[\w-]+\.(?:tar\.gz|zip)$/);
+  assert.match(file, /^sitrepd-v0\.5\.0-[\w-]+\.(?:tar\.gz|zip)$/);
   const invocation = readFileSync(log, 'utf8').trim().replaceAll('"', '');
   assert.ok(invocation.startsWith('attestation verify '));
   assert.ok(invocation.endsWith(file + ' --repo LioEinaudi/Sitrepd'), invocation);

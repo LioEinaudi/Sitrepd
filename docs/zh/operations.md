@@ -6,22 +6,22 @@
 
 ## 固定版本安装与免脚本试用
 
-`v0.4.0` 是已发布的示例标签，附带 `SHA256SUMS.txt`，不包含 attestation 选项和新的生命周期功能。新版本发布前，如需使用新命令，请从源码构建。
+以下命令固定安装 `v0.5.0`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
 
 ### 固定版本安装脚本
 
 先下载并检查脚本内容，再执行安装。
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.0/install.sh
 less install.sh
-sh install.sh --version v0.4.0
+sh install.sh --version v0.5.0
 ```
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.0/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.4.0
+.\install.ps1 -Version v0.5.0
 ```
 
 当前仓库中的安装脚本默认安装 `latest`，强制校验 `SHA256SUMS.txt`，并支持 `--verify-attestation` 或 `-VerifyAttestation`。启用该选项后，若 `gh` 不可用或校验失败，脚本会在解压前报错退出。
@@ -35,7 +35,7 @@ Get-Content install.ps1
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.4.0
+  tag=v0.5.0
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"
@@ -47,7 +47,7 @@ Get-Content install.ps1
 )
 ```
 
-若目标版本提供构建来源证明，替换 `tag` 并取消 `gh attestation verify` 一行的注释，在解压前验证。
+如需在解压前验证构建来源，请安装 GitHub CLI（`gh`），并取消 `gh attestation verify` 一行的注释。
 
 也可用 Homebrew 安装，或在源码目录构建。构建需要 Node.js 22.19+、稳定版 Rust 和 C 编译器。
 

@@ -61,7 +61,7 @@ Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and
 - **Parallel agents** — Pin the task with `--task` and pair `--subagent` with `--parent` to link each branch to the dispatch. The main agent summarizes the adopted results.
 - **Strictly agent-reported events** — Records only explicit structured events under a strict v1 schema over CLI or MCP stdio. No hidden background watchers or inferred status.
 - **Local-first by design** — Binds exclusively to `127.0.0.1`, stores events in local SQLite (`WAL` + `FULL` sync), authenticates writes with a local `report.token`, keeps the browser strictly read-only, and sends zero telemetry.
-- **Single native binary** — One self-contained Rust executable (~10.6 MiB on Windows x64) with the Web Canvas, demos, and `SKILL.md` embedded. No Node.js, npm, or Python runtime required.
+- **Single native binary** — One self-contained Rust executable with the Web Canvas, demos, and `SKILL.md` embedded. No Node.js, npm, or Python runtime required.
 
 <a name="quick-demo"></a>
 
@@ -71,7 +71,7 @@ Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and
 
 The installers check release archives against `SHA256SUMS.txt`. Prebuilt binaries cover macOS (Apple Silicon and Intel), Linux (`x86_64` and ARM64), and Windows (`x86_64`).
 
-`v0.4.0` is a published example tag that includes `SHA256SUMS.txt` and predates the attestation flag and the new lifecycle commands. Build from checked-out source to use the new commands before a new release ships.
+The commands below install `v0.5.0`. If you are upgrading, [stop the service and back up your data](docs/hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
 
 #### Pinned installer scripts
 
@@ -80,17 +80,17 @@ Download and inspect the pinned script before running it.
 macOS and Linux
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.0/install.sh
 less install.sh
-sh install.sh --version v0.4.0
+sh install.sh --version v0.5.0
 ```
 
 Windows PowerShell
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.0/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.4.0
+.\install.ps1 -Version v0.5.0
 ```
 
 The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installation stops before extraction if `gh` is unavailable or attestation checks fail.
@@ -104,7 +104,7 @@ Download the release archive and adjacent `SHA256SUMS.txt` into a fresh director
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.4.0
+  tag=v0.5.0
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"
@@ -116,7 +116,7 @@ Download the release archive and adjacent `SHA256SUMS.txt` into a fresh director
 )
 ```
 
-For an attested release, change `tag` and uncomment the `gh attestation verify` line to verify provenance before extraction.
+To verify build provenance before extraction, install the GitHub CLI (`gh`) and uncomment the `gh attestation verify` line.
 
 Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
 
