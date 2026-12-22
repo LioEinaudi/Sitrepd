@@ -1,4 +1,5 @@
 //! A single owner renders frames and dispatches keyboard actions.
+mod actions;
 mod app;
 mod input;
 mod terminal;
@@ -6,7 +7,8 @@ mod terminal;
 mod tests;
 mod views;
 
-use crate::args::Args;
+use crate::{args::Args, doctor, security::terminal::TerminalText};
+use actions::Actions;
 use anyhow::{Context, Result, ensure};
 use app::App;
 use terminal::TerminalGuard;
@@ -37,28 +39,69 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
         |_| anyhow::anyhow!("Expected tui [--workspace DIR] [--port PORT] [--data-dir DIR]"),
     )?;
     ensure!(opts.pos.is_empty(), "tui takes no positional arguments");
+    let (opts, target) = tokio::task::spawn_blocking(move || {
+        let target = doctor::resolve(&opts, doctor::InspectionMode::Tui).ok();
+        (opts, target)
+    })
+    .await?;
+    let target = target.context("Unable to resolve service or workspace")?;
+    ensure!(
+        target.root.to_str().is_some() && target.endpoint.data_dir.to_str().is_some(),
+        "Invalid endpoint path"
+    );
+    let mut app = App {
+        endpoint: format!(
+            "127.0.0.1:{}  {}",
+            target.endpoint.port,
+            TerminalText::resource(&target.endpoint.data_dir.to_string_lossy())
+        ),
+        can_manage: target.can_manage,
+        ..App::default()
+    };
+    let mut actions = Actions::new(target, opts);
+    tokio::select! {
+        biased;
+        signal=interrupt()=>Ok(signal?),
+        result=session(&mut app,&mut actions)=>result,
+    }
+}
+
+fn ticker(ms: u64) -> time::Interval {
+    let mut interval = time::interval(Duration::from_millis(ms));
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    interval.reset();
+    interval
+}
+
+async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
-    let mut app = App::default();
-    guard.draw(&app)?;
+    guard.draw(app)?;
     let mut dirty = false;
-    let mut frame = time::interval(Duration::from_millis(34));
-    frame.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    frame.reset();
-    let signal = interrupt();
-    tokio::pin!(signal);
+    let mut online = ticker(2000);
+    let mut offline = ticker(3000);
+    let mut frame = ticker(34);
+    app.refresh();
     while !app.quit {
+        app.schedule(|work| actions.start(work));
         tokio::select! {
             event = guard.input.recv() => {
                 if let Some(input) = input::translate(event.context("Terminal input closed")??) {
-                    app.update(input);
+                    if let Some(work)=app.update(input){actions.start(work);}
                     dirty = true;
                 }
             }
-            _ = frame.tick(), if dirty => {
-                guard.draw(&app)?;
-                dirty = false;
+            Some(reply)=actions.requests.join_next()=>{
+                app.receive(reply?);
+                dirty=true;
             }
-            result = &mut signal => { result?; break; }
+            _=online.tick(),if app.online()=>app.refresh(),
+            _=offline.tick(),if !app.online()=>app.refresh(),
+            _ = frame.tick(), if dirty => {
+                guard.draw(app)?;
+                app.presented=true;
+                dirty=false;
+                frame.reset();
+            }
         }
     }
     Ok(())
