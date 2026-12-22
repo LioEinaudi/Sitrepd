@@ -499,25 +499,33 @@ mod tests {
         let root = tempfile::tempdir()?;
         let data = tempfile::tempdir()?;
         let path = root.path().join("report.md");
+        // Neither cancellation nor sender loss may wait for verification.
+        for disconnect in [false, true] {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            let destination = check(&path, false, data.path())?;
+            let verify = async move {
+                if disconnect {
+                    drop(tx);
+                } else {
+                    tx.send(true).unwrap();
+                }
+                std::future::pending().await
+            };
+            let write = destination.verify_and_publish(b"new", verify, rx);
+            let result = tokio::time::timeout(std::time::Duration::from_secs(1), write).await?;
+            assert!(matches!(result, Err(ExportError::Cancelled)));
+            assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        }
+
+        // Even if verification wins the select, cancellation before commit wins.
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let (ready, delay) = tokio::sync::oneshot::channel();
         let destination = check(&path, false, data.path())?;
-        let write = destination.verify_and_publish(
-            b"new",
-            async {
-                delay.await.unwrap();
-                Ok(())
-            },
-            rx,
-        );
-        tokio::pin!(write);
-        assert!(
-            std::future::poll_fn(|cx| std::task::Poll::Ready(write.as_mut().poll(cx).is_pending()))
-                .await
-        );
-        tx.send(true)?;
-        ready.send(()).unwrap();
-        assert!(matches!(write.await, Err(ExportError::Cancelled)));
+        let verify = async {
+            tx.send(true).unwrap();
+            Ok(())
+        };
+        let result = destination.verify_and_publish(b"new", verify, rx).await;
+        assert!(matches!(result, Err(ExportError::Cancelled)));
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
 
         fs::write(&path, b"old")?;
