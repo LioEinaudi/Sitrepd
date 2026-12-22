@@ -153,6 +153,8 @@ test('interleaved trunk choices and investigation details collapse independently
     [[2, 8, 7, 0, 'd6'], [11, 13, 3, 2, 'c']]);
   assert.equal(view.byReceipt.get('d3')!, view.bySeq[8]);
   assert.equal(view.byId.get('first')!.dimmed, true);
+  assert.equal(view.byId.get('@d:d0')!.dimmed, false);
+  assert.equal(view.byId.get('@d:a')!.dimmed, true);
   assert.equal(view.byId.get('fix')!.ancestor?.event.event_id, 'first');
   const { edges } = layoutTree(view);
   assert.ok(edges.some(e => e.from.id === 'first' && e.to.id === '@d:a'));

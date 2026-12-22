@@ -163,6 +163,7 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   if (toggle && cluster && !cluster.expanded) {
     const card = el('article', 'cluster', clusterButton(cluster, toggle));
     card.dataset.capsuleId = cluster.id;
+    if (cluster.hasDecision) card.classList.add('has-decision');
     return place(card, box);
   }
   const unread = folded ? node.unread : Number(e.seq > seen);

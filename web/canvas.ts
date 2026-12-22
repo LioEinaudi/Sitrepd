@@ -6,7 +6,7 @@ import { seen } from './preferences.js';
 import { layoutProject, projectEdge, projectTile } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
-import { nodeKind, projectTree, type Capsule, type NodeKind, type ProjectedTree } from './projection.js';
+import { capsuleId, nodeKind, projectTree, type Capsule, type NodeKind, type ProjectedTree } from './projection.js';
 import { t } from './i18n.js';
 import { buildTree, parallel } from './tree.js';
 import { button, type Detail, type Summary } from './ui.js';
@@ -18,35 +18,37 @@ const byId = (id: string) => document.getElementById(id)!;
 // expanded run into two groups, even while the view is temporarily Full.
 class HistoryView {
   expandedCapsuleIds = new Set<string>();
-  expandedMemberIds = new Map<string, string>();
+  expandedMemberIds = new Set<string>();
+  private expandedThrough = new Map<string, number>();
   constructor(public compactMode: 'compact' | 'full') {}
 
-  expand(capsule: Capsule, open: boolean) {
-    const first = capsule.members[0].event.event_id;
-    if (open) {
-      this.expandedCapsuleIds.add(capsule.id);
-      for (const node of capsule.members) this.expandedMemberIds.set(node.event.event_id, first);
-    } else {
-      // A rewind can temporarily hide the tail of this same expanded run.
-      this.expandedCapsuleIds.delete(capsule.id);
-      for (const [member, owner] of this.expandedMemberIds) {
-        if (owner === first) this.expandedMemberIds.delete(member);
-      }
+  expand(capsule: Capsule) {
+    this.expandedCapsuleIds.add(capsule.id);
+    for (const node of capsule.members) this.expandedMemberIds.add(node.event.event_id);
+    const previous = this.expandedThrough.get(capsule.id) ?? 0;
+    this.expandedThrough.set(capsule.id, Math.max(previous, capsule.lastSeq));
+  }
+
+  collapse(capsule: Capsule, events: Detail['events'], cursor?: number) {
+    const forget = (eventId: string) => {
+      this.expandedMemberIds.delete(eventId);
+      this.expandedCapsuleIds.delete(capsuleId(eventId));
+      this.expandedThrough.delete(capsuleId(eventId));
+    };
+    const through = this.expandedThrough.get(capsule.id) ?? capsule.lastSeq;
+    for (const node of capsule.members) forget(node.event.event_id);
+    // A rewind may hide even the first member of a previously split tail.
+    // Only forget that contiguous history at the playhead. A visible split
+    // ends before the playhead, so closing it preserves the other fragment.
+    if (cursor === capsule.lastSeq) {
+      for (let i = cursor; i < through; i++) forget(events[i].event_id);
     }
   }
 
   remember(projection?: ProjectedTree) {
     if (!projection) return;
     for (const capsule of projection.capsules.values()) {
-      if (capsule.expanded) this.expand(capsule, true);
-    }
-    // When a split rewinds, a fragment's first member belongs to the
-    // rejoined group again. Transfer its still-unrevealed tail as well.
-    this.expandedCapsuleIds.clear();
-    for (const [member, first] of this.expandedMemberIds) {
-      const owner = this.expandedMemberIds.get(first) ?? first;
-      if (owner !== first) this.expandedMemberIds.set(member, owner);
-      this.expandedCapsuleIds.add('@d:' + owner);
+      if (capsule.expanded) this.expand(capsule);
     }
   }
 }
@@ -506,7 +508,9 @@ export class TreeCanvas {
     this.camera.hold();
     const capsule = this.projection?.capsules.get(id);
     if (capsule) {
-      (this.replay?.view ?? this.live).expand(capsule, !capsule.expanded);
+      const view = this.replay?.view ?? this.live;
+      if (capsule.expanded) view.collapse(capsule, this.events, this.replay?.cursor);
+      else view.expand(capsule);
     } else {
       if (this.replay || !this.tree.nodes.has(id)) return;
       this.foldAnchor = id;
@@ -589,7 +593,7 @@ export class TreeCanvas {
     this.closeInspector();
     if (this.replay) this.replay.follow = false;
     const capsule = this.projection?.membership.get(id);
-    if (capsule) (this.replay?.view ?? this.live).expand(capsule, true);
+    if (capsule) (this.replay?.view ?? this.live).expand(capsule);
     this.renderInspector(id, 0);
     if (this.replay) {
       if (capsule && !capsule.expanded) this.showReplayCursor(this.replay.cursor);

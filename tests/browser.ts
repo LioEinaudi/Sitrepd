@@ -2557,6 +2557,11 @@ test('detail capsules reconnect investigations, reveal decisions and keep live a
   await trunk.waitFor();
   assert.match(await trunk.innerText(), /\+7 details/);
   assert.equal(await chain.locator('.unread').innerText(), '4');
+  await page.locator('#spotlight').click();
+  const opacity = (button: Locator) => button.evaluate(el => getComputedStyle(el.closest('.cluster')!).opacity);
+  assert.equal(await opacity(trunk), '1');
+  assert.equal(await opacity(chain), '0.24');
+  await page.locator('#spotlight').click();
   assert.equal(await edge(page, 'd10', '@d:d11').count(), 1);
   assert.equal(await edge(page, '@d:d11', 'd15').count(), 1);
   const initial = await camera(page);
@@ -2615,14 +2620,26 @@ test('closing a rejoined replay capsule also closes both fragments on the next s
   await page.locator('#view-mode [data-mode=condensed]').click();
   const first = page.locator('.cluster-toggle[data-first=d2]');
   const second = page.locator('.cluster-toggle[data-first=d6]');
+  for (const rewind of ['8', '4']) {
+    await replayRange(page).fill('8');
+    await first.press('Enter');
+    await replayRange(page).fill('9');
+    assert.equal(await second.getAttribute('aria-expanded'), 'true');
+    await replayRange(page).fill(rewind);
+    await first.press('Space');
+    await replayRange(page).fill('6');
+    assert.equal(await first.getAttribute('aria-expanded'), 'false');
+    await replayRange(page).fill('9');
+    assert.equal(await first.getAttribute('aria-expanded'), 'false');
+    assert.equal(await second.getAttribute('aria-expanded'), 'false');
+  }
+  // Closing a fragment while the split is present leaves its sibling open.
+  await replayRange(page).fill('8');
   await first.press('Enter');
   await replayRange(page).fill('9');
-  assert.equal(await second.getAttribute('aria-expanded'), 'true');
-  await replayRange(page).fill('8');
   await first.press('Space');
-  await replayRange(page).fill('9');
   assert.equal(await first.getAttribute('aria-expanded'), 'false');
-  assert.equal(await second.getAttribute('aria-expanded'), 'false');
+  assert.equal(await second.getAttribute('aria-expanded'), 'true');
 });
 
 test('sparse stage rails, masked inspection and a completely hidden replay retain controls', async t => {

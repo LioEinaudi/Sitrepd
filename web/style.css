@@ -162,7 +162,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
   border-color: var(--ink); box-shadow: inset 0 0 0 .6px var(--ink), 0 0 0 5px var(--halo), 0 3px 12px #11141814;
 }
 .spotlight .node:not([data-type=problem], [data-type=method], .method-result, [data-type=decision], [data-type=resolve], [data-outcome], .selected),
-.spotlight .cluster:not(:hover, :focus-within),
+.spotlight .cluster:not(.has-decision, :hover, :focus-within),
 .spotlight #links path:not(.merge, .troubleshooting, .project-link) { opacity: .24 }
 .spotlight .node:focus-within { opacity: 1 }
 

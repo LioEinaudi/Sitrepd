@@ -18,7 +18,7 @@ export interface ProjectionOptions {
   compactMode?: 'compact' | 'full';
   expandedCapsuleIds?: ReadonlySet<string>;
   // Prior expanded members let both halves of a split inherit expansion.
-  expandedMemberIds?: Pick<ReadonlySet<string>, 'has'>;
+  expandedMemberIds?: ReadonlySet<string>;
   focusedId?: string;
   visibleNodeKinds?: ReadonlySet<NodeKind>;
   foldedBranchIds?: ReadonlySet<string>;
@@ -35,6 +35,7 @@ export interface Capsule {
   count: number;
   unread: number;
   latestTitle: string;
+  hasDecision: boolean;
   expanded: boolean;
 }
 
@@ -103,20 +104,25 @@ function runClass({ node, kind, visible, foldedBy }: Slot, options: ProjectionOp
   }
 }
 
+export function capsuleId(firstId: string) {
+  return '@d:' + firstId;
+}
+
 function groupDetails(slots: Slot[], options: ProjectionOptions, view: ProjectedTree) {
   let run: TreeNode[] = [];
   let current: string | undefined;
   function flush() {
     if (run.length >= 3) {
       const first = run[0].event, last = run.at(-1)!.event;
-      const id = '@d:' + first.event_id;
+      const id = capsuleId(first.event_id);
       const capsule: Capsule = {
         id, members: run, firstSeq: first.seq, lastSeq: last.seq, count: run.length, latestTitle: last.text,
-        unread: 0, expanded: !!options.expandedCapsuleIds?.has(id),
+        unread: 0, hasDecision: false, expanded: !!options.expandedCapsuleIds?.has(id),
       };
       for (const node of run) {
         const key = node.event.event_id;
         view.membership.set(key, capsule);
+        capsule.hasDecision ||= node.event.type === 'decision';
         capsule.expanded ||= options.focusedId === key || !!options.expandedMemberIds?.has(key);
         // Canonical unread includes descendants. Every eligible node has at most one child.
         capsule.unread += options.seen === undefined
@@ -184,7 +190,7 @@ export function projectTree(tree: EventTree, options: ProjectionOptions = {}): P
     if (!slot.visible) {
       slot.head = { type: 'junction', id: '@j:' + id, source, root, children, dimmed: false };
     } else if (capsule && !capsule.expanded) {
-      slot.head = { type: 'capsule', ...capsule, source, root, children, dimmed: !!options.spotlight };
+      slot.head = { type: 'capsule', ...capsule, source, root, children, dimmed: !!options.spotlight && !capsule.hasDecision };
     } else {
       const dimmed = !!options.spotlight && !source.outcome && kind !== 'problem' && kind !== 'method' &&
         kind !== 'result' && kind !== 'decision' && kind !== 'resolve';
