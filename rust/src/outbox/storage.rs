@@ -107,12 +107,40 @@ fn same_dir(dir: &Path, pinned: &File) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn create_guard(pinned: &File, _path: &Path) -> std::io::Result<File> {
+    use nix::libc;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    // SAFETY: the directory handle stays live and the fixed name is one
+    // NUL-terminated component, independent of any rename of the directory.
+    let fd = unsafe {
+        libc::openat(
+            pinned.as_raw_fd(),
+            c"guard".as_ptr(),
+            flags,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a fresh descriptor owned by this call.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn create_guard(_pinned: &File, path: &Path) -> std::io::Result<File> {
+    // On Windows pin_dir denies delete sharing until acquisition completes.
+    workspace::guard_options().create_new(true).open(path)
+}
+
 fn write_guard(dir: &Path, pinned: &File, path: &Path) -> Result<File> {
     // An interrupted first writer may leave only the private directory.
     // Never reconstruct a lost high-water mark beside existing records.
     if auth::open_regular(path)?.is_none() && fs::read_dir(dir)?.next().transpose()?.is_none() {
         same_dir(dir, pinned)?;
-        match workspace::guard_options().create_new(true).open(path) {
+        match create_guard(pinned, path) {
             Ok(file) => return Ok(file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
             Err(e) => return Err(e.into()),

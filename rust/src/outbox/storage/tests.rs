@@ -390,6 +390,10 @@ async fn missing_guard_recovery_rejects_directory_substitution_and_unsafe_paths(
     fs::rename(&dir, &other)?;
     config_guard::private_dir(&dir)?;
     assert!(write_guard(&dir, &pinned, &dir.join("guard")).is_err());
+    // Simulate a swap between the final path check and exclusive creation.
+    let guard = create_guard(&pinned, &dir.join("guard"))?;
+    same_handle(&other.join("guard"), &guard)?;
+    assert!(!dir.join("guard").try_exists()?);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
     assert!(Queue::lock(&data, false).await.is_err());
     fs::remove_dir(&dir)?;
