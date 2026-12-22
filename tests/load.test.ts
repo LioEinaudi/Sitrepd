@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mcpFixture, readTask } from './mcp-fixture.js';
+import { assertLatestReceipt, mcpFixture, readTask } from './mcp-fixture.js';
 
 test('two MCP clients, ten concurrent tasks with 100 consecutive reports each', async (t) => {
   const { clients } = await mcpFixture(t);
   let sent = 0;
   let confirmed = 0;
+  let duplicates = 0;
   const tasks = Array.from({ length: 10 }, (_, i) => 'load-' + i);
   const started = performance.now();
   const runs = await Promise.allSettled(tasks.map(async (task_id, index) => {
@@ -21,12 +22,12 @@ test('two MCP clients, ten concurrent tasks with 100 consecutive reports each', 
       };
       sent++;
       const result = await client.callTool({ name: 'report_event', arguments: event });
-      assert.deepEqual(result.structuredContent, { task_id, event_id, seq, version: seq, duplicate: false });
+      if (assertLatestReceipt(result, event)) duplicates++;
       confirmed++;
     }
   }));
   const elapsed = Math.round(performance.now() - started);
-  t.diagnostic(`MCP 写入 ${elapsed} ms，成功 ${confirmed}，失败 ${sent - confirmed}`);
+  t.diagnostic(`MCP 写入 ${elapsed} ms，成功 ${confirmed}（含重复回执 ${duplicates}），失败 ${sent - confirmed}`);
   for (const run of runs) if (run.status === 'rejected') throw run.reason;
   assert.equal(confirmed, 1000);
 

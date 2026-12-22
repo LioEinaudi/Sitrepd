@@ -6,22 +6,22 @@ This guide covers managed daemon operations, remote SSH access, upgrades, local 
 
 ## Install a pinned version or try the binary directly
 
-`v0.4.0` is a published example tag with `SHA256SUMS.txt`. It predates the attestation flag and the new lifecycle commands. Use a source build to use the new commands until a new release is published.
+The commands below install `v0.5.0`. If you are upgrading, [stop the service and back up your data](hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
 
 ### Pinned installer scripts
 
 Download and inspect the pinned script before running it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.0/install.sh
 less install.sh
-sh install.sh --version v0.4.0
+sh install.sh --version v0.5.0
 ```
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.4.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.0/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.4.0
+.\install.ps1 -Version v0.5.0
 ```
 
 The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installers exit before extraction if `gh` is unavailable or verification fails.
@@ -35,7 +35,7 @@ Manual release download and checksum verification in a fresh directory (Linux `x
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.4.0
+  tag=v0.5.0
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"
@@ -47,7 +47,7 @@ Manual release download and checksum verification in a fresh directory (Linux `x
 )
 ```
 
-For an attested release, change `tag` and uncomment the `gh attestation verify` line to verify provenance before extraction.
+To verify build provenance before extraction, install the GitHub CLI (`gh`) and uncomment the `gh attestation verify` line.
 
 Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
 

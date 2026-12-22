@@ -35,6 +35,22 @@ export async function mcpFixture(t: TestContext, count = 2, options: ServiceOpti
   return { port, pid: service.pid, clients, restart, dataDir };
 }
 
+// Each caller has one writer per task. If a response is lost after commit,
+// the transport can retry the same event and receive a duplicate receipt.
+export function assertLatestReceipt(
+  result: Awaited<ReturnType<Client['callTool']>>,
+  { task_id, event_id, base_version }: { task_id: string; event_id: string; base_version: number },
+) {
+  assert.equal(result.isError, false);
+  const ack = result.structuredContent;
+  assert.ok(ack && typeof ack === 'object' && 'duplicate' in ack);
+  const { duplicate, ...receipt } = ack;
+  assert.equal(typeof duplicate, 'boolean');
+  const seq = base_version + 1;
+  assert.deepEqual(receipt, { task_id, event_id, seq, version: seq });
+  return duplicate;
+}
+
 export async function readTask(client: Client, task_id: string, after_seq?: number) {
   const result = await client.callTool({ name: 'get_task', arguments: { task_id, after_seq } });
   assert.equal(result.isError, false);

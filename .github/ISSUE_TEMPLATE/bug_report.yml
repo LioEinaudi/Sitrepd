@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Sitrepd version / Sitrepd 版本
-      placeholder: v0.4.0 or a Git commit / 版本号或提交哈希
+      placeholder: v0.5.0 or a Git commit / 版本号或提交哈希
   - type: input
     id: os
     attributes:
