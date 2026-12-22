@@ -24,6 +24,7 @@ mod skill;
 mod store;
 mod tracking;
 mod transport;
+mod tui;
 mod workspace;
 
 const USAGE: &str = include_str!("usage.txt");
@@ -39,8 +40,12 @@ fn dispatch(argv: &[String], interactive: bool) -> (&str, &[String]) {
 
 async fn run() -> anyhow::Result<()> {
     let argv = std::env::args().skip(1).collect::<Vec<_>>();
-    let (command, args) = dispatch(&argv, false);
+    use std::io::IsTerminal;
+    let interactive =
+        argv.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let (command, args) = dispatch(&argv, interactive);
     match command {
+        "tui" => Box::pin(tui::run(args)).await,
         "--help" => {
             print!("{USAGE}");
             Ok(())
