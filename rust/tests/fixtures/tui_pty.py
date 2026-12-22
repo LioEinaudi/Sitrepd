@@ -52,14 +52,29 @@ def run(args, *, redirect=None, key=None, panic=False, refuse=False):
                     elif child.poll() is not None:
                         raise AssertionError((args, marker, output))
 
+            def wait_and_drain():
+                # The parent holds the slave for tcgetattr, so the master
+                # won't reach EOF. Drain all queued bytes after observing exit.
+                deadline = time.monotonic() + 5
+                while True:
+                    assert time.monotonic() < deadline, (args, output)
+                    status = child.poll()
+                    if select.select([fd], [], [], 0.05 if status is None else 0)[0]:
+                        data = os.read(fd, 65536)
+                        if not data:
+                            return child.wait(max(0, deadline - time.monotonic()))
+                        output.extend(data)
+                    elif status is not None:
+                        return status
+
             try:
                 if refuse:
                     until(b"\n")
-                    assert child.wait(5) == 1 and b"\x1b" not in output, output
+                    assert wait_and_drain() == 1 and b"\x1b" not in output, output
                 elif key or panic:
                     if panic:
                         until(b"panic after terminal setup")
-                        assert child.wait(5) != 0
+                        assert wait_and_drain() != 0
                         assert LEAVE in output.split(b"panic after terminal setup")[0]
                     else:
                         until(PASTE)
@@ -80,7 +95,7 @@ def run(args, *, redirect=None, key=None, panic=False, refuse=False):
                         else:
                             os.write(master, key)
                         until(LEAVE)
-                        assert child.wait(5) == 0, output
+                        assert wait_and_drain() == 0, output
                     for on, off in [(ENTER, LEAVE), (HIDE, SHOW), (PASTE, UNPASTE)]:
                         assert 0 <= output.find(on) < output.rfind(off), output
                     assert output.count(LEAVE) == 1

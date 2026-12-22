@@ -13,16 +13,23 @@ test('only the TUI uses terminal libraries and it stays an authenticated client'
   const src = join(import.meta.dirname, '..', 'src');
   const forbidden = [
     /\brusqlite\b|\bStore\b|sitrepd\.sqlite|\bcrate\s*::\s*(?:store|server)\b/,
+    /\buse\s+[^;]*\b(?:store|server|credential|Command)\b/,
     /\bsecurity\s*::\s*auth\s*::\s*credential\b|\bScope\s*::\s*load\b/,
     /\breqwest\b|\bhyper\s*::\s*client\b/,
     /\b(?:std|tokio)\s*::\s*process\b|\bprocess\s*::\s*(?:\{\s*)?Command\b/,
     /\be?print(?:ln)?\s*!|\bstdin\s*\(\s*\)\s*\.\s*read_line\b/,
   ];
+  for (const example of [
+    'use crate::{client::Client, server::serve};',
+    'use crate::{store as db, client};',
+    'use crate::security::{auth::credential};',
+    'use std::{io, process::{self, Command}};',
+  ]) assert.ok(forbidden.some(pattern => pattern.test(example)), example);
   const files = await readdir(src, { recursive: true });
   assert.ok(files.includes(join('tui', 'terminal.rs')));
   for (const path of files.filter(file => file.endsWith('.rs'))) {
     const code = await readFile(join(src, path), 'utf8');
-    if (path.startsWith('tui' + sep)) {
+    if (path === 'tui.rs' || path.startsWith('tui' + sep)) {
       for (const pattern of forbidden) assert.doesNotMatch(code, pattern, path);
       if (path !== join('tui', 'terminal.rs')) assert.doesNotMatch(code, /\bstdout\s*\(\s*\)/, path);
     } else {
