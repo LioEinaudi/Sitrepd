@@ -435,6 +435,30 @@ async function receipts(t: TestContext) {
   await history(id, ['dispatch', 'first', 'lost', question.event_id]);
 }
 
+async function fixedVersion(t: TestContext) {
+  const { start, cli, progress, attempts, fault, rejected, entries, outbox, flush, history } = await fixture(t);
+  const task = 'fixed-version';
+  await start(task);
+  await cli(...progress(task, 'peer', '--subagent', 'peer'));
+  // The authenticated snapshot is at version 2. Even independent drift
+  // must not cause an explicitly versioned report to be rebased.
+  attempts.length = 0;
+  fault.mode = 'interrupt';
+  const error = await rejected('progress', 'Measured latency', '--task', task, '--actor', 'lead',
+    '--parent', 'dispatch', '--next', 'Compare', '--base-version', '1', '--subtopic', 'Review');
+  fault.mode = 'none';
+  assert.partialDeepStrictEqual(error, { delivery: 'unconfirmed', queued: true, base_version: 1 });
+  assert.match(error.event_id, /^e02-[0-9a-f]{10}$/);
+  const event = { v: 1, type: 'progress', task_id: task, actor: 'lead', event_id: error.event_id,
+    text: 'Measured latency', parent_id: 'dispatch', next: 'Compare', base_version: 1, subtopic: 'Review' };
+  assert.deepEqual(attempts.map(body => JSON.parse(body)), Array(3).fill(event));
+  assert.equal(entries().length, 1);
+  assert.partialDeepStrictEqual(JSON.parse(read(join(outbox, entries()[0]))), { automatic: false, event });
+  assert.deepEqual(JSON.parse(await flush()).reasons, ['VERSION_CONFLICT']);
+  assert.deepEqual(attempts.map(body => JSON.parse(body)), Array(4).fill(event));
+  await history(task, ['dispatch', 'peer']);
+}
+
 async function restartAndDrift(t: TestContext) {
   const { mcp, start, fault, entries, restart, backend, history, doctor, flush, queue, attempts, revisions, outbox, run } =
     await fixture(t);
@@ -739,6 +763,7 @@ test('Step 8 reporting reliability with isolated authenticated fault injection',
     async t => { coverage = await checkpoints(t); });
   await t.test('injected server clock, lifecycle overhead and informational Stop', reminders);
   await t.test('pre-lookup failure, lost receipts, process exit and verification-only creation', receipts);
+  await t.test('fixed version and phase with a generated event ID survive interrupted delivery', fixedVersion);
   await t.test('daemon restart, independent drift, locked, conflicting and terminal tasks', restartAndDrift);
   await t.test('waiting main with three independent concurrent branches', branches);
   await t.test('opportunistic ordering, finish gate and independent writes during a wait', ordering);
