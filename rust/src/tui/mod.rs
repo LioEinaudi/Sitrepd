@@ -2,6 +2,7 @@
 mod actions;
 mod app;
 mod input;
+mod publish;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -59,11 +60,13 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
         ..App::default()
     };
     let mut actions = Actions::new(target, opts);
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         signal=interrupt()=>Ok(signal?),
         result=session(&mut app,&mut actions)=>result,
-    }
+    };
+    actions.shutdown().await;
+    result
 }
 
 fn ticker(ms: u64) -> time::Interval {
@@ -83,6 +86,7 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
     app.refresh();
     while !app.quit {
         app.schedule(|work| actions.start(work));
+        let deadline = app.due.unwrap_or_else(time::Instant::now);
         tokio::select! {
             event = guard.input.recv() => {
                 if let Some(input) = input::translate(event.context("Terminal input closed")??) {
@@ -91,7 +95,14 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
                 }
             }
             Some(reply)=actions.requests.join_next()=>{
-                app.receive(reply?);
+                actions.complete(app,reply?);
+                dirty=true;
+            }
+            _=time::sleep_until(deadline), if app.due.is_some() && !app.previewing=>{
+                if let Some(work)=app.preview(){actions.start(work);}
+            }
+            Some(stage)=actions.progress.recv(),if matches!(app.modal,app::Modal::Running(_))=>{
+                app.modal=app::Modal::Running(match stage {"running"=>"Running","validating"=>"Validating","published"=>"Published",_=>"Preparing"});
                 dirty=true;
             }
             _=online.tick(),if app.online()=>app.refresh(),

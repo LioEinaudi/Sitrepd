@@ -1,3 +1,4 @@
+use super::publish::{Form, Intent};
 use super::{
     actions::{Reply, Work},
     input::Input,
@@ -12,6 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
+use tokio::time::{Duration, Instant};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Task {
@@ -222,6 +224,8 @@ pub enum Modal {
     Doctor,
     Confirm(ServiceAction),
     Search,
+    Form(Box<Form>),
+    Running(&'static str),
 }
 
 #[derive(Default)]
@@ -229,6 +233,9 @@ pub struct App {
     pub focus: usize,
     pub scroll: u16,
     pub quit: bool,
+    pub revision: u64,
+    pub previewing: bool,
+    pub due: Option<Instant>,
     pub modal: Modal,
     pub presented: bool,
     pub message: String,
@@ -259,6 +266,10 @@ impl App {
         self.browser = None;
         self.want_load = true;
         self.scroll = 0;
+        if matches!(self.modal, Modal::Form(_)) {
+            self.message = "Snapshot changed. Select nodes again.".into();
+            self.dismiss();
+        }
         if matches!(self.modal, Modal::Search) {
             self.dismiss();
         }
@@ -298,6 +309,7 @@ impl App {
 
     pub fn receive(&mut self, reply: Reply) {
         match reply {
+            Reply::Preview(..) | Reply::Finished(..) => unreachable!(),
             Reply::Index(epoch, state, tasks, invalid) => {
                 self.refreshing = false;
                 if self.epoch != epoch {
@@ -379,7 +391,40 @@ impl App {
         Some(Work::Manage(state, action))
     }
 
+    fn preview_changed(&mut self) {
+        self.presented = false;
+        self.revision += 1;
+        self.due = Some(Instant::now() + Duration::from_millis(200));
+    }
+
+    pub fn preview(&mut self) -> Option<Work> {
+        self.due = None;
+        let Modal::Form(form) = &self.modal else {
+            return None;
+        };
+        let b = self.browser.as_ref()?;
+        self.previewing = true;
+        Some(Work::Preview(
+            self.revision,
+            form.clone(),
+            b.snapshot.clone(),
+            b.selected.clone(),
+        ))
+    }
+
+    pub fn finished(
+        &mut self,
+        result: Result<crate::export::Artifact, crate::export::ExportError>,
+    ) {
+        self.dismiss();
+        self.message = match result {
+            Ok(a) => format!("Published {} · {} bytes", a.format, a.bytes),
+            Err(e) => TerminalText::new(&e.to_string()).to_string(),
+        };
+    }
+
     fn dismiss(&mut self) {
+        self.due = None;
         self.modal = Modal::None;
         self.scroll = 0;
         self.presented = false;
@@ -424,9 +469,32 @@ impl App {
             b.apply();
             return None;
         }
+        if let Modal::Form(form) = &mut self.modal {
+            if !form.editing() && matches!(input, Input::Key(Char('q'))) {
+                self.quit = true;
+                return None;
+            }
+            match form.input(input) {
+                Intent::Close => self.dismiss(),
+                Intent::Edit => self.preview_changed(),
+                Intent::Confirm if self.presented => {
+                    self.modal = Modal::Running("Preparing");
+                    return Some(Work::Publish(self.revision));
+                }
+                _ => {}
+            }
+            return None;
+        }
         let Input::Key(key) = input else { return None };
         if key == Char('q') {
             self.quit = true;
+            return None;
+        }
+        if let Modal::Running(stage) = &mut self.modal {
+            if key == Esc {
+                *stage = "Cancelling…";
+                return Some(Work::Cancel);
+            }
             return None;
         }
         if !matches!(self.modal, Modal::None) {
@@ -456,6 +524,18 @@ impl App {
                 self.want_doctor = true;
             }
             Char('r') => self.refresh(),
+            Char('e' | 'v') => {
+                if self
+                    .browser
+                    .as_ref()
+                    .is_some_and(|b| !b.selected.is_empty())
+                {
+                    self.modal = Modal::Form(Box::new(Form::new(key == Char('v'))));
+                    self.preview_changed();
+                } else {
+                    self.message = "Select nodes with Space first".into();
+                }
+            }
             Char('s') if self.can_manage && self.service == Some(ServiceState::Offline) => {
                 return self.manage(ServiceAction::Up);
             }

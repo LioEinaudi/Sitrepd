@@ -243,3 +243,34 @@ fn restricted_history_and_control_sequences_never_reach_frames() {
         assert!(screen.contains(state) && screen.contains("Hooks") && screen.contains("Read-only"));
     }
 }
+
+#[test]
+fn refresh_invalidates_the_dialog_and_progress_is_cancellable() {
+    let mut a = loaded(METHOD);
+    key(&mut a, Char(' '));
+    key(&mut a, Char('e'));
+    let Some(Work::Preview(id, ..)) = a.preview() else {
+        panic!()
+    };
+    key(&mut a, Char('f'));
+    assert!(a.revision > id);
+    assert!(key(&mut a, Enter).is_none());
+    let mut changed = task("method-latency", None);
+    changed.version += 1;
+    a.receive(Reply::Index(0, online(), vec![changed], None));
+    assert!(matches!(a.modal, Modal::None));
+    assert!(a.browser.is_none());
+    assert!(a.preview().is_none());
+    for stage in ["Preparing", "Running", "Validating"] {
+        a.modal = Modal::Running(stage);
+        assert!(draw(&a, 80, 24).contains(stage));
+        assert!(matches!(key(&mut a, Esc), Some(Work::Cancel)));
+    }
+    a.finished(Err(export::ExportError::Cancelled));
+    assert!(draw(&a, 80, 24).contains("AGENT_CANCELLED"));
+    a.finished(Ok(export::Artifact {
+        bytes: 42,
+        format: "md",
+    }));
+    assert!(draw(&a, 80, 24).contains("Published"));
+}

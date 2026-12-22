@@ -283,6 +283,11 @@ pub fn render(frame: &mut Frame, app: &App) {
     if !matches!(app.modal, Modal::None | Modal::Search) {
         footer = " Esc Back   ↑↓ Scroll   q Quit".into();
     }
+    if let Modal::Form(form) = &app.modal
+        && form.editing()
+    {
+        footer = " Delete Clear   Enter / Esc End edit".into();
+    }
     if matches!(app.modal, Modal::Search)
         && let Some(b) = &app.browser
     {
@@ -293,6 +298,24 @@ pub fn render(frame: &mut Frame, app: &App) {
         Rect::new(0, size.height - 1, size.width, 1),
     );
     match &app.modal {
+        Modal::Form(form) => {
+            return overlay(
+                frame,
+                body,
+                " Selection preview ",
+                form.lines().join("\n"),
+                form.scroll,
+            );
+        }
+        Modal::Running(stage) => {
+            return overlay(
+                frame,
+                body,
+                " Publication ",
+                format!("{stage}\n\nEsc Cancel"),
+                0,
+            );
+        }
         Modal::Help => {
             return overlay(
                 frame,
