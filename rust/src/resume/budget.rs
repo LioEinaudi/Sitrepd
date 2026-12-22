@@ -118,7 +118,17 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
     let ask = brief["pending_ask"].take();
     let methods = brief["methods_without_outcome"].take();
     let heading = ["next", "goal"].map(|key| (key, brief[key].clone()));
-    for (limit, heading_limit) in [(160, 1000), (40, 240), (16, 96)] {
+    // Long pinned paths may require shorter headings too. Keep at least
+    // one character and an ellipsis before sacrificing a protected identity.
+    const MIN: usize = 2;
+    for (limit, heading_limit) in [
+        (160, 1000),
+        (40, 240),
+        (16, 96),
+        (16, 16),
+        (8, 8),
+        (MIN, MIN),
+    ] {
         if !ask.is_null() {
             brief["pending_ask"] = preview(&ask, limit);
         }
@@ -134,7 +144,7 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
                 complete &= section.append(&mut head, preview(row, limit));
             }
         }
-        if (complete && fits(&head)) || limit == 16 {
+        if (complete && fits(&head)) || limit == MIN {
             *brief = head;
             break;
         }
@@ -413,6 +423,52 @@ mod tests {
         ] {
             assert!(text.contains(piece), "{piece}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn long_pinned_commands_shrink_escaped_headings_before_losing_a_fix() -> Result<()> {
+        let text = format!("OK{}", "\u{1}".repeat(980));
+        let risk = "p".repeat(128);
+        let source = "s".repeat(128);
+        let mut events = vec![
+            json!({"type":"decision","event_id":"decision","text":text,"outcome":"adopted"}),
+            json!({"type":"problem","event_id":source,"text":text}),
+            json!({"type":"resolve","event_id":"fix","ref":source,"text":text,"evidence":text}),
+            json!({"type":"problem","event_id":risk,"text":text}),
+        ];
+        for n in 1..=4 {
+            events.push(
+                json!({"type":"method","event_id":format!("{}{n}", "m".repeat(127)),
+                "parent_id":risk,"subagent":"ops","text":text}),
+            );
+        }
+        events.push(json!({"type":"ask","event_id":"ask","text":text}));
+        for (i, event) in events.iter_mut().enumerate() {
+            event["seq"] = (i + 1).into();
+            event["actor"] = "lead".into();
+        }
+        // Format only. A shell-special workspace is encoded in both commands.
+        let workspace = "/A&B".repeat(890);
+        let brief = build(
+            &json!({"task_id":"dense","version":9,"status":"waiting","goal":text,"next":text,
+                "events":events,"open_problems":[events[3]],"pending_ask":events.last()}),
+            "http://localhost/",
+            false,
+            &Endpoint {
+                port: 5184,
+                data_dir: "service".into(),
+            },
+            Some(std::path::Path::new(&workspace)),
+            Mode::Compact(5),
+            Some("lead"),
+        )?;
+        assert!(fits(&brief));
+        assert_eq!(brief["open_problems"][0]["event_id"], risk);
+        assert_eq!(brief["key_decisions"][0]["event_id"], "decision");
+        assert_eq!(brief["resolved_problems"][0]["ref"], source);
+        assert_eq!(brief["omitted_resolved"], 0);
+        assert!(markdown(&brief).contains("依据 OK"));
         Ok(())
     }
 
