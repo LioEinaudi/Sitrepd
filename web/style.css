@@ -166,7 +166,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
 .spotlight #links path:not(.merge, .troubleshooting, .project-link) { opacity: .24 }
 .spotlight .node:focus-within { opacity: 1 }
 
-.cluster { position: absolute }
+.cluster { position: absolute; border-radius: 17px }
 .cluster-toggle { color: var(--sky); white-space: nowrap }
 .cluster > .cluster-toggle {
   width: 100%; height: 100%; display: grid; grid-template: 20px 1fr 20px / 100%; justify-items: center;
@@ -325,7 +325,7 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 #help svg:last-child { width: 14px; height: 14px; color: var(--sub) }
 #hud-bottom-right { max-width: calc(100vw - var(--help-space)) }
 #stage-controls { min-width: 0 }
-#stage-controls:has(#subtopics[hidden]) { display: none }
+#topic-rail:has(#subtopics[hidden]) { display: none }
 #view-mode, #topic-rail, .zoom-controls { padding: 4px; gap: 1px }
 #view-mode { flex: none }
 #topic-rail { min-width: 0; max-width: min(32vw, 360px); gap: 0 }
@@ -636,7 +636,7 @@ button.primary { padding-inline: 18px }
 #replay-stage, #replay { flex: none; padding-inline: 12px; color: var(--indigo) }
 #stage-controls:not(:has(.subtopic-go[aria-pressed=true])) #replay-stage { display: none }
 #replay-node { color: var(--indigo); width: 100%; background: var(--hover) }
-#canvas-stage .node.playhead {
+#canvas-stage :is(.node, .cluster).playhead {
   opacity: 1; outline: 3px solid var(--indigo); outline-offset: 5px;
 }
 #canvas-stage .node.playhead.selected { border-color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink) }

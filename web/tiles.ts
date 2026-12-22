@@ -1,7 +1,8 @@
 import type { StoredEvent } from './types.js';
 import { t } from './i18n.js';
 import { curve, type Box, type Edge, type Frame, type Tile } from './layout.js';
-import { isBranch, type ProgressCluster, type TreeNode } from './tree.js';
+import { isBranch, type TreeNode } from './tree.js';
+import { nodeKind, type Capsule } from './projection.js';
 import { branchDuration } from './timing.js';
 import { button, el, icon, statuses, time, types } from './ui.js';
 
@@ -62,8 +63,8 @@ const symbols = {
 export function edge(link: Edge) {
   const { from, to, kind } = link;
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.dataset.from = from.node.event.event_id;
-  path.dataset.to = to.node.event.event_id;
+  path.dataset.from = from.id;
+  path.dataset.to = to.id;
   path.classList.add(kind);
   if (from.node.segment !== to.node.segment) path.classList.add('cross');
   const branch = kind === 'fork' || kind === 'step';
@@ -73,7 +74,7 @@ export function edge(link: Edge) {
     path.classList.add('troubleshooting');
   }
   if (branch && source === 'problem' && !from.node.closure) path.classList.add('fault');
-  path.setAttribute('marker-end', kind === 'merge' ? 'url(#return-arrow)' : 'url(#arrow)');
+  if (!to.junction) path.setAttribute('marker-end', kind === 'merge' ? 'url(#return-arrow)' : 'url(#arrow)');
   path.setAttribute('d', curve(link));
   return path;
 }
@@ -102,11 +103,14 @@ function caption(e: StoredEvent) {
 }
 
 export function kind(node: TreeNode) {
-  const { event, parent, closure } = node;
+  const { event, closure } = node;
   switch (event.type) {
     case 'progress':
-      if (!parent) return types.progress;
-      return isMethodResult(node) || 'outcome' in event ? t('结果', 'Result') : t('尝试', 'Attempt');
+      switch (nodeKind(node)) {
+        case 'attempt': return t('尝试', 'Attempt');
+        case 'result': return t('结果', 'Result');
+        default: return types.progress;
+      }
     case 'problem': return closure ? t('已闭环', 'Resolved') : t('排障中', 'Issue');
     case 'finish': return event.result === 'done' ? t('完成', 'Done') : statuses[event.result];
     case 'ask': return closure ? t('已答复', 'Answered') : t('提问', 'Question');
@@ -130,32 +134,37 @@ export function agentTag(event: StoredEvent) {
   return tag;
 }
 
-function clusterButton({ first, latestTitle, count, unread, expanded }: ProgressCluster, seq: number, toggle: (id: string) => void) {
+function clusterButton(cluster: Capsule, toggle: (id: string) => void) {
+  const { id, members, firstSeq, lastSeq, latestTitle, count, unread, expanded } = cluster;
   const action = expanded ? t('收起', 'Collapse') : t('展开', 'Expand');
-  const updates = t(`${count} 条更新`, `${count} updates`);
-  const range = `#${seq}–#${seq + count - 1}`;
+  const updates = t(`${count} 条细节`, `${count} details`);
+  const range = `#${firstSeq}–#${lastSeq}`;
   const label = action + ' ' + updates + ' · ' + range +
     (unread ? t(` · ${unread} 条未读`, ` · ${unread} unread`) : '') + ' · ' + latestTitle;
   const caption = expanded
     ? el('span', 'line', icon('collapse'), action)
     : el('span', 'line', icon('stack'), '+' + updates);
-  const control = button('cluster-toggle', label, () => toggle(first), caption);
+  const control = button('cluster-toggle', label, () => toggle(id), caption);
   if (!expanded) control.append(
     el('span', 'cluster-title', latestTitle),
     el('span', 'line cluster-range mono', el('span', 'excerpt', range),
       unread > 0 && el('span', 'unread', String(unread))));
   control.title = label;
-  control.dataset.first = first;
+  control.dataset.first = members[0].event.event_id;
   control.dataset.count = String(count);
   control.setAttribute('aria-expanded', String(expanded));
   return control;
 }
 
 export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
-    inspect: (id: string) => void, toggle?: (id: string) => void, cluster?: ProgressCluster) {
+    inspect: (id: string) => void, toggle?: (id: string) => void, cluster?: Capsule, replay = false) {
   const { node } = box;
   const { event: e } = node;
-  if (toggle && cluster && !cluster.expanded) return place(el('article', 'cluster', clusterButton(cluster, e.seq, toggle)), box);
+  if (toggle && cluster && !cluster.expanded) {
+    const card = el('article', 'cluster', clusterButton(cluster, toggle));
+    card.dataset.capsuleId = cluster.id;
+    return place(card, box);
+  }
   const unread = folded ? node.unread : Number(e.seq > seen);
   const { title, short, badge, proof } = caption(e);
   const type = kind(node);
@@ -184,8 +193,8 @@ export function tile(box: Tile, seen: number, folded: boolean, year: boolean,
   if (node.outcome) card.dataset.outcome = node.outcome;
   if ('subagent' in e && e.subagent) card.dataset.subagent = e.subagent;
   card.title = accessible;
-  if (toggle && cluster?.first === e.event_id) card.append(clusterButton(cluster, e.seq, toggle));
-  if (toggle && isBranch(node)) {
+  if (toggle && cluster?.members[0] === node) card.append(clusterButton(cluster, toggle));
+  if (toggle && !replay && isBranch(node)) {
     const action = (folded ? t('展开分支', 'Expand branch') : t('收起分支', 'Collapse branch')) + ' #' + e.seq;
     const n = node.children.length;
     const count = n + (e.type === 'problem' ? t(' 个方案', n === 1 ? ' option' : ' options') : t(' 条路径', n === 1 ? ' lane' : ' lanes'));

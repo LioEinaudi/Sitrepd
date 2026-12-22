@@ -6,16 +6,40 @@ import { seen } from './preferences.js';
 import { layoutProject, projectEdge, projectTile } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
-import { buildTree, parallel, progressClusters } from './tree.js';
+import { nodeKind, projectTree, type Capsule, type NodeKind, type ProjectedTree } from './projection.js';
+import { t } from './i18n.js';
+import { buildTree, parallel } from './tree.js';
 import { button, type Detail, type Summary } from './ui.js';
 
 const narrow = matchMedia('(max-width: 560px)');
 const byId = (id: string) => document.getElementById(id)!;
 
+// Remember members as well as stable IDs. A late dispatch can split an
+// expanded run into two groups, even while the view is temporarily Full.
+class HistoryView {
+  expandedCapsuleIds = new Set<string>();
+  expandedMemberIds = new Set<string>();
+  constructor(public compactMode: 'compact' | 'full') {}
+
+  expand(capsule: Capsule, open: boolean) {
+    const action = open ? 'add' : 'delete';
+    this.expandedCapsuleIds[action](capsule.id);
+    for (const node of capsule.members) this.expandedMemberIds[action](node.event.event_id);
+  }
+
+  remember(projection?: ProjectedTree) {
+    if (!projection) return;
+    for (const capsule of projection.capsules.values()) {
+      if (capsule.expanded) this.expand(capsule, true);
+    }
+  }
+}
+
 export class TreeCanvas {
   private tree = buildTree([]);
-  private condensed = true;
-  private clusters = progressClusters(this.tree);
+  private live = new HistoryView('compact');
+  private projection?: ProjectedTree;
+  private visibleNodeKinds?: ReadonlySet<NodeKind>;
   private folded = new Set<string>();
   private foldAnchor?: string;
   private scene = layoutTree(this.tree);
@@ -52,13 +76,17 @@ export class TreeCanvas {
     byId('fit').onclick = () => this.fitTree();
     for (const option of byId('view-mode').querySelectorAll('button')) {
       option.onclick = () => {
-        if (this.replay) return;
-        const condensed = option.dataset.mode === 'condensed';
-        if (this.condensed === condensed) return;
+        const view = this.replay?.view ?? this.live;
+        const mode = option.dataset.mode === 'condensed' ? 'compact' : 'full';
+        if (view.compactMode === mode) return;
         this.dismiss();
-        this.condensed = condensed;
-        this.clusters = condensed ? progressClusters(this.tree) : new Map();
-        if (!condensed) {
+        view.compactMode = mode;
+        if (this.replay) {
+          this.showReplayCursor(this.replay.cursor);
+          if (!this.inspector.hidden) this.center(false);
+          return;
+        }
+        if (mode === 'full') {
           this.folded.clear();
           this.foldAnchor = undefined;
         }
@@ -95,11 +123,13 @@ export class TreeCanvas {
   private replay?: {
     cursor: number;
     follow: boolean;
-    compact: boolean;
+    narrow: boolean;
     plan: ReturnType<typeof createReplayPlan>;
     yearChange: number;
     pause: () => void;
-    liveClusters: ReturnType<typeof progressClusters>;
+    view: HistoryView;
+    head?: string;
+    followTarget?: string;
     cards: Map<string, string>;
     links: Map<string, { element: SVGPathElement; stamp: string }>;
     frames: Map<number, { element: HTMLElement; stamp: string }>;
@@ -120,18 +150,18 @@ export class TreeCanvas {
     this.read = read;
     const firstYear = new Date(events[0].received_at).getFullYear();
     this.replay = {
-      cursor, follow: true, compact: narrow.matches, pause,
+      cursor, follow: true, narrow: narrow.matches, pause,
       yearChange: events.find(e => new Date(e.received_at).getFullYear() !== firstYear)?.seq ?? Infinity,
-      plan: createReplayPlan(events, read, narrow.matches), liveClusters: this.clusters,
+      plan: createReplayPlan(events, read, narrow.matches), view: new HistoryView('full'),
       cards: new Map(), links: new Map(), frames: new Map(),
     };
     this.target = 'manual';
     this.escapeArmed = false;
-    this.clusters = new Map();
+    this.projection = undefined;
     this.elements.clear();
     this.minimap.clear();
     for (const id of ['tiles', 'links', 'frames', 'subtopics']) byId(id).replaceChildren();
-    byId('view-mode').hidden = true;
+    byId('view-mode').hidden = false;
     this.showReplayCursor(cursor, true);
   }
 
@@ -142,14 +172,20 @@ export class TreeCanvas {
       this.camera.stop();
       this.closeInspector();
     }
-    if (replay.compact !== narrow.matches) {
-      replay.compact = narrow.matches;
-      replay.plan = createReplayPlan(this.events, this.read, replay.compact);
+    if (replay.narrow !== narrow.matches) {
+      replay.narrow = narrow.matches;
+      replay.plan = createReplayPlan(this.events, this.read, replay.narrow);
     }
-    byId('canvas-stage').dataset.layout = replay.compact ? 'compact' : 'desktop';
+    byId('canvas-stage').dataset.layout = replay.narrow ? 'compact' : 'desktop';
     replay.cursor = cursor;
     this.year = cursor >= replay.yearChange;
-    const { tree, scene } = replay.plan.at(cursor);
+    this.modeButtons(replay.view);
+    const { tree, scene, projection } = replay.plan.at(cursor, this.options(replay.view));
+    this.projection = projection;
+    replay.view.remember(projection);
+    replay.head = projection ? projection.bySeq[cursor]?.id : this.events[cursor - 1].event_id;
+    replay.followTarget = replay.head ?? projection?.latest?.id;
+    this.hiddenLabel();
     // A replacement plan owns new segment objects. Within a plan, legacy
     // decision links stay in the same segment and labels never change.
     if (this.tree !== tree) byId('subtopics').replaceChildren();
@@ -162,10 +198,10 @@ export class TreeCanvas {
     this.updateTopics();
     this.minimap.replay(scene);
     if (this.inspector.dataset.eventId) this.renderInspector(this.inspector.dataset.eventId, this.inspector.scrollTop);
-    const head = scene.tiles.get(this.events[cursor - 1].event_id)!;
+    const head = replay.followTarget && scene.tiles.get(replay.followTarget);
     this.presenting = true;
-    if (entering) this.camera.fit(head, this.viewport(), 1.1, false);
-    else if (replay.follow) this.camera.ensureVisible(head, this.viewport());
+    if (head && entering) this.camera.fit(head, this.viewport(), 1.1, false);
+    else if (head && replay.follow) this.camera.ensureVisible(head, this.viewport());
     this.presenting = false;
     this.patchReplay();
   }
@@ -176,14 +212,15 @@ export class TreeCanvas {
     byId('subtopics').querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
     this.target = 'manual';
     this.closeInspector();
-    const head = this.events[this.replay.cursor - 1];
-    this.camera.ensureVisible(this.scene.tiles.get(head.event_id)!, this.viewport(), center);
+    const id = this.replay.followTarget;
+    const box = id && this.scene.tiles.get(id);
+    if (box) this.camera.ensureVisible(box, this.viewport(), center);
   }
 
   endReplay() {
     if (!this.replay) return;
     this.camera.stop();
-    this.clusters = this.replay.liveClusters;
+    this.projection = undefined;
     this.replay = undefined;
     this.closeInspector();
     this.elements.clear();
@@ -200,9 +237,10 @@ export class TreeCanvas {
   private patchReplay() {
     const replay = this.replay!;
     const { tiles, frames, edges } = this.scene;
-    const head = this.events[replay.cursor - 1].event_id;
+    const head = replay.head;
     const selected = this.inspector.dataset.eventId;
-    const focus = document.activeElement?.closest<HTMLElement>('.node')?.dataset.eventId;
+    const focused = document.activeElement?.closest<HTMLElement>('.node, .cluster');
+    const focus = focused?.dataset.eventId ?? focused?.dataset.capsuleId;
     const view = this.camera.visibleArea(240);
     const cull = this.events.length > 200;
     const outside = (x: number, y: number, right: number, bottom: number) => cull &&
@@ -214,11 +252,13 @@ export class TreeCanvas {
       if (id !== head && id !== selected && id !== focus && !visible(box)) continue;
       keep.add(id);
       const { node } = box;
+      const cluster = this.projection?.membership.get(node.event.event_id);
       const stamp = [language, this.year, box.x, box.y, box.width, node.parent?.event.seq, node.closure?.seq,
+        cluster?.id, cluster?.count, cluster?.unread, cluster?.expanded,
         node.latest.seq, node.children.length, node.outcome].join('/');
       let card = this.elements.get(id);
       if (!card || replay.cards.get(id) !== stamp) {
-        const next = tile(box, this.read, false, this.year, this.inspect);
+        const next = tile(box, this.read, false, this.year, this.inspect, this.toggle, cluster, true);
         if (card) card.replaceWith(next);
         else byId('tiles').append(next);
         if (id === focus) next.querySelector('button')!.focus({ preventScroll: true });
@@ -239,7 +279,7 @@ export class TreeCanvas {
       const { from, to, kind, via } = link;
       if (outside(from.x, Math.min(from.y, to.y, via ?? Infinity), to.x + to.width,
           Math.max(from.y + from.height, to.y + to.height, via ?? -Infinity))) continue;
-      const key = kind + '/' + from.node.event.event_id + '/' + to.node.event.event_id;
+      const key = kind + '/' + from.id + '/' + to.id;
       links.add(key);
       const stamp = curve(link) + '/' + from.node.closure?.seq + '/' + to.node.outcome;
       const prev = replay.links.get(key);
@@ -254,9 +294,11 @@ export class TreeCanvas {
       element.remove();
       replay.links.delete(key);
     }
+    const activeFrames = new Set<number>();
     for (const box of frames) {
       if (!visible(box)) continue;
       const key = box.segment.index;
+      activeFrames.add(key);
       const stamp = [language, this.year, box.x, box.y, box.width, box.height, box.segment.end].join('/');
       const prev = replay.frames.get(key);
       if (prev?.stamp === stamp) continue;
@@ -266,7 +308,7 @@ export class TreeCanvas {
       replay.frames.set(key, { element, stamp });
     }
     for (const [key, { element }] of replay.frames) {
-      if (frames[key] && visible(frames[key])) continue;
+      if (activeFrames.has(key)) continue;
       element.remove();
       replay.frames.delete(key);
     }
@@ -278,27 +320,31 @@ export class TreeCanvas {
     strip.hidden = !frames.length;
     // Bound the rail during long scrubs, keeping the newest stages reachable.
     const first = this.replay ? Math.max(0, frames.length - 64) : 0;
+    let kept = 0;
     if (this.replay) {
-      while (strip.firstElementChild && Number((strip.firstElementChild as HTMLElement).dataset.index) < first)
+      // Drop only expired leading stages as the bounded replay window slides.
+      const start = frames[first]?.segment.index ?? Infinity;
+      while (strip.firstElementChild && Number((strip.firstElementChild as HTMLElement).dataset.index) < start)
         strip.firstElementChild.remove();
-      if (strip.firstElementChild && Number((strip.firstElementChild as HTMLElement).dataset.index) !== first)
-        strip.replaceChildren();
-      while (strip.childElementCount > frames.length - first) strip.lastElementChild!.remove();
+      while (kept < strip.childElementCount && first + kept < frames.length &&
+          Number((strip.children[kept] as HTMLElement).dataset.index) === frames[first + kept].segment.index) kept++;
     } else strip.replaceChildren();
-    for (let i = first + strip.childElementCount; i < frames.length; i++) {
+    while (strip.childElementCount > kept) strip.lastElementChild!.remove();
+    for (let i = first + kept; i < frames.length; i++) {
+      const index = frames[i].segment.index;
       const label = topicLabel(frames[i].segment);
       const control = button('subtopic-go', label, () => {
         this.escapeArmed = false;
         this.dismiss();
         this.closeInspector();
         if (this.replay) this.replay.follow = false;
-        this.target = i;
+        this.target = index;
         this.center(true);
       }, label);
       control.title = label;
       control.dataset.subtopic = label;
-      control.dataset.index = String(i);
-      control.setAttribute('aria-pressed', String(this.target === i));
+      control.dataset.index = String(index);
+      control.setAttribute('aria-pressed', String(this.target === index));
       strip.append(control);
     }
     this.refreshRail();
@@ -313,7 +359,7 @@ export class TreeCanvas {
       this.elements.clear();
       this.events = [];
       this.tree = buildTree([]);
-      this.clusters.clear();
+      this.projection = undefined;
       this.scene = layoutTree(this.tree);
     }
     this.project = { tasks, open, preview };
@@ -325,6 +371,7 @@ export class TreeCanvas {
     const entering = !!this.project && !!task;
     this.project = undefined;
     if (reset) {
+      this.live = new HistoryView('compact');
       this.escapeArmed = false;
       this.folded.clear();
       this.foldAnchor = undefined;
@@ -335,7 +382,6 @@ export class TreeCanvas {
     const changed = this.events !== task?.events;
     this.events = task?.events ?? [];
     this.tree = buildTree(this.events, read);
-    if (this.condensed) this.clusters = progressClusters(this.tree, reset ? undefined : this.clusters);
     const firstYear = new Date(this.events[0]?.received_at).getFullYear();
     this.year = this.events.some(e => new Date(e.received_at).getFullYear() !== firstYear);
     this.read = read;
@@ -346,6 +392,7 @@ export class TreeCanvas {
 
   relocalize() {
     if (this.replay) {
+      this.hiddenLabel();
       byId('subtopics').replaceChildren();
       this.updateTopics();
       this.patchReplay();
@@ -358,6 +405,36 @@ export class TreeCanvas {
     if (id) this.renderInspector(id, this.inspector.scrollTop);
   }
 
+  private hiddenLabel() {
+    const label = byId('replay-hidden');
+    const { cursor, head } = this.replay!;
+    label.hidden = !!head;
+    label.textContent = head ? '' : '#' + cursor + t(' 已隐藏', ' hidden');
+  }
+
+  private options(view: HistoryView) {
+    return {
+      ...view, visibleNodeKinds: this.visibleNodeKinds, focusedId: this.inspector.dataset.eventId,
+      spotlight: byId('canvas-stage').classList.contains('spotlight'), seen: this.read,
+    };
+  }
+
+  setVisibleNodeKinds(visible: ReadonlySet<NodeKind>) {
+    this.visibleNodeKinds = visible;
+    if (this.replay) return this.showReplayCursor(this.replay.cursor);
+    this.draw();
+    const id = this.inspector.dataset.eventId;
+    if (id) this.renderInspector(id, this.inspector.scrollTop);
+  }
+
+  private modeButtons(view: HistoryView) {
+    const mode = view.compactMode === 'compact' ? 'condensed' : 'full';
+    for (const option of byId('view-mode').querySelectorAll('button')) {
+      const pressed = String(option.dataset.mode === mode);
+      if (option.getAttribute('aria-pressed') !== pressed) option.setAttribute('aria-pressed', pressed);
+    }
+  }
+
   private draw() {
     const stage = byId('canvas-stage');
     const compact = innerWidth <= 560;
@@ -366,9 +443,7 @@ export class TreeCanvas {
     byId('spotlight').hidden = !!this.project;
     const modes = byId('view-mode');
     modes.hidden = !this.events.length;
-    for (const option of modes.querySelectorAll('button')) {
-      option.setAttribute('aria-pressed', String(option.dataset.mode === (this.condensed ? 'condensed' : 'full')));
-    }
+    this.modeButtons(this.live);
     if (this.project) {
       const { tasks, open, preview } = this.project;
       const map = layoutProject(tasks, compact);
@@ -382,10 +457,9 @@ export class TreeCanvas {
       return;
     }
     const anchor = this.foldAnchor ? this.scene.tiles.get(this.foldAnchor) : undefined;
-    // New arrivals can make a previously short run long enough to collapse.
-    const active = this.clusters.get(this.inspector.dataset.eventId ?? '');
-    if (active) active.expanded = true;
-    this.scene = layoutTree(this.tree, this.folded, compact, anchor, this.clusters);
+    this.projection = projectTree(this.tree, { ...this.options(this.live), foldedBranchIds: this.folded });
+    this.live.remember(this.projection);
+    this.scene = layoutTree(this.projection, undefined, compact, anchor);
     const { frames, tiles, edges, bounds } = this.scene;
     this.minimap.draw(this.scene);
     byId('frames').replaceChildren(...frames.map(f => frame(f, this.year)));
@@ -393,7 +467,8 @@ export class TreeCanvas {
     this.elements.clear();
     const nodes = document.createDocumentFragment();
     for (const [id, box] of tiles) {
-      const card = tile(box, this.read, this.folded.has(id), this.year, this.inspect, this.toggle, this.clusters.get(id));
+      const card = tile(box, this.read, this.folded.has(id), this.year, this.inspect, this.toggle,
+        this.projection.membership.get(box.node.event.event_id));
       card.classList.toggle('selected', id === this.inspector.dataset.eventId);
       this.elements.set(id, card);
       nodes.append(card);
@@ -411,18 +486,25 @@ export class TreeCanvas {
   }
 
   private toggle = (id: string) => {
+    this.replay?.pause();
     this.camera.hold();
-    const cluster = this.clusters.get(id);
-    if (cluster) cluster.expanded = !cluster.expanded;
-    else {
+    const capsule = this.projection?.capsules.get(id);
+    if (capsule) {
+      (this.replay?.view ?? this.live).expand(capsule, !capsule.expanded);
+    } else {
+      if (this.replay || !this.tree.nodes.has(id)) return;
       this.foldAnchor = id;
       if (this.folded.has(id)) this.folded.delete(id);
       else this.folded.add(id);
     }
     this.dismiss();
     this.closeInspector();
-    this.draw();
-    this.elements.get(id)?.querySelector<HTMLButtonElement>('.cluster-toggle, .branch-toggle')?.focus({ preventScroll: true });
+    if (this.replay) {
+      this.replay.follow = false;
+      this.showReplayCursor(this.replay.cursor);
+    } else this.draw();
+    const target = capsule && !capsule.expanded ? capsule.members[0].event.event_id : id;
+    this.elements.get(target)?.querySelector<HTMLButtonElement>('.cluster-toggle, .branch-toggle')?.focus({ preventScroll: true });
   };
 
   private viewport() {
@@ -489,31 +571,32 @@ export class TreeCanvas {
     this.escapeArmed = false;
     this.dismiss();
     this.closeInspector();
+    if (this.replay) this.replay.follow = false;
+    const capsule = this.projection?.membership.get(id);
+    if (capsule) (this.replay?.view ?? this.live).expand(capsule, true);
+    this.renderInspector(id, 0);
     if (this.replay) {
-      this.replay.follow = false;
-      this.renderInspector(id, 0);
-      this.patchReplay();
-      this.target = 'manual';
-      return this.center(true);
-    }
-    const cluster = this.clusters.get(id);
-    if (cluster && !cluster.expanded) {
-      cluster.expanded = true;
-      this.draw();
+      if (capsule && !capsule.expanded) this.showReplayCursor(this.replay.cursor);
+      else this.patchReplay();
     } else if (!this.elements.has(id)) {
       for (let p = node.parent; p; p = p.parent) this.folded.delete(p.event.event_id);
       this.draw();
     }
-    this.elements.get(id)!.classList.add('selected');
-    this.renderInspector(id, 0);
+    const card = this.elements.get(id);
+    card?.classList.add('selected');
+    card?.querySelector<HTMLButtonElement>('.node-open')?.focus({ preventScroll: true });
     this.target = 'manual';
     this.center(true);
   };
 
   private renderInspector(id: string, scroll: number) {
     const node = this.tree.nodes.get(id)!;
+    const showKind = this.projection?.states.get(id) === 'masked' ? () => {
+      this.setVisibleNodeKinds(new Set(this.visibleNodeKinds).add(nodeKind(node)));
+      this.inspect(id);
+    } : undefined;
     this.inspector.replaceChildren(archive(node, this.tree, this.inspect, () => this.closeInspector(),
-      this.events, this.replay ? undefined : this.startReplay));
+      this.events, this.replay ? undefined : this.startReplay, showKind));
     this.inspector.dataset.eventId = id;
     this.inspector.dataset.tone = tone(node);
     this.inspector.hidden = false;

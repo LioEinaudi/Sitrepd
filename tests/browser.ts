@@ -872,7 +872,7 @@ test('精简视图保留三条不同成果，轮询簇直接展示最新标题�
   assert.deepEqual(await titles.allTextContents(), goals);
   assert.equal(await preview.innerText(), polls[2]);
   assert.equal(await group.locator('.unread').innerText(), '3');
-  assert.equal(await group.getAttribute('aria-label'), '展开 3 条更新 · #5–#7 · 3 条未读 · ' + polls[2]);
+  assert.equal(await group.getAttribute('aria-label'), '展开 3 条细节 · #5–#7 · 3 条未读 · ' + polls[2]);
   const initial = await camera(page);
   await group.click();
   assert.deepEqual(await camera(page), initial);
@@ -883,7 +883,7 @@ test('精简视图保留三条不同成果，轮询簇直接展示最新标题�
   assert.equal(await preview.innerText(), polls[2]);
   await page.locator('#lang-toggle').click();
   await page.emulateMedia({ colorScheme: 'dark' });
-  assert.equal(await group.getAttribute('aria-label'), 'Expand 3 updates · #5–#7 · 3 unread · ' + polls[2]);
+  assert.equal(await group.getAttribute('aria-label'), 'Expand 3 details · #5–#7 · 3 unread · ' + polls[2]);
   for (const width of [1440, 1024, 760, 561, 560, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await checkHistoryLayout(page, 5);
@@ -935,9 +935,9 @@ for (const width of [320, 390, 1440]) {
     assert.equal(await checkHistoryLayout(page, 22), condensedWidth);
 
     await activate(page.locator('#lang-toggle'));
-    assert.deepEqual(await mode.allInnerTexts(), ['Condensed', 'Full']);
+    assert.deepEqual(await mode.allInnerTexts(), ['Compact', 'Full']);
     await activate(page.locator('#spotlight'));
-    assert.equal(await active.innerText(), 'Condensed');
+    assert.equal(await active.innerText(), 'Compact');
     await activate(page.locator('#view-mode [data-mode=full]'));
     assert.equal(await active.innerText(), 'Full');
     assert.equal(await page.locator('#spotlight').getAttribute('aria-pressed'), 'true');
@@ -2520,14 +2520,124 @@ test('replay cancels queued seeks across sessions, yields on simultaneous receip
   await checkDisposed(page);
 });
 
+test('Compact leaves all project and method demo cards visible', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...fixture('demo/project-en.ndjson'), ...fixture('demo/method.ndjson'));
+  for (const [task, count] of Object.entries({
+    'docs-move': 15, 'docs-index': 3, 'docs-suggest': 3, 'docs-localize': 3, 'method-latency': 7,
+  })) {
+    const page = await newPage(1440, false, '/?task=' + task, 'en-US');
+    await page.locator('#view-mode [data-mode=condensed][aria-pressed=true]').waitFor();
+    assert.equal(await page.locator('.node').count(), count);
+    assert.equal(await page.locator('.cluster').count(), 0);
+    await page.context().close();
+  }
+});
+
+test('detail capsules reconnect investigations, reveal decisions and keep live and replay expansion independent', async t => {
+  const { newPage, submit } = await setup(t);
+  const fields = (i: number) => ({
+    v: 1 as const, task_id: 'detail', actor: 'lead', base_version: i - 1, event_id: 'd' + i,
+    text: 'Check ' + i, next: 'Verify', detail: 'Measured ' + i,
+  });
+  await submit({ ...fields(1), type: 'start' },
+    ...Array.from({ length: 7 }, (_, i): ReportEvent => ({ ...fields(i + 2), type: i % 2 ? 'decision' : 'progress' })),
+    { ...fields(9), type: 'problem' },
+    ...Array.from({ length: 5 }, (_, i): ReportEvent => ({ ...fields(i + 10), type: 'progress', parent_id: 'd' + (9 + i) })),
+    { ...fields(15), type: 'resolve', ref: 'd9', parent_id: 'd14', evidence: 'Verified' });
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const trunk = page.locator('.cluster-toggle[data-first=d2]');
+  const chain = page.locator('.cluster-toggle[data-first=d11]');
+  await trunk.waitFor();
+  assert.match(await trunk.innerText(), /\+7 details/);
+  assert.equal(await chain.locator('.unread').innerText(), '4');
+  assert.equal(await edge(page, 'd10', '@d:d11').count(), 1);
+  assert.equal(await edge(page, '@d:d11', 'd15').count(), 1);
+  const initial = await camera(page);
+  await trunk.press('Enter');
+  assert.ok(await trunk.evaluate(el => document.activeElement === el));
+  assert.deepEqual(await camera(page), initial);
+  await trunk.press('Space');
+  assert.ok(await trunk.evaluate(el => document.activeElement === el));
+  await moduleButton(page, 'decisions').click();
+  await page.locator('#hud-panel [data-jump=d5]').click();
+  await inspector(page, 'd5');
+  assert.ok(await node(page, 'd5').evaluate(el => el.contains(document.activeElement)));
+  await escape(page);
+  const mode = (key: string) => page.locator('#view-mode [data-mode=' + key + ']');
+  await mode('full').click();
+  assert.equal(await page.locator('.node').count(), 15);
+  await mode('condensed').click();
+  assert.equal(await trunk.getAttribute('aria-expanded'), 'true');
+  await page.locator('#replay').click();
+  await playPause(page).click();
+  assert.equal(await mode('full').getAttribute('aria-pressed'), 'true');
+  await replayRange(page).fill('6');
+  await mode('condensed').click();
+  assert.equal(await page.locator('.cluster.playhead .cluster-title').innerText(), 'Check 6');
+  assert.equal(await trunk.getAttribute('data-count'), '5');
+  assert.equal(await page.locator('#replay-count').innerText(), '6 / 15');
+  await trunk.click();
+  await checkReplay(page, 6, 15);
+  await replayRange(page).fill('15');
+  await chain.press('Enter');
+  assert.equal(await chain.getAttribute('aria-expanded'), 'true');
+  await returnLive(page).click();
+  assert.equal(await trunk.getAttribute('aria-expanded'), 'true');
+  assert.equal(await chain.getAttribute('aria-expanded'), 'false');
+});
+
+test('sparse stage rails, masked inspection and a completely hidden replay retain controls', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(1440, false, '/', 'en-US', async tab => {
+    // Exercise the Step 13 presentation API without a preference or menu.
+    await tab.route('**/board.js', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: await response.text() +
+        '\nwindow.addEventListener("mask", e => canvas.setVisibleNodeKinds(new Set(e.detail)));' });
+    });
+  });
+  const mask = (...kinds: string[]) => page.evaluate(detail => {
+    window.dispatchEvent(new CustomEvent('mask', { detail }));
+  }, kinds);
+  await page.locator('#replay').waitFor();
+  await mask('finish');
+  assert.equal(await page.locator('.subtopic-go').getAttribute('data-index'), '2');
+  await page.locator('.subtopic-go').click();
+  assert.equal(await page.locator('.subtopic-go').getAttribute('aria-pressed'), 'true');
+  await mask();
+  assert.equal(await page.locator('#tiles > *, #map-scene > *, #frames > *').count(), 0);
+  assert.ok(await page.locator('#view-mode').isVisible());
+  await moduleButton(page, 'decisions').click();
+  await page.locator('#hud-panel [data-jump=e08]').click();
+  await page.getByRole('button', { name: 'Show category' }).click();
+  assert.ok(await node(page, 'e08').isVisible());
+  await escape(page);
+  await mask();
+  await page.locator('#replay').click();
+  await playPause(page).click();
+  await replayRange(page).fill('12');
+  assert.equal(await page.locator('#replay-hidden').innerText(), '#12 hidden');
+  assert.equal(await page.locator('#tiles > *, #map-scene > *, #frames > *').count(), 0);
+  await mask('decision');
+  assert.equal(await replayRange(page).inputValue(), '12');
+  assert.ok(await node(page, 'e08').isVisible());
+  await returnLive(page).click();
+});
+
 test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame budgets', async t => {
   const { newPage } = await setup(t);
-  for (const size of [5000, 10000]) {
+  for (const mode of ['full', 'condensed']) for (const size of [5000, 10000]) {
     const events = Array.from({ length: size }, (_, i) => {
       const row = interleaved[i % interleaved.length];
       const id = (key: string) => Math.floor(i / interleaved.length) + '-' + key;
       const type = (row.type === 'start' && i || row.type === 'finish' && i < size - 1) ? 'progress' : row.type;
-      return { ...row, type, event_id: id(row.event_id), seq: i + 1, base_version: i,
+      // Include a compressible run across the boundary between blocks.
+      const detail = mode === 'condensed' && i > 1 && i < size - 1 &&
+        [23, 24, 0, 1].includes(i % interleaved.length) ? { detail: 'Checked', subtopic: 'Checks' } : {};
+      return { ...row, ...detail, type, event_id: id(row.event_id), seq: i + 1, base_version: i,
         ...('parent_id' in row && row.parent_id && { parent_id: id(row.parent_id) }),
         ...('ref' in row && { ref: id(row.ref) }),
         received_at: new Date(1_700_000_000_000 + i * 80).toISOString() };
@@ -2553,16 +2663,17 @@ test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame 
     });
     await page.locator('#replay').click();
     await playPause(page).click();
+    if (mode === 'condensed') await page.locator('#view-mode [data-mode=condensed]').click();
     const scrub = size === 5000;
     await replayRange(page).fill(String(size - (scrub ? 1000 : 100)));
     const result = await page.evaluate(async ({ size, scrub }) => {
       const byId = (id: string) => document.getElementById(id)!;
       const range = byId('replay-range') as HTMLInputElement;
-      const head = () => document.querySelector('.node.playhead') as HTMLElement;
+      const head = () => document.querySelector('#tiles .playhead') as HTMLElement;
       const placements = () => performance.getEntriesByName('placement').length;
       const before = placements();
       const samples: number[] = [];
-      let replacements = 0, maxTiles = 0, maxLinks = 0, maxMarkers = 0;
+      let replacements = 0, maxTiles = 0, maxLinks = 0, maxMarkers = 0, grouped = false;
       const tiles = byId('tiles'), links = byId('links');
       for (const layer of [tiles, links]) {
         const replace = layer.replaceChildren.bind(layer);
@@ -2578,6 +2689,7 @@ test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame 
         current.getBoundingClientRect(); // Include synchronous style and layout work.
         const elapsed = performance.now() - start;
         if (old !== current) samples.push(elapsed);
+        grouped ||= !!tiles.querySelector('.cluster');
         maxTiles = Math.max(maxTiles, tiles.childElementCount);
         maxLinks = Math.max(maxLinks, links.childElementCount);
         maxMarkers = Math.max(maxMarkers, byId('map-scene').childElementCount);
@@ -2605,13 +2717,14 @@ test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame 
       const p95 = samples.sort((a, b) => a - b)[Math.ceil(count * .95) - 1];
       range.value = String(size - 250);
       const final = measure(() => range.dispatchEvent(new Event('change')));
-      return { count, reached, p95, final, maxTiles, maxLinks, maxMarkers, replacements, before, rebuilds: placements() - before };
+      return { count, reached, p95, final, grouped, maxTiles, maxLinks, maxMarkers, replacements, before, rebuilds: placements() - before };
     }, { size, scrub });
-    t.diagnostic('Chromium ' + size + ' events (ms) ' + JSON.stringify(result));
+    t.diagnostic('Chromium ' + (mode === 'condensed' ? 'Compact' : 'Full') + ' ' + size + ' events (ms) ' + JSON.stringify(result));
     assert.ok(result.count >= (scrub ? 30 : 80));
     if (!scrub) assert.equal(result.reached, size);
     assert.ok(result.before > 0 && result.rebuilds === 0);
     assert.equal(result.replacements, 0);
+    assert.equal(result.grouped, mode === 'condensed');
     assert.ok(result.maxTiles < 120 && result.maxLinks < 200 && result.maxMarkers < 500);
     assert.ok(result.p95 <= (scrub ? 33 : 50));
     assert.ok(result.final <= 100);

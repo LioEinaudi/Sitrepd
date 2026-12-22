@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReportEvent, StoredEvent } from '../web/types.js';
-import { buildTree, isBranch, parallel, progressClusters } from '../web/tree.js';
+import { buildTree, isBranch, parallel } from '../web/tree.js';
+import { projectTree } from '../web/projection.js';
 import { interleaved } from './interleaved.js';
 
 function fixture(path: string) {
@@ -20,9 +21,9 @@ test('连续的常规更新满三条才合并，阶段、分支与结构化字�
   const update = legacy[1];
   assert.ok(update.type === 'progress');
   type Fields = Partial<Extract<StoredEvent, { type: 'progress' }>>;
-  const runs = (...rows: Fields[]) => progressClusters(buildTree([legacy[0], ...rows.map((row, i) => ({
+  const runs = (...rows: Fields[]) => projectTree(buildTree([legacy[0], ...rows.map((row, i) => ({
     ...update, ...row, seq: i + 2, event_id: 'p' + (i + 2), base_version: i + 1,
-  }))]));
+  }))])).membership;
   for (const marker of [
     { subtopic: 'QA' }, { session: 'old' }, { actor: 'other' }, { subagent: 'qa' }, { parent_id: 'e01' },
     { outcome: 'adopted' }, { outcome: 'dropped' }, { detail: 'Verified' }, { files: ['README.md'] }, { files: [] },
@@ -31,9 +32,11 @@ test('连续的常规更新满三条才合并，阶段、分支与结构化字�
   }
   const stage = { session: 'old' };
   const clusters = runs({}, {}, {}, stage, stage, stage, {}, {});
-  assert.deepEqual([...clusters.values()].map(c => c.first), ['p2', 'p2', 'p2', 'p5', 'p5', 'p5']);
+  assert.deepEqual([...clusters.values()].map(c => c.id), ['@d:p2', '@d:p2', '@d:p2', '@d:p5', '@d:p5', '@d:p5']);
   assert.equal(clusters.get('p2'), clusters.get('p4'));
-  assert.deepEqual(clusters.get('p5'), { first: 'p5', latestTitle: update.text, count: 3, unread: 3, expanded: false });
+  const { members, ...group } = clusters.get('p5')!;
+  assert.deepEqual(ids(members), ['p5', 'p6', 'p7']);
+  assert.deepEqual(group, { id: '@d:p5', firstSeq: 5, lastSeq: 7, latestTitle: update.text, count: 3, unread: 3, expanded: false });
 });
 
 test('不同成果各自保留，连续轮询按原文预览最新一条并沿用展开状态', () => {
@@ -42,17 +45,20 @@ test('不同成果各自保留，连续轮询按原文预览最新一条并沿�
   const history = (count: number) => buildTree(titles.slice(0, count).map((text, i) => ({
     ...legacy[1], text, event_id: 'p' + i, seq: i + 1, base_version: i,
   })), 4);
-  assert.equal(progressClusters(history(3)).size, 0);
-  const clusters = progressClusters(history(6));
+  assert.equal(projectTree(history(3)).membership.size, 0);
+  const clusters = projectTree(history(6)).membership;
   assert.deepEqual([...clusters.keys()], ['p3', 'p4', 'p5']);
-  const group = clusters.get('p3')!;
-  assert.deepEqual(group, { first: 'p3', latestTitle: titles[5], count: 3, unread: 2, expanded: false });
-  group.expanded = true;
-  const updated = progressClusters(history(8), clusters);
-  assert.deepEqual(updated.get('p6'), { ...group, latestTitle: titles[6], count: 4, unread: 3 });
+  const { members, ...group } = clusters.get('p3')!;
+  assert.deepEqual(ids(members), ['p3', 'p4', 'p5']);
+  assert.deepEqual(group, { id: '@d:p3', firstSeq: 4, lastSeq: 6, latestTitle: titles[5], count: 3, unread: 2, expanded: false });
+  const expandedCapsuleIds = new Set([group.id]);
+  const updated = projectTree(history(8), { expandedCapsuleIds }).membership;
+  const { members: longer, ...extended } = updated.get('p6')!;
+  assert.deepEqual(ids(longer), ['p3', 'p4', 'p5', 'p6']);
+  assert.deepEqual(extended, { ...group, latestTitle: titles[6], lastSeq: 7, count: 4, unread: 3, expanded: true });
   assert.ok(!updated.has('p7'));
-  updated.get('p3')!.expanded = false;
-  assert.equal(progressClusters(history(8), updated).get('p6')?.expanded, false);
+  expandedCapsuleIds.delete(group.id);
+  assert.equal(projectTree(history(8), { expandedCapsuleIds }).membership.get('p6')?.expanded, false);
 });
 
 test('阶段按主干分段，分叉按直接子节点计数，未读沿祖先汇总', () => {
@@ -223,7 +229,7 @@ test('精简模式保留方法及其未标记结果，前后相同的轮询分�
     { ...update, parent_id: 'p5' },
     update, update, update,
   ].map((e, i) => ({ ...e, event_id: 'p' + (i + 1), seq: i + 1, base_version: i }));
-  const clusters = progressClusters(buildTree(events));
+  const clusters = projectTree(buildTree(events)).membership;
   assert.deepEqual([...clusters.keys()], ['p2', 'p3', 'p4', 'p7', 'p8', 'p9']);
   assert.notEqual(clusters.get('p2'), clusters.get('p7'));
 });
