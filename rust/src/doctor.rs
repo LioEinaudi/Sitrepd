@@ -588,6 +588,16 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let binding = &fields["binding"];
     let session = &fields["session_trace"];
     let ep = &target.endpoint;
+    #[cfg(windows)]
+    if security["permissions"]["data_dir"] == "warning"
+        || [target.root.join(".sitrepd"), ep.data_dir.join("outbox")]
+            .iter()
+            .any(|dir| {
+                auth::verify_dir(dir).is_err_and(|e| e.is::<security::windows::DirectoryAcl>())
+            })
+    {
+        println!("{}", security::windows::DirectoryAcl);
+    }
     if command == "doctor" {
         println!("actor / subagent are self-declared. report.token authorizes writes.");
 

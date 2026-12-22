@@ -107,6 +107,11 @@ async fn main() -> std::process::ExitCode {
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
+            #[cfg(windows)]
+            if e.is::<security::windows::DirectoryAcl>() {
+                eprintln!("{}", security::windows::DirectoryAcl);
+                return std::process::ExitCode::FAILURE;
+            }
             let verified = e
                 .downcast_ref::<commands::Unconfirmed>()
                 .and_then(|retry| retry.verified_task.as_deref());

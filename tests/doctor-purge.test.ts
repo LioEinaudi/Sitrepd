@@ -30,6 +30,19 @@ async function fixture(t: TestContext) {
   return { home, cwd, dataDir, port, cli, purge, doctor, opts };
 }
 
+test('Windows refuses inherited access and gives upgrade guidance', { skip: process.platform !== 'win32' }, async t => {
+  const { cwd, dataDir, cli, opts } = await fixture(t);
+  await exec('icacls.exe', [opts.env.HOME, '/grant', '*S-1-5-19:(OI)(CI)R'], opts);
+  await mkdir(join(cwd, '.sitrepd'));
+  await mkdir(dataDir);
+  await writeFile(join(dataDir, 'write.token'), 'legacy-canary');
+  for (const command of ['enable', 'up']) {
+    await assert.rejects(cli(command), (e: any) => /icacls/.test(e.stderr) && !e.stderr.includes('legacy-canary'));
+  }
+  assert.match((await cli('doctor')).stdout, /icacls/);
+  assert.deepEqual(await readdir(dataDir), ['write.token']);
+});
+
 test('doctor reports private token metadata, Git exclusions, conflicts and backup counts without reading out secrets', async t => {
   const { cwd, dataDir, port, cli, doctor, opts } = await fixture(t);
   assert.partialDeepStrictEqual(await doctor(), {
