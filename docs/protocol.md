@@ -197,7 +197,7 @@ Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` an
 `recent` selects up to `N` adopted milestones, newest first within each tier, then displays them in ascending `seq` order. It includes `detail`, `evidence` and `files` when available and space permits. `omitted_adopted` counts every adopted milestone outside `recent`, including those shown in other sections.
 
 1. When selecting `recent` entries, Sitrepd prioritizes task completion and any adopted branch results received after a pending `ask`. It then considers adopted methods, decisions, resolutions, linked results and distinct changes, followed by standalone adoption acknowledgments and routine progress. Adding `detail` or `files` alone never reserves protected handoff space. Selected entries appear in execution order.
-2. Ordinary progress comes next. Consecutive identical reports in one stage and branch count once here. Common English and Chinese polling titles differing in counters, case or punctuation also keep only the latest report, even when `detail` changes. Different numeric results or details under a non-polling title remain distinct.
+2. Consecutive identical reports in one stage and branch count once here. Common English and Chinese polling titles differing in counters, case or punctuation also keep only the latest report, even when `detail` changes. Different numeric results or details under a non-polling title remain distinct.
 3. Raw JSON polling and earlier copies of plain non-polling updates can fill spare slots. Earlier polling copies and repeated detailed reports never fill those slots.
 
 ### Task Snapshot Fields
