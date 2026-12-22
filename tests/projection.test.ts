@@ -135,6 +135,8 @@ test('the mask sees original categories even after resolution or suppression of 
 test('reporter boundaries, sequence gaps and protected choices interrupt otherwise eligible runs', () => {
   const transition = projectTree(buildTree(store(trunk.map((e, i) => i < 4 ? e : { ...e, actor: 'other' }))));
   assert.deepEqual(transition.items.map(i => i.id), ['@d:d0', 'd3', 'd4', 'd5', 'd6']);
+  const crossStage = trunk.map((e, i) => i < 4 ? e : { ...e, actor: 'other', subtopic: 'B' });
+  assert.deepEqual(projectTree(buildTree(store(crossStage))).items.map(i => i.id), ['@d:d0', 'd3', 'd4', 'd5', 'd6']);
   const gap = store(trunk);
   gap.splice(3, 1);
   assert.deepEqual(projectTree(buildTree(gap)).items.map(i => i.id), ['@d:d0', '@d:d4']);
@@ -212,6 +214,37 @@ test('sparse replay preserves raw cursors, prefix semantics and complete recover
     assert.deepEqual([...projection!.capsules.values()].map(c => [c.lastSeq, c.unread, c.latestTitle]),
       [...expected.capsules.values()].map(c => [c.lastSeq, c.unread, c.latestTitle]));
     assert.equal(plan.at(cursor).scene.tiles.size, cursor);
+  }
+});
+
+test('sparse replay clears off-center tracks and connects every merge to a hidden fork', () => {
+  const history = store([
+    start,
+    { ...fields('dispatch'), type: 'decision' },
+    { ...fields('left'), type: 'method', parent_id: 'dispatch' },
+    { ...fields('right'), type: 'method', parent_id: 'dispatch' },
+    { ...fields('p'), type: 'progress', parent_id: 'left' },
+    { ...fields('q'), type: 'progress', parent_id: 'p' },
+    { ...fields('late'), type: 'progress', parent_id: 'start', outcome: 'adopted' },
+    { ...fields('end'), type: 'finish', result: 'done' },
+  ]);
+  const fork = store([
+    { ...fields('problem'), type: 'problem' },
+    { ...fields('a'), type: 'progress', parent_id: 'problem', outcome: 'adopted' },
+    { ...fields('b'), type: 'progress', parent_id: 'problem', outcome: 'adopted' },
+    ...history.slice(1, 4),
+  ]);
+  for (const narrow of [true, false]) {
+    const visibleNodeKinds = new Set(NODE_KINDS.filter(k => k !== 'decision' && k !== 'method'));
+    const { scene } = createReplayPlan(history, 0, narrow).at(history.length, { visibleNodeKinds });
+    const q = scene.tiles.get('q')!;
+    assert.ok(scene.edges.find(e => e.from.id === 'p' && e.kind === 'spine')!.via! < q.y);
+    assert.ok(scene.edges.find(e => e.from.id === 'late' && e.kind === 'merge')!.via! < q.y);
+    const mask = new Set(NODE_KINDS.filter(k => k !== 'decision'));
+    const view = projectTree(buildTree(fork), { visibleNodeKinds: mask });
+    const merges = layoutTree(view, new Set(), narrow).edges.filter(e => e.kind === 'merge');
+    assert.equal(merges.length, 2);
+    assert.ok(merges.every(e => e.to.junction && (e.inlet ?? .5) === .5));
   }
 });
 

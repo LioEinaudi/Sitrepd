@@ -18,13 +18,20 @@ const byId = (id: string) => document.getElementById(id)!;
 // expanded run into two groups, even while the view is temporarily Full.
 class HistoryView {
   expandedCapsuleIds = new Set<string>();
-  expandedMemberIds = new Set<string>();
+  expandedMemberIds = new Map<string, string>();
   constructor(public compactMode: 'compact' | 'full') {}
 
   expand(capsule: Capsule, open: boolean) {
-    const action = open ? 'add' : 'delete';
-    this.expandedCapsuleIds[action](capsule.id);
-    for (const node of capsule.members) this.expandedMemberIds[action](node.event.event_id);
+    if (open) {
+      this.expandedCapsuleIds.add(capsule.id);
+      for (const node of capsule.members) this.expandedMemberIds.set(node.event.event_id, capsule.id);
+    } else {
+      // A rewind can temporarily hide the tail of this same expanded run.
+      this.expandedCapsuleIds.delete(capsule.id);
+      for (const [member, owner] of this.expandedMemberIds) {
+        if (owner === capsule.id) this.expandedMemberIds.delete(member);
+      }
+    }
   }
 
   remember(projection?: ProjectedTree) {

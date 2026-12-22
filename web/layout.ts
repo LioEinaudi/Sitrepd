@@ -14,7 +14,7 @@ const desktop = { width: 178, height: 152, gap: 34, fork: 62, rowGap: 64, pad: 2
 const compact = { width: 114, height: 114, gap: 14, fork: 28, rowGap: 40, pad: 10, head: 48, foot: 14, gutter: 10 };
 
 // A stage owns one horizontal interval from its root to its widest branch.
-type Stage = { tracks: Track[]; index: number; right: number };
+type Stage = { tracks: Track[]; index: number; right: number; top: number; bottom: number };
 type Track = { tile: Tile; parent?: Track; stage: Stage; lanes: number; cursor: number; merge?: Track };
 type Delayed = { edge: Edge; from: Stage; to: Stage };
 
@@ -25,15 +25,18 @@ function fansOut(parent: Tile, child: Tile) {
 // Only late merges span other stages. Route around intervening content and
 // reuse each lane as soon as its previous horizontal interval has ended.
 function routeDelayed(delayed: Delayed[], stages: Stage[], center: number, narrow: boolean) {
-  const { height, rowGap, head, foot } = narrow ? compact : desktop;
+  const { height, head, foot } = narrow ? compact : desktop;
   const laneEnds = new Map<number, number>();
   const step = narrow ? 8 : 12;
   let top = 0, bottom = 0;
   for (const { edge, from, to } of delayed) {
-    let lanes = 1;
-    for (let j = from.index + 1; j < to.index; j++) lanes = Math.max(lanes, stages[j].tracks[0].lanes);
     const side = edge.from.y <= center ? -1 : 1;
-    const clearance = (lanes - 1) * (height + rowGap) / 2 + (side < 0 ? head : height + foot);
+    let offset = 0;
+    for (let j = from.index + 1; j < to.index; j++) {
+      const stage = stages[j];
+      offset = Math.max(offset, side < 0 ? center - stage.top : stage.bottom - center);
+    }
+    const clearance = offset + (side < 0 ? head : height + foot);
     let lane = side * (Math.ceil(clearance / step) + 1);
     while ((laneEnds.get(lane) ?? 0) > from.right) lane += side;
     laneEnds.set(lane, edge.to.x);
@@ -73,7 +76,7 @@ function workspace(nodes: Iterable<TreeNode>, narrow: boolean) {
   const stages: Stage[] = [];
   for (const node of nodes) {
     const tile = { id: node.event.event_id, node, x: 0, y: 0, width, height, junction: false };
-    const stage: Stage = { tracks: [], index: 0, right: 0 };
+    const stage: Stage = { tracks: [], index: 0, right: 0, top: 0, bottom: 0 };
     slots[node.event.seq] = { tile, stage, lanes: 0, cursor: 0 };
     if (!node.parent) stages[node.event.seq] = stage;
   }
@@ -134,7 +137,6 @@ function placeTree(projection: ProjectedTree, narrow: boolean, anchor?: Tile,
 function connect(projection: ProjectedTree, work: Workspace, scene: Scene, narrow: boolean,
     center: number, spineAt?: Uint32Array) {
   const { width, height, gap, fork, rowGap, pad, head, foot, gutter } = narrow ? compact : desktop;
-  const pitch = height + rowGap;
   const { tiles, frames, edges, bounds } = scene;
   const { slots } = work;
   tiles.clear();
@@ -144,6 +146,8 @@ function connect(projection: ProjectedTree, work: Workspace, scene: Scene, narro
   const stages = projection.roots.map((item, index) => {
     const stage = work.stages[item.root.event.seq];
     stage.index = index;
+    stage.top = Infinity;
+    stage.bottom = -Infinity;
     stage.tracks.length = stage.right = 0;
     return stage;
   });
@@ -195,6 +199,9 @@ function connect(projection: ProjectedTree, work: Workspace, scene: Scene, narro
         edges.push({ from: parent.tile, to: tile, kind: branch ? 'fork' : 'step' });
       }
       stage.right = Math.max(stage.right, tile.x + tile.width);
+      // Promoted roots in sparse replay can be above or below the spine.
+      stage.top = Math.min(stage.top, tile.y);
+      stage.bottom = Math.max(stage.bottom, tile.y);
       const bottom = Math.max(frame.y + frame.height, tile.y + tile.height + foot);
       frame.y = Math.min(frame.y, tile.y - head);
       frame.height = bottom - frame.y;
@@ -225,7 +232,7 @@ function connect(projection: ProjectedTree, work: Workspace, scene: Scene, narro
       if (spineAt) spineAt[next.tile.node.event.seq] = start;
       const edge: Edge = { from: root.tile, to: next.tile, kind: 'spine' };
       if (stage.tracks.length > 1) {
-        edge.via = center - (root.lanes - 1) * pitch / 2 - rowGap / 4;
+        edge.via = stage.top - rowGap / 4;
       }
       edges.push(edge);
       spineTargets.add(next.tile);
@@ -233,7 +240,10 @@ function connect(projection: ProjectedTree, work: Workspace, scene: Scene, narro
   }
 
   const { top, bottom } = routeDelayed(delayed, stages, center, narrow);
-  for (const [target, group] of incoming) assignInlets(group, center, spineTargets.has(target));
+  for (const [target, group] of incoming) {
+    // A routing junction has a single invisible point for both directions.
+    if (!target.junction) assignInlets(group, target.y, spineTargets.has(target));
+  }
   bounds.y = Math.min(min, top || min);
   bounds.height = Math.max(max, bottom) - bounds.y;
 }
@@ -261,7 +271,7 @@ function reserveScene(tree: EventTree, narrow: boolean) {
     if (projection) {
       sparseWork ??= {
         slots: work.slots.map(t => ({ ...t, tile: { ...t.tile } })),
-        stages: work.stages.map(() => ({ tracks: [], index: 0, right: 0 })),
+        stages: work.stages.map(() => ({ tracks: [], index: 0, right: 0, top: 0, bottom: 0 })),
       };
       connect(projection, sparseWork, sparse, narrow, center);
       return sparse;

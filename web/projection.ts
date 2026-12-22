@@ -18,7 +18,7 @@ export interface ProjectionOptions {
   compactMode?: 'compact' | 'full';
   expandedCapsuleIds?: ReadonlySet<string>;
   // Prior expanded members let both halves of a split inherit expansion.
-  expandedMemberIds?: ReadonlySet<string>;
+  expandedMemberIds?: Pick<ReadonlySet<string>, 'has'>;
   focusedId?: string;
   visibleNodeKinds?: ReadonlySet<NodeKind>;
   foldedBranchIds?: ReadonlySet<string>;
@@ -79,6 +79,11 @@ function sameReporter(a: TreeNode, b: TreeNode) {
     ('subagent' in x ? x.subagent : undefined) === ('subagent' in y ? y.subagent : undefined);
 }
 
+// A late branch receipt from a past segment is not a handoff on the spine.
+function handoff(a: TreeNode, b: TreeNode) {
+  return (a.segment === b.segment || (!a.parent && !b.parent)) && !sameReporter(a, b);
+}
+
 function runClass({ node, kind, visible, foldedBy }: Slot, options: ProjectionOptions) {
   const { event, children, parent } = node;
   if (!visible || foldedBy || node.related || node.outcome ||
@@ -125,8 +130,7 @@ function groupDetails(slots: Slot[], options: ProjectionOptions, view: Projected
   for (let i = 0; i < slots.length; i++) {
     const { node } = slots[i];
     const prev = slots[i - 1]?.node, next = slots[i + 1]?.node;
-    const boundary = (prev?.segment === node.segment && !sameReporter(prev, node)) ||
-      (next?.segment === node.segment && !sameReporter(node, next));
+    const boundary = (prev && handoff(prev, node)) || (next && handoff(node, next));
     const key = boundary ? undefined : runClass(slots[i], options);
     if (run.length && (key !== current || prev.segment !== node.segment ||
         prev.event.seq + 1 !== node.event.seq || (key === 'chain' && node.parent !== prev))) flush();

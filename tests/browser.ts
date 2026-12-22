@@ -2580,6 +2580,11 @@ test('detail capsules reconnect investigations, reveal decisions and keep live a
   assert.equal(await page.locator('#replay-count').innerText(), '6 / 15');
   await trunk.click();
   await checkReplay(page, 6, 15);
+  await replayRange(page).fill('8');
+  await replayRange(page).fill('6');
+  await trunk.press('Space');
+  await replayRange(page).fill('7');
+  assert.equal(await trunk.getAttribute('aria-expanded'), 'false');
   await replayRange(page).fill('15');
   await chain.press('Enter');
   assert.equal(await chain.getAttribute('aria-expanded'), 'true');
