@@ -13,6 +13,55 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  tui-size:
+    name: TUI size (${{ matrix.os }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check for terminal changes
+        id: changes
+        shell: bash
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- rust/src/tui; then
+            echo 'tui=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.tui
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: steps.changes.outputs.tui
+        with:
+          toolchain: stable
+      - name: Compare locked native binaries with the PR base
+        if: steps.changes.outputs.tui
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(mktemp -d)
+          git archive HEAD^1 | tar -x -C "$base"
+          (cd "$base" && npm ci && npm run build:rust)
+          npm ci
+          npm run build:rust
+          node - "$base" <<'JS'
+          const size = root => require('node:fs').statSync(require('node:path').join(
+            root, 'rust/target/release', process.platform === 'win32' ? 'sitrepd.exe' : 'sitrepd'
+          )).size;
+          const before = size(process.argv[2]), after = size('.');
+          console.log({ before, after, delta: after - before });
+          if (after - before > 1.5 * 1024 ** 2) throw Error('TUI exceeds the 1.5 MiB budget');
+          JS
+
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
