@@ -84,10 +84,24 @@ pub fn parse_event(input: &Value) -> Result<Value, AppError> {
     parse_payload(input).map(|(event, _)| event)
 }
 
-/// Every permitted field appears once, in the exact v1 Zod schema order.
-/// Original SQLite payloads are compared byte for byte, including escapes.
 pub(crate) fn parse_payload(input: &Value) -> Result<(Value, String), AppError> {
     assert_main_control(input)?;
+    canonical_payload(input)
+}
+
+/// Pre-v0.2.0 receipts could label main controls with a subagent. Validate
+/// their full payload without turning a historical receipt into a write.
+pub(crate) fn validate_stored_event(event: &Value) -> Result<(), AppError> {
+    let mut payload = event.clone();
+    let fields = payload.as_object_mut().ok_or_else(|| invalid(""))?;
+    fields.shift_remove("seq");
+    fields.shift_remove("received_at");
+    canonical_payload(&payload).map(drop)
+}
+
+/// Every permitted field appears once, in the exact v1 Zod schema order.
+/// Original SQLite payloads are compared byte for byte, including escapes.
+fn canonical_payload(input: &Value) -> Result<(Value, String), AppError> {
     let input = input.as_object().ok_or_else(|| invalid(""))?;
     if input.get("v").is_some_and(|v| safe_integer(v) != Some(1)) {
         return Err(AppError::new(400, "UNSUPPORTED_VERSION", "仅支持协议 v=1"));
@@ -118,9 +132,9 @@ pub(crate) fn parse_payload(input: &Value) -> Result<(Value, String), AppError> 
             "ref",
             "evidence",
         ],
-        Some("ask") => &["parent_id", "next", "type"],
-        Some("answer") => &["parent_id", "next", "type", "ref"],
-        Some("finish") => &["parent_id", "type", "result", "evidence"],
+        Some("ask") => &["parent_id", "subagent", "next", "type"],
+        Some("answer") => &["parent_id", "subagent", "next", "type", "ref"],
+        Some("finish") => &["parent_id", "subagent", "type", "result", "evidence"],
         _ => return Err(invalid("type")),
     };
 

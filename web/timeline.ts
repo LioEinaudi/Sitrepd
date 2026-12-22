@@ -27,10 +27,12 @@ export function createTimeline(events: StoredEvent[], instance = '') {
   const meta = events.map(event => {
     const branch = 'subagent' in event && event.subagent;
     const name = event.subtopic ?? event.session;
-    if (!branch) {
+    // Older receipts could label task controls as branches. They still
+    // changed status, but their branch labels did not move the main phase.
+    if (event.type === 'ask' || event.type === 'answer' || event.type === 'finish' || !branch) {
       main = event;
-      subtopic = name ?? subtopic;
     }
+    if (!branch) subtopic = name ?? subtopic;
     // An attached main report can name a phase without starting a new frame.
     if (!branch && !('parent_id' in event && event.parent_id) && !('ref' in event)) {
       const frame = name ?? '默认阶段';
@@ -77,7 +79,7 @@ export function projectAt(timeline: Timeline, cursor: number): Detail {
   for (const event of events) {
     if (event.type === 'problem') problems.set(event.event_id, event);
     if (event.type === 'resolve') problems.delete(event.ref);
-    if ('subagent' in event && event.subagent) {
+    if ('next' in event && 'subagent' in event && event.subagent) {
       const { event_id, seq, actor, text, next, received_at } = event;
       const outcome = event.outcome ?? (event.type === 'resolve' ? 'adopted' : undefined);
       agents.set(event.subagent, {

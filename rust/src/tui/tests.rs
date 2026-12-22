@@ -522,6 +522,19 @@ fn web_invalidates_replaced_expired_and_cancelled_selectors() {
 #[test]
 fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
     let mut kinds = BTreeSet::new();
+    let legacy = include_str!("../../../tests/fixtures/legacy.ndjson")
+        .lines()
+        .map(|line| {
+            let mut e: serde_json::Value = serde_json::from_str(line).unwrap();
+            match e["type"].as_str() {
+                Some("ask" | "answer") => e["subagent"] = "historical".into(),
+                Some("finish") => e["subagent"] = "finish-only".into(),
+                _ => (),
+            }
+            e.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     for (data, task) in [
         (include_str!("../../../demo/project-en.ndjson"), "docs-move"),
         (
@@ -529,10 +542,7 @@ fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
             "docs-index",
         ),
         (include_str!("../../../demo/fusion.ndjson"), "docs-move"),
-        (
-            include_str!("../../../tests/fixtures/legacy.ndjson"),
-            "docs-legacy",
-        ),
+        (legacy.as_str(), "docs-legacy"),
         (METHOD, "method-latency"),
         (
             r#"{"v":1,"task_id":"sample","event_id":"s","actor":"a","type":"start","text":"Plan","next":"test","subtopic":"A","base_version":0}
@@ -557,6 +567,11 @@ fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
                 kinds.insert(kind);
             }
             let text = draw(&a, 120, 40);
+            if task == "docs-legacy" && i >= 5 {
+                let name = if i == 7 { "finish-only" } else { "historical" };
+                assert_eq!(d.summary.subagent.as_deref(), Some(name));
+                assert!(text.contains(&format!("@{name}")));
+            }
             if task == "sample" && i == 4 {
                 assert_eq!(d.summary.segment, 3);
                 assert!(text.contains("worker") && text.contains("test.md"));
