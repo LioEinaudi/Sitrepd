@@ -502,6 +502,10 @@ impl App {
     }
 
     pub fn update(&mut self, input: Input) -> Option<Work> {
+        if matches!(input, Input::Resize) {
+            self.presented = false;
+            return None;
+        }
         if matches!(input, Input::Quit) {
             self.quit = true;
             return None;
@@ -527,6 +531,9 @@ impl App {
             if !form.editing() && matches!(input, Input::Key(Char('q'))) {
                 self.quit = true;
                 return None;
+            }
+            if form.editing() {
+                self.presented = false;
             }
             match form.input(input) {
                 Intent::Close => self.dismiss(),
@@ -586,8 +593,8 @@ impl App {
                         return self.manage(action);
                     }
                 }
-                Down | Char('j') => self.step(true),
-                Up | Char('k') => self.step(false),
+                Down | Char('j') if !matches!(self.modal, Modal::Confirm(_)) => self.step(true),
+                Up | Char('k') if !matches!(self.modal, Modal::Confirm(_)) => self.step(false),
                 _ => {}
             }
             return None;

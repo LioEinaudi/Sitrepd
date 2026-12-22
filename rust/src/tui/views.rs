@@ -234,8 +234,24 @@ fn details(app: &App) -> String {
     lines.join("\n")
 }
 
+pub fn can_confirm(size: Rect) -> bool {
+    size.width >= 40 && size.height >= 10
+}
+
 pub fn render(frame: &mut Frame, app: &App) {
     let size = frame.area();
+    if !can_confirm(size)
+        && matches!(
+            app.modal,
+            Modal::Web(_) | Modal::Confirm(_) | Modal::Form(_)
+        )
+    {
+        frame.render_widget(
+            Paragraph::new("Resize to 40×10 to confirm · Esc Back").wrap(Wrap { trim: false }),
+            size,
+        );
+        return;
+    }
     if size.height < 3 {
         return;
     }
@@ -254,11 +270,19 @@ pub fn render(frame: &mut Frame, app: &App) {
         app.endpoint.split(' ').next().unwrap_or_default()
     );
     if let Some(t) = app.tree.current() {
-        heading.push_str(&format!("  {}  v{}", t.status, t.version));
+        heading.push_str(&format!(
+            "  {}  v{}",
+            TerminalText::new(&t.status),
+            t.version
+        ));
         if let Some(n) = t.problems {
             heading.push_str(&format!("  {n} open"));
         }
-        if let Some(n) = t.stages {
+        if let Some(n) = t.stages.or_else(|| {
+            app.browser
+                .as_ref()
+                .map(|b| b.snapshot.segments().len() as u64)
+        }) {
             heading.push_str(&format!("  {n} stages"));
         }
         if let Some(goal) = app

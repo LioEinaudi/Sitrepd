@@ -75,7 +75,9 @@ pub async fn execute(
         }
         Request::Poll => Ok(Response::Codes(daemon::pending_codes(&client).await?)),
         Request::Approve(code, deadline) => {
-            ensure!(daemon::pending_codes(&client).await?.contains(&code));
+            ensure!(
+                daemon::pending_codes(&client).await?.contains(&code) && Instant::now() < deadline
+            );
             tokio::time::timeout_at(deadline, daemon::approve_code(&client, &code)).await??;
             Ok(Response::Approved)
         }

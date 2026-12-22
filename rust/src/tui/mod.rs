@@ -14,6 +14,8 @@ use actions::Actions;
 use anyhow::{Context, Result, ensure};
 use app::App;
 use terminal::TerminalGuard;
+#[cfg(all(test, unix))]
+pub(crate) use terminal::panic_fixture;
 use tokio::time::{self, Duration, MissedTickBehavior};
 
 async fn interrupt() -> std::io::Result<()> {
@@ -51,20 +53,18 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
         target.root.to_str().is_some() && target.endpoint.data_dir.to_str().is_some(),
         "Invalid endpoint path"
     );
+    let path = target.endpoint.data_dir.to_string_lossy();
+    let display = TerminalText::resource(&path);
     let mut app = App {
-        endpoint: format!(
-            "127.0.0.1:{}  {}",
-            target.endpoint.port,
-            TerminalText::resource(&target.endpoint.data_dir.to_string_lossy())
-        ),
-        can_manage: target.can_manage,
+        endpoint: format!("127.0.0.1:{}  {display}", target.endpoint.port),
+        can_manage: target.can_manage && display.as_str() == path,
         ..App::default()
     };
     let mut actions = Actions::new(target, opts);
     let result = tokio::select! {
         biased;
-        signal=interrupt()=>Ok(signal?),
-        result=session(&mut app,&mut actions)=>result,
+        signal = interrupt() => Ok(signal?),
+        result = session(&mut app, &mut actions) => result,
     };
     actions.shutdown().await;
     result
@@ -92,31 +92,35 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
         tokio::select! {
             event = guard.input.recv() => {
                 if let Some(input) = input::translate(event.context("Terminal input closed")??) {
-                    if let Some(work)=app.update(input){actions.start(work);}
+                    if let Some(work) = app.update(input) { actions.start(work); }
                     dirty = true;
                 }
             }
-            Some(reply)=actions.requests.join_next()=>{
-                actions.complete(app,reply?);
-                dirty=true;
+            Some(reply) = actions.requests.join_next() => {
+                actions.complete(app, reply?);
+                dirty = true;
             }
-            _=time::sleep_until(deadline), if app.due.is_some() && !app.previewing=>{
-                if let Some(work)=app.preview(){actions.start(work);}
+            _ = time::sleep_until(deadline), if app.due.is_some() && !app.previewing => {
+                if let Some(work) = app.preview() { actions.start(work); }
             }
-            Some(stage)=actions.progress.recv(),if matches!(app.modal,app::Modal::Running(_))=>{
-                app.modal=app::Modal::Running(match stage {"running"=>"Running","validating"=>"Validating","published"=>"Published",_=>"Preparing"});
-                dirty=true;
+            Some(stage) = actions.progress.recv(), if matches!(app.modal, app::Modal::Running(_)) => {
+                app.modal = app::Modal::Running(match stage {
+                    "running" => "Running",
+                    "validating" => "Validating",
+                    "published" => "Published",
+                    _ => "Preparing",
+                });
+                dirty = true;
             }
-            _=pairing.tick(), if matches!(app.modal,app::Modal::Web(_))=>{
-                if let Some(work)=app.poll_pair(){actions.start(work);}
-                else {dirty=true;}
+            _ = pairing.tick(), if matches!(&app.modal, app::Modal::Web(p) if p.waiting && !p.approving) => {
+                if let Some(work) = app.poll_pair() { actions.start(work); }
+                else if matches!(app.modal, app::Modal::None) { dirty = true; }
             }
-            _=online.tick(),if app.online()=>app.refresh(),
-            _=offline.tick(),if !app.online()=>app.refresh(),
+            _ = online.tick(), if app.online() => app.refresh(),
+            _ = offline.tick(), if !app.online() => app.refresh(),
             _ = frame.tick(), if dirty => {
-                guard.draw(app)?;
-                app.presented=true;
-                dirty=false;
+                app.presented = guard.draw(app)?;
+                dirty = false;
                 frame.reset();
             }
         }

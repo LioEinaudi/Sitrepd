@@ -12,6 +12,9 @@ mod hooks;
 mod lifecycle;
 mod mcp;
 mod outbox;
+#[cfg(test)]
+#[path = "../tests/fixtures/pinned_admin.rs"]
+mod pinned_admin;
 mod project;
 mod protocol;
 mod purge;
@@ -25,6 +28,9 @@ mod store;
 mod tracking;
 mod transport;
 mod tui;
+#[cfg(all(test, unix))]
+#[path = "../tests/fixtures/tui_pty.rs"]
+mod tui_pty;
 mod workspace;
 
 const USAGE: &str = include_str!("usage.txt");

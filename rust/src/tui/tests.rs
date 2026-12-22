@@ -276,6 +276,7 @@ fn refresh_invalidates_the_dialog_and_progress_is_cancellable() {
 }
 
 use super::pair::{Request, Response};
+use std::collections::BTreeSet;
 
 #[test]
 fn web_excludes_prior_codes_and_requires_fresh_visual_choice() {
@@ -346,4 +347,66 @@ fn web_invalidates_replaced_expired_and_cancelled_selectors() {
     ));
     a.receive(Reply::Web(a.web_id, Some(Response::Opened(vec![]))));
     assert!(matches!(a.modal, Modal::None));
+}
+
+#[test]
+fn all_kinds_files_subagents_repeated_stage_ordinals_and_legacy_receipts() {
+    let mut kinds = BTreeSet::new();
+    for (data, task) in [
+        (include_str!("../../../demo/project-en.ndjson"), "docs-move"),
+        (
+            include_str!("../../../demo/project-zh.ndjson"),
+            "docs-index",
+        ),
+        (include_str!("../../../demo/fusion.ndjson"), "docs-move"),
+        (
+            include_str!("../../../tests/fixtures/legacy.ndjson"),
+            "docs-legacy",
+        ),
+        (METHOD, "method-latency"),
+        (
+            r#"{"v":1,"task_id":"sample","event_id":"s","actor":"a","type":"start","text":"Plan","next":"test","subtopic":"A","base_version":0}
+{"v":1,"task_id":"sample","event_id":"b","actor":"a","type":"ask","text":"Approve?","next":"wait","subtopic":"B","base_version":1}
+{"v":1,"task_id":"sample","event_id":"c","actor":"a","type":"answer","text":"Yes","next":"run","ref":"b","base_version":2}
+{"v":1,"task_id":"sample","event_id":"d","actor":"a","type":"progress","text":"New A","next":"verify","subtopic":"A","base_version":3}
+{"v":1,"task_id":"sample","event_id":"e","actor":"a","type":"progress","text":"Checked","subagent":"worker","files":["test.md"],"next":"stop","parent_id":"d","base_version":4}"#,
+            "sample",
+        ),
+    ] {
+        let mut a = App {
+            browser: Some(Browser::new(export::fixture(data, task))),
+            focus: 1,
+            ..App::default()
+        };
+        let count = a.browser.as_ref().unwrap().visible.len();
+        for i in 0..count {
+            let b = a.browser.as_ref().unwrap();
+            let d = b.detail().unwrap();
+            assert_eq!(d.summary.seq, i as u64 + 1);
+            if let Some(kind) = d.summary.kind {
+                kinds.insert(kind);
+            }
+            let text = draw(&a, 120, 40);
+            if task == "sample" && i == 4 {
+                assert_eq!(d.summary.segment, 3);
+                assert!(text.contains("worker") && text.contains("test.md"));
+            }
+            key(&mut a, Down);
+        }
+    }
+    for kind in [
+        "start", "progress", "decision", "method", "problem", "resolve", "ask", "answer", "finish",
+    ] {
+        assert!(kinds.contains(kind));
+    }
+}
+
+#[test]
+fn resize_revokes_confirmation_until_a_legible_redraw() {
+    let mut app = loaded(METHOD);
+    key(&mut app, Char('x'));
+    app.update(Input::Resize);
+    assert!(draw(&app, 32, 8).contains("Resize"));
+    assert!(app.update(Input::Key(Enter)).is_none());
+    assert!(matches!(app.modal, Modal::Confirm(_)));
 }
