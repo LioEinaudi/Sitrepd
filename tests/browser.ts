@@ -891,11 +891,22 @@ test('精简视图保留三条不同成果，轮询簇直接展示最新标题�
   assert.equal(await group.getAttribute('aria-label'), 'Expand 3 details · #5–#7 · 3 unread · ' + polls[2]);
   for (const width of [1440, 1024, 760, 561, 560, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    // Both resize and the narrow breakpoint can replace the card. Let
+    // those listeners run before measuring all three rows in one frame.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    await page.locator('#canvas-stage[data-layout=' + (width <= 560 ? 'compact' : 'desktop') + ']').waitFor();
     await checkHistoryLayout(page, 5);
     assert.deepEqual(await titles.allTextContents(), goals);
-    const title = await box(preview);
-    assert.ok(separate(title, await box(group.locator('.line').first())));
-    assert.ok(separate(title, await box(group.locator('.cluster-range'))));
+    const [caption, title, range] = await group.evaluate(button =>
+      ['.line', '.cluster-title', '.cluster-range'].map(selector => {
+        const { x, y, width, height, right, bottom } = button.querySelector(selector)!.getBoundingClientRect();
+        return { x, y, width, height, right, bottom };
+      }));
+    for (const rect of [caption, title, range]) {
+      assert.ok(rect.width > 0 && rect.height > 0, width + 'px ' + JSON.stringify(rect));
+    }
+    assert.ok(separate(title, caption));
+    assert.ok(separate(title, range));
   }
 });
 
