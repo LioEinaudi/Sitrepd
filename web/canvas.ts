@@ -22,14 +22,15 @@ class HistoryView {
   constructor(public compactMode: 'compact' | 'full') {}
 
   expand(capsule: Capsule, open: boolean) {
+    const first = capsule.members[0].event.event_id;
     if (open) {
       this.expandedCapsuleIds.add(capsule.id);
-      for (const node of capsule.members) this.expandedMemberIds.set(node.event.event_id, capsule.id);
+      for (const node of capsule.members) this.expandedMemberIds.set(node.event.event_id, first);
     } else {
       // A rewind can temporarily hide the tail of this same expanded run.
       this.expandedCapsuleIds.delete(capsule.id);
       for (const [member, owner] of this.expandedMemberIds) {
-        if (owner === capsule.id) this.expandedMemberIds.delete(member);
+        if (owner === first) this.expandedMemberIds.delete(member);
       }
     }
   }
@@ -38,6 +39,14 @@ class HistoryView {
     if (!projection) return;
     for (const capsule of projection.capsules.values()) {
       if (capsule.expanded) this.expand(capsule, true);
+    }
+    // When a split rewinds, a fragment's first member belongs to the
+    // rejoined group again. Transfer its still-unrevealed tail as well.
+    this.expandedCapsuleIds.clear();
+    for (const [member, first] of this.expandedMemberIds) {
+      const owner = this.expandedMemberIds.get(first) ?? first;
+      if (owner !== first) this.expandedMemberIds.set(member, owner);
+      this.expandedCapsuleIds.add('@d:' + owner);
     }
   }
 }

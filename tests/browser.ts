@@ -2598,6 +2598,33 @@ test('detail capsules reconnect investigations, reveal decisions and keep live a
   assert.equal(await chain.getAttribute('aria-expanded'), 'false');
 });
 
+test('closing a rejoined replay capsule also closes both fragments on the next seek', async t => {
+  const { newPage, submit } = await setup(t);
+  const fields = (i: number) => ({
+    v: 1 as const, task_id: 'split', actor: 'lead', base_version: i - 1, event_id: 'd' + i,
+    text: 'Check ' + i, next: 'Verify', detail: 'Measured ' + i,
+  });
+  await submit({ ...fields(1), type: 'start' },
+    ...Array.from({ length: 7 }, (_, i): ReportEvent => ({ ...fields(i + 2), type: 'progress' })),
+    { ...fields(9), type: 'progress', parent_id: 'd5' });
+  const page = await newPage(1440, false, '/', 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#replay').click();
+  await playPause(page).click();
+  await replayRange(page).fill('8');
+  await page.locator('#view-mode [data-mode=condensed]').click();
+  const first = page.locator('.cluster-toggle[data-first=d2]');
+  const second = page.locator('.cluster-toggle[data-first=d6]');
+  await first.press('Enter');
+  await replayRange(page).fill('9');
+  assert.equal(await second.getAttribute('aria-expanded'), 'true');
+  await replayRange(page).fill('8');
+  await first.press('Space');
+  await replayRange(page).fill('9');
+  assert.equal(await first.getAttribute('aria-expanded'), 'false');
+  assert.equal(await second.getAttribute('aria-expanded'), 'false');
+});
+
 test('sparse stage rails, masked inspection and a completely hidden replay retain controls', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);

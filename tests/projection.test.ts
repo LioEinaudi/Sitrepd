@@ -248,6 +248,26 @@ test('sparse replay clears off-center tracks and connects every merge to a hidde
   }
 });
 
+test('sparse replay bounds include delayed merges above a prefix with wider future lanes', () => {
+  const history = store([
+    start,
+    { ...fields('middle'), type: 'decision' },
+    { ...fields('late'), type: 'progress', parent_id: 'start', outcome: 'adopted' },
+    { ...fields('end'), type: 'decision' },
+    ...Array.from({ length: 5 }, (_, i): ReportEvent => ({
+      ...fields('lane' + i), type: 'progress', parent_id: 'end',
+    })),
+  ]);
+  for (const narrow of [true, false]) {
+    const plan = createReplayPlan(history, 0, narrow);
+    for (const options of [{ compactMode: 'compact' as const }, { visibleNodeKinds: new Set(NODE_KINDS) }]) {
+      const { bounds, edges } = plan.at(4, options).scene;
+      const via = edges.find(e => e.kind === 'merge')!.via!;
+      assert.ok(via > 0 && bounds.y <= via - 4);
+    }
+  }
+});
+
 test('1k, 5k, 10k and 16k deep projections bound parent reads and receipt indexes linearly', () => {
   for (const n of [1_000, 5_000, 10_000, 16_000]) {
     const reports: ReportEvent[] = Array.from({ length: n }, (_, i) => i === 0 ? { ...start, event_id: '0' }

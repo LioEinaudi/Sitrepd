@@ -28,7 +28,7 @@ function routeDelayed(delayed: Delayed[], stages: Stage[], center: number, narro
   const { height, head, foot } = narrow ? compact : desktop;
   const laneEnds = new Map<number, number>();
   const step = narrow ? 8 : 12;
-  let top = 0, bottom = 0;
+  let top = Infinity, bottom = -Infinity;
   for (const { edge, from, to } of delayed) {
     const side = edge.from.y <= center ? -1 : 1;
     let offset = 0;
@@ -244,7 +244,7 @@ function connect(projection: ProjectedTree, work: Workspace, scene: Scene, narro
     // A routing junction has a single invisible point for both directions.
     if (!target.junction) assignInlets(group, target.y, spineTargets.has(target));
   }
-  bounds.y = Math.min(min, top || min);
+  bounds.y = Math.min(min, top);
   bounds.height = Math.max(max, bottom) - bounds.y;
 }
 
