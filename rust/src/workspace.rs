@@ -430,13 +430,9 @@ fn tolerate_missing(result: Result<()>) -> Result<()> {
     }
 }
 
-// All writers lock the same persistent file. Never truncate or unlink it:
-// waiters must still coordinate on that inode after a crash or handoff.
-pub(crate) fn try_guard(path: &Path) -> Result<Option<File>> {
-    const INVALID_GUARD: &str = "工作区保护锁必须是普通文件，不能是链接。";
-    ensure!(entry(path)?.is_none_or(|m| m.is_file()), INVALID_GUARD);
+pub(crate) fn guard_options() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options.read(true).write(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -448,7 +444,15 @@ pub(crate) fn try_guard(path: &Path) -> Result<Option<File>> {
         // FILE_FLAG_OPEN_REPARSE_POINT and FILE_SHARE_READ | FILE_SHARE_WRITE.
         options.custom_flags(0x0020_0000).share_mode(3);
     }
-    let file = options.open(path)?;
+    options
+}
+
+// All writers lock the same persistent file. Never truncate or unlink it:
+// waiters must still coordinate on that inode after a crash or handoff.
+pub(crate) fn try_guard(path: &Path) -> Result<Option<File>> {
+    const INVALID_GUARD: &str = "工作区保护锁必须是普通文件，不能是链接。";
+    ensure!(entry(path)?.is_none_or(|m| m.is_file()), INVALID_GUARD);
+    let file = guard_options().create(true).open(path)?;
     let id = handle_identity(&file)?;
     ensure!(id.2 == 1, INVALID_GUARD);
     match file.try_lock() {

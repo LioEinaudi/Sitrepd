@@ -295,10 +295,12 @@ async fn inspection_never_initializes_storage_and_respects_the_writer_lock() -> 
     assert!(!dir.exists());
     config_guard::private_dir(&dir)?;
     assert!(Queue::inspect(&data).is_err());
-    assert!(Queue::lock(&data, false).await.is_err());
     assert!(!path.exists());
 
-    let writer = Queue::lock(&data, true).await?.unwrap();
+    // A crash after mkdir but before the initial guard must not block
+    // before_write, flush and purge, which all lock with create=false.
+    let writer = Queue::lock(&data, false).await?.unwrap();
+    assert!(writer.records.is_empty());
     let identity = workspace::handle_identity(&writer.guard)?;
     assert!(Queue::inspect(&data).is_err());
     assert!(workspace::try_guard(&path)?.is_none());
@@ -310,6 +312,45 @@ async fn inspection_never_initializes_storage_and_respects_the_writer_lock() -> 
     drop(reader);
     let writer = Queue::lock(&data, false).await?.unwrap();
     assert_eq!(workspace::handle_identity(&writer.guard)?, identity);
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_writers_recover_one_guard_after_interrupted_initialization() -> Result<()> {
+    let (_home, data) = fixture()?;
+    config_guard::private_dir(&data.join("outbox"))?;
+    let acquire = async |create| -> Result<_> {
+        let queue = Queue::lock(&data, create).await?.unwrap();
+        tokio::task::yield_now().await;
+        workspace::handle_identity(&queue.guard)
+    };
+    let (left, right) = tokio::try_join!(acquire(false), acquire(true))?;
+    assert_eq!(left, right);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_guard_beside_a_record_or_hidden_stage_is_never_recreated() -> Result<()> {
+    let (_home, data) = fixture()?;
+    let mut queue = Queue::lock(&data, true).await?.unwrap();
+    queue.insert(report(1))?;
+    let path = queue.records[0].path.clone();
+    let guard = queue.dir.join("guard");
+    let stage = queue.dir.join(".pending-0123456789abcdef");
+    drop(queue);
+    let original = fs::read(&path)?;
+    fs::remove_file(&guard)?;
+    for entry in [&path, &stage] {
+        if entry == &stage {
+            fs::rename(&path, &stage)?;
+        }
+        assert!(Queue::inspect(&data).is_err());
+        for create in [false, true] {
+            assert!(Queue::lock(&data, create).await.is_err());
+            assert!(!guard.exists());
+            assert_eq!(fs::read(entry)?, original);
+        }
+    }
     Ok(())
 }
 
@@ -334,6 +375,27 @@ async fn reject_repository_storage_and_hardlinked_guards() -> Result<()> {
     fs::create_dir(root.join(".git"))?;
     assert!(Queue::lock(&data, true).await.is_err());
     assert!(Queue::inspect(&data).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_guard_recovery_rejects_directory_substitution_and_unsafe_paths() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_home, data) = fixture()?;
+    let dir = data.join("outbox");
+    let other = data.join("other");
+    config_guard::private_dir(&dir)?;
+    let pinned = pin_dir(&dir)?;
+    fs::rename(&dir, &other)?;
+    config_guard::private_dir(&dir)?;
+    assert!(write_guard(&dir, &pinned, &dir.join("guard")).is_err());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    assert!(Queue::lock(&data, false).await.is_err());
+    fs::remove_dir(&dir)?;
+    symlink(&other, &dir)?;
+    assert!(Queue::lock(&data, false).await.is_err());
+    assert!(!other.join("guard").exists());
     Ok(())
 }
 
