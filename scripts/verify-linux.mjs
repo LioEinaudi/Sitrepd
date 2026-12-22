@@ -33,8 +33,9 @@ const env = {
   PATH: process.env.PATH, HOME: work, TMPDIR: work,
   SITREPD_PORT: String(port), SITREPD_DATA_DIR: join(work, 'data'),
 };
+const invoke = (...args) => spawnSync(binary, args, { encoding: 'utf8', timeout: 15000, env, cwd: work });
 function run(...args) {
-  const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 15000, env, cwd: work });
+  const result = invoke(...args);
   if (result.error) throw result.error;
   assert.equal(result.status, 0, args[0] + ' failed: ' + result.stderr);
   assert.equal(result.stderr, '', args[0] + ' wrote to stderr: ' + result.stderr);
@@ -49,9 +50,13 @@ try {
     run('start', 'smoke', '--task', 'smoke', '--next', 'verify', '--no-open', '--no-bind');
     run('progress', 'checked', '--task', 'smoke', '--next', 'resume');
     assert.equal(JSON.parse(run('resume', 'smoke', '--full', '--json')).events.length, 2);
-  } finally {
-    run('down');
+  } catch (error) {
+    // Even a failed up can leave a daemon behind. Cleanup must not mask
+    // the original failure if shutdown also fails.
+    invoke('down');
+    throw error;
   }
+  run('down');
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
