@@ -36,7 +36,7 @@ test('连续的常规更新满三条才合并，阶段、分支与结构化字�
   assert.equal(clusters.get('p2'), clusters.get('p4'));
   const { members, ...group } = clusters.get('p5')!;
   assert.deepEqual(ids(members), ['p5', 'p6', 'p7']);
-  assert.deepEqual(group, { id: '@d:p5', firstSeq: 5, lastSeq: 7, latestTitle: update.text, count: 3, unread: 3, expanded: false });
+  assert.deepEqual(group, { id: '@d:p5', firstSeq: 5, lastSeq: 7, latestTitle: update.text, count: 3, unread: 3, hasDecision: false, expanded: false });
 });
 
 test('不同成果各自保留，连续轮询按原文预览最新一条并沿用展开状态', () => {
@@ -50,7 +50,7 @@ test('不同成果各自保留，连续轮询按原文预览最新一条并沿�
   assert.deepEqual([...clusters.keys()], ['p3', 'p4', 'p5']);
   const { members, ...group } = clusters.get('p3')!;
   assert.deepEqual(ids(members), ['p3', 'p4', 'p5']);
-  assert.deepEqual(group, { id: '@d:p3', firstSeq: 4, lastSeq: 6, latestTitle: titles[5], count: 3, unread: 2, expanded: false });
+  assert.deepEqual(group, { id: '@d:p3', firstSeq: 4, lastSeq: 6, latestTitle: titles[5], count: 3, unread: 2, hasDecision: false, expanded: false });
   const expandedCapsuleIds = new Set([group.id]);
   const updated = projectTree(history(8), { expandedCapsuleIds }).membership;
   const { members: longer, ...extended } = updated.get('p6')!;
