@@ -354,7 +354,7 @@ impl Prepared {
             return Err(ExportError::Cancelled);
         }
         match self.job {
-            Job::Local(prepared) => prepared.write(self.output).await,
+            Job::Local(prepared) => prepared.write_cancellable(self.output, cancel).await,
             Job::Agent(prepared) => prepared.run(self.output, cancel, progress).await,
         }
     }

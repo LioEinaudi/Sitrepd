@@ -243,11 +243,9 @@ impl PreparedVisualization {
         let _ = progress.try_send("validating");
         let view = envelope::validate(&response, self.document.nodes.iter().map(|n| n.info.seq))?;
         let encoded = self.document.visualize(view, self.format)?;
-        self.guard.verify().await?;
-        if *cancel.borrow() || cancel.has_changed().is_err() {
-            return Err(ExportError::Cancelled);
-        }
-        destination.publish(encoded.as_bytes())?;
+        destination
+            .verify_and_publish(encoded.as_bytes(), self.guard.verify(), cancel)
+            .await?;
         let _ = progress.try_send("published");
         Ok(Artifact {
             bytes: encoded.len(),
@@ -461,10 +459,20 @@ impl PreparedExport {
     }
 
     pub async fn write(self, output: OutputOptions) -> Result<Artifact, ExportError> {
+        let (_sender, cancel) = tokio::sync::watch::channel(false);
+        self.write_cancellable(output, cancel).await
+    }
+
+    pub async fn write_cancellable(
+        self,
+        output: OutputOptions,
+        cancel: Cancellation,
+    ) -> Result<Artifact, ExportError> {
         let format = self.preview.format;
         let destination = Destination::check(&output, format, self.guard.data_dir())?;
-        self.guard.verify().await?;
-        destination.publish(self.encoded.as_bytes())?;
+        destination
+            .verify_and_publish(self.encoded.as_bytes(), self.guard.verify(), cancel)
+            .await?;
         Ok(Artifact {
             bytes: self.encoded.len(),
             format,
