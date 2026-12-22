@@ -265,6 +265,8 @@ fn refresh_invalidates_the_dialog_and_progress_is_cancellable() {
         a.modal = Modal::Running(stage);
         assert!(draw(&a, 80, 24).contains(stage));
         assert!(matches!(key(&mut a, Esc), Some(Work::Cancel)));
+        a.progress("validating");
+        assert!(draw(&a, 80, 24).contains("Cancelling"));
     }
     a.finished(Err(export::ExportError::Cancelled));
     assert!(draw(&a, 80, 24).contains("AGENT_CANCELLED"));
@@ -311,8 +313,13 @@ fn web_excludes_prior_codes_and_requires_fresh_visual_choice() {
         panic!()
     };
     assert_eq!(code, "AB2-234");
+    assert!(app.web_busy);
     app.receive(Reply::Web(app.web_id, Some(Response::Approved)));
     assert!(draw(&app, 80, 24).contains("approved"));
+    key(&mut app, Char('o'));
+    app.receive(Reply::Web(id, Some(Response::Codes(vec![]))));
+    assert!(app.web_busy);
+    assert!(matches!(app.modal,Modal::Web(ref p) if !p.waiting));
 }
 
 #[test]

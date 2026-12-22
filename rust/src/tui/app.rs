@@ -315,10 +315,10 @@ impl App {
         match reply {
             Reply::Preview(..) | Reply::Finished(..) => unreachable!(),
             Reply::Web(id, result) => {
-                self.web_busy = false;
                 if self.web_id != id {
                     return;
                 }
+                self.web_busy = false;
                 let Modal::Web(pair) = &mut self.modal else {
                     return;
                 };
@@ -466,6 +466,19 @@ impl App {
         ))
     }
 
+    pub fn progress(&mut self, stage: &str) {
+        if let Modal::Running(current) = &mut self.modal
+            && *current != "Cancelling…"
+        {
+            *current = match stage {
+                "running" => "Running",
+                "validating" => "Validating",
+                "published" => "Published",
+                _ => "Preparing",
+            };
+        }
+    }
+
     pub fn finished(
         &mut self,
         result: Result<crate::export::Artifact, crate::export::ExportError>,
@@ -567,6 +580,7 @@ impl App {
                     let code = pair.options.get(pair.chosen?)?.clone();
                     // A pending poll can no longer change the confirmed choice.
                     self.web_id += 1;
+                    self.web_busy = true;
                     pair.approving = true;
                     return Some(Work::Web(
                         self.web_id,

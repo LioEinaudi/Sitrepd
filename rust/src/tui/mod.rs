@@ -104,12 +104,7 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
                 if let Some(work) = app.preview() { actions.start(work); }
             }
             Some(stage) = actions.progress.recv(), if matches!(app.modal, app::Modal::Running(_)) => {
-                app.modal = app::Modal::Running(match stage {
-                    "running" => "Running",
-                    "validating" => "Validating",
-                    "published" => "Published",
-                    _ => "Preparing",
-                });
+                app.progress(stage);
                 dirty = true;
             }
             _ = pairing.tick(), if matches!(&app.modal, app::Modal::Web(p) if p.waiting && !p.approving) => {
