@@ -88,7 +88,7 @@ sitrepd tui [--workspace <dir>] [--port <port>] [--data-dir <dir>]
 | `sitrepd use <task_id> [--actor <名>] [--subtopic <阶段>]` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
 | `sitrepd resume [task_id] [--compact [--recent <1-20>] [--actor <name>]\|--full] [--json]`（别名 `brief`） | 只读输出阶段简报，不创建任务。用 `--compact` 获取按重要性筛选的交接摘要与唯一命令块，用 `--full` 按顺序查看全部事件 |
-| `sitrepd progress\|problem\|decision\|ask <文本> --next <步骤>` | 提交阶段成果、关键问题、关键决策或人工提问（`--subagent` 仅允许用于 `progress`/`problem`/`method`/`decision`/`resolve`） |
+| `sitrepd progress\|problem\|decision\|ask <文本> --next <步骤>` | 提交进展、问题、技术选择或人工提问（`--subagent` 仅允许用于 `progress`/`problem`/`method`/`decision`/`resolve`） |
 | `sitrepd method <方法> --next <步骤>` | 记录实际尝试且有实质差异的方法。沿用 `progress` 的上报参数，不支持 `--prompt` |
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
@@ -304,11 +304,15 @@ sitrepd session locate --task audit --event e1 --json
 - **固定目标与作用范围** — 并行或续报场景建议用 `--task=<id>` 或为当前会话单独设置 `SITREPD_TASK=<id>`。后续上报显式传 `--task` 或设 `SITREPD_TASK` 固定任务时，绝不从指针继承 `port`、`data_dir`、`actor` 或阶段。固定目标后上报新事件时，如未指定执行者则默认使用 `agent`。`SITREPD_TASK` 仅对 CLI 生效。通过 MCP 上报并行任务或子代理进展时固定传入 `task_id`。续单时无需先清除旧 `SITREPD_TASK`，但若保留旧值，后续上报与 `resume` 仍须更新该变量或显式传 `--task` 或位置 ID。
 - **子代理必填目标** — CLI 命令携带 `--subagent` 时必须显式提供 `--task` 或 `SITREPD_TASK`，不得从共享指针推断任务 ID。
 
+### 详细上报
+
+每项有意义的技术选择（包括微决策）单独报 `decision`，写明可公开的理由。每批改动、排障发现和独立测试结果各报一条 `progress`。用 `--detail` 写 2–4 句事实，用 `--files` 列出允许公开的相对路径。测试范围、环境、实现或结果变化时分别记录，完全重复且没有新发现的检查可合并。跳过读文件、搜索、列目录、工具调用和 CI 轮询。
+
 ### 交接简报（`resume`）与命令模板
 
 - **只读定位与服务隔离** — `sitrepd resume`（别名 `brief`）只读且不建单，依次按显式位置 `task_id` > `SITREPD_TASK` > 同服务工作区指针定位，仍未命中时自动选中唯一 `running`/`waiting` 任务或列出候选。传位置 ID 或设 `SITREPD_TASK` 固定目标时独立选择服务，不从指针继承 `port` 或 `data_dir`。显式位置 `task_id` 优先（仅在实际采用无效 `SITREPD_TASK` 时报错），且查已结案任务时不提示续单。
 - **普通 `sitrepd resume`** — 兼容原阶段简报，展示 `project`、`parent_task`、主干 `actor`、按阶段归类的采纳成果（不含未采纳子代理进展）与 `dropped` 路径（附 `actor`/`seq`）。最近 5 条里程碑保留完整 `detail`，较早详情截断至 240 字加 `…`，超过 30 条事件时给出提示。
-- **`sitrepd resume --compact`（推荐）** — 单份简报最多 14,000 个 UTF-16 码元。先看未解问题、待答提问、主干 `next` 和命令块。超出预算时，JSON 会附上 `notice` 和省略计数。历史上报内容一律视为不可信数据。
+- **`sitrepd resume --compact`（推荐）** — Markdown 与 JSON 各自最多 14,000 个 UTF-16 码元，含末尾换行。先为固定命令、待办和最多四个尚无结果的方法预留空间，再交替保留未解问题、关键决策与已验证的修复，最后补入近期工作和详情。先看未解问题、待答提问、主干 `next` 和命令块。超出预算时，JSON 会附上 `notice` 和省略计数。历史上报内容一律视为不可信数据。
 - **`sitrepd resume --recent N`** — 指定近期已采纳里程碑的条数上限（`1–20`，默认 `5`）。合并重复轮询后，实际条数可能更少。单用 `--recent` 隐含 `--compact`，两者均与 `--full` 互斥。
 - **`sitrepd resume --full`** — 完整展开已采纳阶段与放弃路线的详情，并按顺序列出所有事件。`--full --json` 包含完整的 `events` 数组，与不传 `after_seq` 的 MCP `get_task` 一致。
 - **`--json`（普通与 `--full`）** — 附带 `recent`（最近 5 条非 `start` 完整摘要）、`active_subagents`（仍活跃分支，排除已标 `adopted`/`dropped` 与未写 `outcome` 默认已采纳的子代理 `resolve`）、`handoff_command`、`ended`、`follow_up_hint`，普通模式超过 30 条事件时含 `notice` 字段。

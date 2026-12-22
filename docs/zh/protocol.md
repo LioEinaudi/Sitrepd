@@ -42,7 +42,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | `parent_task` | 仅 `start` | 同服务中已存在的前置任务 ID（CLI 用 `--parent-task <task_id>`），用于 L1 项目任务树的跨任务连线。双方都写 `project` 时须属于同一项目，否则返回 HTTP `409` `INVALID_PARENT_TASK`。区别于任务内的 `parent_id`（`--parent`） |
 | `subtopic` | 全部 | 每次填写当前逻辑阶段的短标题，支持中英文（CLI 用 `--subtopic`）。L2 任务执行画布按主干连续阶段用紧致 SVG 虚线包边，阶段标题只显示名称和时间。分支节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框，`subagent` 事件不改变主干阶段。CLI 显式切换主干阶段仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段 |
 | `session` | 全部 | 旧版分组标识，可通过 HTTP、MCP `report_event` 及 NDJSON 回放提交（CLI 无 `--session`）。主干优先采用 `subtopic`，缺省时使用 `session`。两者都缺省时，未挂接的事件进入默认阶段，与相邻显式命名为“默认阶段”的事件共用阶段框。交接仍沿用最近一次命名的主干阶段。CLI 只会将不超过 64 个 UTF-16 码元的阶段名写入 `subtopic`。 |
-| `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。关键里程碑、问题、方案决策、修复与结案强烈推荐写 2–4 句，在 L3 节点详情中以纯文本展示 |
+| `detail` | 全部 | 可选详细描述（最长 4000 UTF-16，CLI 用 `--detail`）。建议用 2–4 句写明背景、改动和实测结果，在 L3 节点详情中以纯文本展示 |
 | `files` | 全部 | 最多 20 个非空白自报路径字符串（每项最长 256 UTF-16，CLI 用 `--files a,b`），纯文本记录，不探测磁盘 |
 | `parent_id` | 除 `start` 外 | 本任务中已提交的父事件 ID（CLI 用 `--parent`）。并列方案挂到同一问题或派发节点，结果再挂到各自的方案。区别于跨任务 `parent_task` |
 | `subagent` | 仅 `progress`、`decision`、`method`、`problem`、`resolve` | 执行这一分支的子智能体名称（CLI 用 `--subagent`，必须显式指定 `--task` 或 `SITREPD_TASK`，禁止根据共享指针推断 ID）。在子任务和对应的结果上沿用同一名称。给 `ask`、`answer`、`finish` 携带 `subagent` 会触发 HTTP `403` `SUBAGENT_FORBIDDEN`，给 `start` 携带仍返回 HTTP `400` `INVALID_EVENT` |
@@ -66,11 +66,11 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 | type | text 的含义 | 类型专用字段 | 提交后 |
 |---|---|---|---|
 | start | 目标和验收条件 | next、可选 project、可选 parent_task | 新建，running |
-| progress | 阶段成果或分支结果 | next | 状态不变 |
+| progress | 改动批次、排障发现、独立测试结果或分支结果 | next | 状态不变 |
 | problem | 需要解决的具体障碍 | next | 状态不变，加入未解决问题 |
 | method | 实际尝试过且有实质差异的方法 | next | 状态不变 |
 | resolve | 已验证的修复 | next、ref、evidence | 状态不变，关闭 ref 对应的问题 |
-| decision | 选择和可公开的理由 | next | 状态不变 |
+| decision | 有意义的技术选择（包括微决策）和可公开的理由 | next | 状态不变 |
 | ask | 需要用户决定的具体问题 | next | waiting |
 | answer | 在原会话实际收到的答复 | next、ref | running |
 | finish | 结论 | result 必填。done 还需 evidence，其他结果可选 evidence | done、failed 或 cancelled，next 清空 |
@@ -169,12 +169,17 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 单份 `sitrepd resume --compact` 或 MCP `get_handoff` 精简简报的总预算为 **14,000 个 UTF-16 码元**。转义后的 Markdown 和紧凑序列化的 JSON 都要满足上限，包含为末尾换行预留的 1 个码元。MCP 只计算一次序列化后的 `structuredContent`，不计 RPC 外层结构和重复文本。
 
-筛选时优先保留目标与状态、未解问题与待答提问、主干 `next` 与固定参数的命令。接下来依次保留关键决策与已验证修复、近期成果与活跃分支、放弃路线，最后保留阶段概览。摘要优先于冗长详情。过长文本会用 `…` 标示截断，文件列表或路线背景也可能省略。命令始终保持完整。若必需命令本身就超出预算，请使用完整模式。
+精简规则只在读取时生效。v1 的九种事件均不接受 `tier` 字段。精简简报超过总预算时，CLI 和 MCP 分四轮分配空间。
+
+1. 保留任务标识、状态、信任标记、固定命令、主干 `next`、待答提问和最多四个尚无结果的方法。
+2. 从未解问题、关键决策和带复测依据的关联修复中各保留一条（如有），再轮流补充这三类摘要。
+3. 补入待答期间收到的分支结果、终态结论、活跃分支和近期成果。
+4. 用剩余空间恢复详情、路线背景和文件列表，再补入放弃路线和阶段概览。过长文本用 `…` 标示截断。命令始终保持完整。若必需命令本身就超出预算，请使用完整模式。
 
 因总预算裁剪时，简报会增加 `notice`、`omitted_open_problems`、`omitted_active_subagents` 和 `omitted_stages`。各项省略计数都包含预算裁掉的条目。需要全部事件时，使用 `sitrepd resume --full --json`、省略 `recent` 与 `actor` 的 `get_handoff`（`mode="full"`），或不带 `after_seq` 的 `get_task`。
 
 - `open_problems` 与 `pending_ask` 概括当前未解问题和待答提问，每条 `detail` 最多 300 字符。
-- `key_decisions` 与 `resolved_problems` 分别选取最近的已采纳决策与闭环记录，各最多 8 条。闭环记录包括已关闭问题但路线被舍弃的 `resolve`，保留 `ref`、原问题摘要 `reference`、`evidence` 和显式指定的 `outcome`（如有）。
+- `key_decisions` 与 `resolved_problems` 各最多 8 条。显式采纳、派发分支或位于成功路径上的决策优先于普通独立决策。已采纳的修复优先于舍弃的修复，后者仍关闭原问题。同级优先选取较新的记录，最终按执行顺序展示。闭环记录保留 `ref`、原问题摘要 `reference`、`evidence` 和显式指定的 `outcome`（如有）。
 - 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计省略的条数。
 - `dropped` 保留最近的放弃路线，最多 8 条，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
 - 只有显式标记 `adopted` 的方法才计入已采纳里程碑。标记 `dropped` 的方法进入 `dropped`。子代理分支最新一条汇报若为未标记的 `method`，该分支仍在 `active_subagents` 中。`key_decisions` 只收录决策。
@@ -183,7 +188,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 `recent` 按优先级选取最多 `N` 条已采纳里程碑，每层从新到旧选取，最终按 `seq` 升序展示。预算允许时保留原有 `detail`、`evidence` 和 `files`。`omitted_adopted` 统计全部未入选 `recent` 的已采纳里程碑，包括在其他部分出现的条目。
 
-1. 优先选取显式采纳的 `method`、`decision`、`resolve`、`finish`，以及带有实质详情或非空 `files` 的进展。待答时，当前 `ask` 之后收到的已采纳分支成果也进入这一层。
+1. 优先选取结案和待答提问之后收到的已采纳分支成果，再考虑已采纳方法、决策、修复、分支结果和独立改动。仅填写 `detail` 或 `files` 不会获得优先预留的空间。
 2. 其次选取普通进展。同阶段、同分支连续出现的相同汇报只取最新一条。常见中英文轮询标题若仅计数、大小写或标点变化，即使 `detail` 不同也只取最新一条。非轮询标题下的不同数值成果或不同详情仍分别保留。
 3. 原始 JSON 轮询和非轮询普通文本的较早副本可补足空位。更早的轮询副本和重复的带详情记录不会补位。
 
