@@ -482,6 +482,11 @@ mod tests {
         form.input(Input::Key(Delete));
         form.input(Input::Paste("token=CANARY".into()));
         assert!(frame(&form).contains("[restricted]"));
+        assert!(matches!(
+            prepare(form.clone(), snapshot.clone(), BTreeSet::from([3, 4])),
+            Err(ExportError::PrivacyBlocked)
+        ));
+        assert!(!path.exists());
         form.input(Input::Key(Delete));
         form.input(Input::Paste("Compare timings".into()));
         assert_eq!(form.input(Input::Key(Esc)), Intent::Stay);
