@@ -274,3 +274,76 @@ fn refresh_invalidates_the_dialog_and_progress_is_cancellable() {
     }));
     assert!(draw(&a, 80, 24).contains("Published"));
 }
+
+use super::pair::{Request, Response};
+
+#[test]
+fn web_excludes_prior_codes_and_requires_fresh_visual_choice() {
+    let mut app = loaded(METHOD);
+    let Some(Work::Web(id, _, Request::Open(Some(task), _))) = key(&mut app, Char('o')) else {
+        panic!()
+    };
+    assert_eq!(task, "method-latency");
+    app.receive(Reply::Web(
+        id,
+        Some(Response::Opened(vec!["AB1-234".into()])),
+    ));
+    assert!(matches!(
+        app.poll_pair(),
+        Some(Work::Web(_, _, Request::Poll))
+    ));
+    app.receive(Reply::Web(
+        id,
+        Some(Response::Codes(vec![
+            "AB1-234".into(),
+            "AB2-234".into(),
+            "AB3-234".into(),
+        ])),
+    ));
+    let screen = draw(&app, 80, 24);
+    assert!(screen.contains("AB2-234") && !screen.contains("AB1-234"));
+    assert!(key(&mut app, Enter).is_none());
+    assert!(key(&mut app, Enter).is_none());
+    app.update(Input::Key(Down));
+    assert!(key(&mut app, Enter).is_none());
+    let Some(Work::Web(_, _, Request::Approve(code, _))) = key(&mut app, Enter) else {
+        panic!()
+    };
+    assert_eq!(code, "AB2-234");
+    app.receive(Reply::Web(app.web_id, Some(Response::Approved)));
+    assert!(draw(&app, 80, 24).contains("approved"));
+}
+
+#[test]
+fn web_invalidates_replaced_expired_and_cancelled_selectors() {
+    let mut a = loaded(METHOD);
+    key(&mut a, Char('o'));
+    a.receive(Reply::Web(
+        a.web_id,
+        Some(Response::Hint("ssh -N -L".into())),
+    ));
+    assert!(draw(&a, 80, 24).contains("ssh -N -L"));
+    key(&mut a, Esc);
+    key(&mut a, Char('o'));
+    let id = a.web_id;
+    a.receive(Reply::Web(id, Some(Response::Opened(vec![]))));
+    for code in ["ABC-123", "DEF-123"] {
+        a.receive(Reply::Web(id, Some(Response::Codes(vec![code.into()]))));
+        assert!(key(&mut a, Enter).is_none());
+    }
+    if let Modal::Web(p) = &mut a.modal {
+        p.deadline = time::Instant::now();
+    }
+    assert!(key(&mut a, Enter).is_none());
+    assert!(a.poll_pair().is_none());
+    assert!(draw(&a, 80, 24).contains("expired"));
+    key(&mut a, Char('o'));
+    a.receive(Reply::Index(
+        a.epoch,
+        ServiceState::Unverified,
+        vec![],
+        None,
+    ));
+    a.receive(Reply::Web(a.web_id, Some(Response::Opened(vec![]))));
+    assert!(matches!(a.modal, Modal::None));
+}

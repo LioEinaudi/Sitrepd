@@ -2,6 +2,7 @@
 mod actions;
 mod app;
 mod input;
+mod pair;
 mod publish;
 mod terminal;
 #[cfg(test)]
@@ -80,6 +81,7 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
     guard.draw(app)?;
     let mut dirty = false;
+    let mut pairing = ticker(500);
     let mut online = ticker(2000);
     let mut offline = ticker(3000);
     let mut frame = ticker(34);
@@ -104,6 +106,10 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
             Some(stage)=actions.progress.recv(),if matches!(app.modal,app::Modal::Running(_))=>{
                 app.modal=app::Modal::Running(match stage {"running"=>"Running","validating"=>"Validating","published"=>"Published",_=>"Preparing"});
                 dirty=true;
+            }
+            _=pairing.tick(), if matches!(app.modal,app::Modal::Web(_))=>{
+                if let Some(work)=app.poll_pair(){actions.start(work);}
+                else {dirty=true;}
             }
             _=online.tick(),if app.online()=>app.refresh(),
             _=offline.tick(),if !app.online()=>app.refresh(),

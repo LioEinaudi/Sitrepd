@@ -316,6 +316,15 @@ pub fn render(frame: &mut Frame, app: &App) {
                 0,
             );
         }
+        Modal::Web(pair) => {
+            return overlay(
+                frame,
+                body,
+                " Pair Web Execution Canvas ",
+                pair.text(),
+                app.scroll,
+            );
+        }
         Modal::Help => {
             return overlay(
                 frame,

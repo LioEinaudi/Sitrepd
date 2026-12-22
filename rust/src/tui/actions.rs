@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::{runtime::Handle, task::JoinSet};
 
 pub enum Work {
+    Web(u64, ServiceState, super::pair::Request),
     Refresh(u64, Option<Arc<TaskSnapshot>>),
     Load(u64, String, String),
     Inspect,
@@ -27,6 +28,7 @@ pub enum Work {
 }
 
 pub enum Reply {
+    Web(u64, Option<super::pair::Response>),
     Index(u64, ServiceState, Vec<Task>, Option<Arc<TaskSnapshot>>),
     Loaded(u64, String, String, Option<Browser>),
     Report(Vec<TerminalText>),
@@ -137,6 +139,12 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
             id,
             publish::prepare(*form, snapshot, selected)
                 .map(|(job, preview)| (job, Box::new(preview))),
+        ),
+        Work::Web(id, state, request) => Reply::Web(
+            id,
+            super::pair::execute(endpoint, state, target.can_manage, request)
+                .await
+                .ok(),
         ),
         Work::Refresh(gen_id, snapshot) => {
             let mut state = daemon::probe_service(endpoint).await;

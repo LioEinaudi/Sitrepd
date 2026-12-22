@@ -1,3 +1,4 @@
+use super::pair::{Pairing, Request, Response};
 use super::publish::{Form, Intent};
 use super::{
     actions::{Reply, Work},
@@ -224,6 +225,7 @@ pub enum Modal {
     Doctor,
     Confirm(ServiceAction),
     Search,
+    Web(Box<Pairing>),
     Form(Box<Form>),
     Running(&'static str),
 }
@@ -234,6 +236,8 @@ pub struct App {
     pub scroll: u16,
     pub quit: bool,
     pub revision: u64,
+    pub web_id: u64,
+    pub web_busy: bool,
     pub previewing: bool,
     pub due: Option<Instant>,
     pub modal: Modal,
@@ -310,6 +314,37 @@ impl App {
     pub fn receive(&mut self, reply: Reply) {
         match reply {
             Reply::Preview(..) | Reply::Finished(..) => unreachable!(),
+            Reply::Web(id, result) => {
+                self.web_busy = false;
+                if self.web_id != id {
+                    return;
+                }
+                let Modal::Web(pair) = &mut self.modal else {
+                    return;
+                };
+                match result {
+                    Some(Response::Opened(prior)) => {
+                        pair.previous = prior;
+                        pair.waiting = true;
+                    }
+                    Some(Response::Codes(codes)) => {
+                        if pair.codes(codes) {
+                            self.presented = false;
+                            self.scroll = 0;
+                        }
+                    }
+                    Some(Response::Hint(hint)) => pair.hint = Some(hint),
+                    Some(Response::Approved) => {
+                        self.dismiss();
+                        self.message = "Read-only browser access approved".into();
+                    }
+                    None => {
+                        self.dismiss();
+                        self.message =
+                            "Web request failed. Check the service and pairing code.".into();
+                    }
+                }
+            }
             Reply::Index(epoch, state, tasks, invalid) => {
                 self.refreshing = false;
                 if self.epoch != epoch {
@@ -318,7 +353,7 @@ impl App {
                 let reset = self.service.as_ref() != Some(&state);
                 if reset {
                     self.service = Some(state);
-                    if matches!(self.modal, Modal::Confirm(_)) {
+                    if matches!(self.modal, Modal::Confirm(_) | Modal::Web(_)) {
                         self.dismiss();
                     }
                     self.tree = Tree::default();
@@ -389,6 +424,25 @@ impl App {
         self.changed_task();
         self.dismiss();
         Some(Work::Manage(state, action))
+    }
+
+    pub fn poll_pair(&mut self) -> Option<Work> {
+        let Modal::Web(pair) = &self.modal else {
+            return None;
+        };
+        if !pair.waiting || pair.approving {
+            return None;
+        }
+        if Instant::now() >= pair.deadline {
+            self.dismiss();
+            self.message = "Pairing expired".into();
+            return None;
+        }
+        if self.web_busy {
+            return None;
+        }
+        self.web_busy = true;
+        Some(Work::Web(self.web_id, self.service.clone()?, Request::Poll))
     }
 
     fn preview_changed(&mut self) {
@@ -490,6 +544,33 @@ impl App {
             self.quit = true;
             return None;
         }
+        if let Modal::Web(pair) = &mut self.modal
+            && pair.waiting
+        {
+            if pair.approving {
+                return None;
+            }
+            match key {
+                Esc => self.dismiss(),
+                Up | Down | Char('j' | 'k') => {
+                    pair.select(matches!(key, Down | Char('j')));
+                    self.presented = false;
+                }
+                Enter if self.presented && Instant::now() < pair.deadline => {
+                    let code = pair.options.get(pair.chosen?)?.clone();
+                    // A pending poll can no longer change the confirmed choice.
+                    self.web_id += 1;
+                    pair.approving = true;
+                    return Some(Work::Web(
+                        self.web_id,
+                        self.service.clone()?,
+                        Request::Approve(code, pair.deadline),
+                    ));
+                }
+                _ => {}
+            }
+            return None;
+        }
         if let Modal::Running(stage) = &mut self.modal {
             if key == Esc {
                 *stage = "Cancelling…";
@@ -524,6 +605,29 @@ impl App {
                 self.want_doctor = true;
             }
             Char('r') => self.refresh(),
+            Char('o') if self.online() && !self.web_busy => {
+                let state = self.service.clone()?;
+                if !self.can_manage
+                    && matches!(
+                        state,
+                        ServiceState::Online {
+                            read_auth: true,
+                            ..
+                        }
+                    )
+                {
+                    self.message = "Read-only. Select --port and --data-dir to pair.".into();
+                    return None;
+                }
+                self.web_id += 1;
+                self.web_busy = true;
+                self.scroll = 0;
+                let pair = Pairing::new();
+                let task = self.tree.current().map(|t| t.id.clone());
+                let request = Request::Open(task, Arc::downgrade(&pair.active));
+                self.modal = Modal::Web(Box::new(pair));
+                return Some(Work::Web(self.web_id, state, request));
+            }
             Char('e' | 'v') => {
                 if self
                     .browser
