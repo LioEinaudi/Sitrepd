@@ -200,7 +200,7 @@ sitrepd doctor --port <port> --data-dir <dir>
 
 在每个已追踪仓库里运行 `sitrepd install-skill --project .` 和 `sitrepd init` 更新 Skill 与围栏指令。若原来全局安装了 Skill，只需执行一次 `sitrepd install-skill` 更新全局副本。重启宿主会话并刷新浏览器以加载新版适配器和界面。
 
-从 v0.4.0 升级后，以及每次重启服务或刷新页面后，每个只读标签页都需要重新配对。请在服务所在主机上核对新码，替换所有占位符，在 120 秒内自行运行 `sitrepd pair <CODE> --port <port> --data-dir <dir>`，不要将配对码发给模型。全新启动的 `--temp --demo --seed` 演示无需配对。
+从 v0.3.x 或 v0.4.0 升级后，以及每次重启服务或刷新页面后，每个只读标签页都需要重新配对。请在服务所在主机上核对新码，替换所有占位符，在 120 秒内自行运行 `sitrepd pair <CODE> --port <port> --data-dir <dir>`，不要将配对码发给模型。全新启动的 `--temp --demo --seed` 演示无需配对。
 
 - `GET /api/health` 为公开接口，仅返回 `ok`、`version`、`build`、`demo`、`auth_v`（`2`）和 `read_auth`。
 - `GET /api/health/full` 需要 `read.token` 或 `admin.token`，额外返回 `pid`、`port`、`data_dir`、`instance`、`started_at`、`privacy_policy` 和隐私元数据。

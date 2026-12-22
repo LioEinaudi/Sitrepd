@@ -19,14 +19,16 @@ Use the native `sitrepd` executable for Linux or macOS, or `sitrepd.exe` for Win
 | Run in the foreground | `sitrepd serve` | Keeps the terminal attached. Stop it with `Ctrl+C` in that terminal. |
 | Restart or stop a daemon | `sitrepd restart` or `sitrepd down` | Verifies the managed instance before stopping it. Neither command stops a foreground server. `restart` also starts the service when offline. |
 
-### Upgrading from v0.4.0
+<a name="upgrading-from-v040"></a>
+
+### Upgrading from v0.3.x or v0.4.0
 
 1. Stop writes and close host adapters. Press `Ctrl+C` for a foreground service. **For a managed v0.3.x daemon, run `sitrepd down --port <port> --data-dir <dir>` with the old binary before replacing it.** Substitute the active port and data directory. You can also stop v0.4.0 with its own binary. The newer CLI can use `down` or `restart` with legacy `write.token` only for a verified, private managed v0.4.0 instance.
 2. Wait for the process to exit and take a [cold backup](operations.md#cold-backup--restore). You can reuse SQLite schema v1 and existing workspace bindings. The new server ignores `write.token` and `sitrepd doctor` reports its presence.
 3. On Windows, check ownership and permissions on both the data directory and the workspace’s `.sitrepd`. Use `icacls` to remove excess inherited permissions only on trusted directories. If a directory was shared or tokens were exposed, restore a trusted cold backup of `sitrepd.sqlite` and its companions into a new private directory, recreate the workspace settings and keep old tokens out. Follow the [Windows upgrade steps](operations.md#windows-upgrade).
 4. Install the new binary. Run `sitrepd up` for a managed daemon or `sitrepd serve` in the foreground. Check `sitrepd status` and `sitrepd doctor`. Pass the chosen `--port` and `--data-dir` consistently. Both `up` and `status` display the `version` and `build` reported by `/api/health/full`. The native `build` is a 12-character lowercase hexadecimal SHA-256 fingerprint embedded at compile time. A missing or mismatched value triggers a restart hint.
 5. Update the MCP launch command below, run `sitrepd install-skill --project .` and refresh existing instruction blocks with `sitrepd init` in each tracked repository. Start a new host session and refresh any open canvas.
-6. After upgrading from v0.4.0 and after each restart or reload, pair each read-only tab once. On the daemon host, replace all placeholders and run `sitrepd pair <CODE> --port <port> --data-dir <dir>` yourself within 120 seconds using the matching browser code. Keep the code out of model prompts. Fresh `--temp --demo --seed` runs skip pairing.
+6. After upgrading from v0.3.x or v0.4.0 and after each restart or reload, pair each read-only tab once. On the daemon host, replace all placeholders and run `sitrepd pair <CODE> --port <port> --data-dir <dir>` yourself within 120 seconds using the matching browser code. Keep the code out of model prompts. Fresh `--temp --demo --seed` runs skip pairing.
 
 ### Desktop and SSH access
 

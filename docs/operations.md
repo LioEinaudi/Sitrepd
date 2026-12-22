@@ -200,7 +200,7 @@ Verify task history and reapply privacy settings. If the data directory moved, u
 
 In each tracked repository, run `sitrepd install-skill --project .` and `sitrepd init` to refresh the Skill and fenced instructions. If you installed the Skill globally, update it once with `sitrepd install-skill` instead. Restart the host session and refresh the browser to load the new adapter and UI.
 
-After upgrading from v0.4.0 and after each restart or reload, pair each read-only tab once. On the daemon host, replace all placeholders and run `sitrepd pair <CODE> --port <port> --data-dir <dir>` yourself within 120 seconds using the matching browser code. Keep the code out of model prompts. Fresh `--temp --demo --seed` runs skip pairing.
+After upgrading from v0.3.x or v0.4.0 and after each restart or reload, pair each read-only tab once. On the daemon host, replace all placeholders and run `sitrepd pair <CODE> --port <port> --data-dir <dir>` yourself within 120 seconds using the matching browser code. Keep the code out of model prompts. Fresh `--temp --demo --seed` runs skip pairing.
 
 - `GET /api/health` is public and returns only `ok`, `version`, `build`, `demo`, `auth_v` (`2`) and `read_auth`.
 - `GET /api/health/full` requires `read.token` or `admin.token` and adds `pid`, `port`, `data_dir`, `instance`, `started_at`, `privacy_policy` and privacy metadata.

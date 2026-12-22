@@ -19,14 +19,16 @@ Linux 和 macOS 使用原生可执行文件 `sitrepd`，Windows 使用 `sitrepd.
 | 前台运行 | `sitrepd serve` | 占用当前终端，在该终端按 `Ctrl+C` 停止。 |
 | 重启或停止托管服务 | `sitrepd restart` 或 `sitrepd down` | 核验托管实例身份后才会停止服务。两条命令都不会停止前台服务。离线时 `restart` 直接启动服务。 |
 
-### 从 v0.4.0 升级
+<a name="从-v040-升级"></a>
+
+### 从 v0.3.x 或 v0.4.0 升级
 
 1. 先暂停写入并关闭宿主适配器。前台服务按 `Ctrl+C` 退出。**受管的 v0.3.x 服务必须在替换程序前用旧版执行 `sitrepd down --port <port> --data-dir <dir>`**。将占位符替换为实际端口和数据目录。v0.4.0 也可用旧版停服。新版 `down` 或 `restart` 只能通过私有目录中的旧版 `write.token` 关闭身份匹配的受管 v0.4.0 实例。
 2. 等待进程完全退出，做好[冷备](./operations.md#停机备份与恢复)。可以沿用 SQLite v1 数据库和工作区绑定。新版服务端不接受遗留的 `write.token`，`sitrepd doctor` 会报告其存在。
 3. Windows 用户请检查数据目录和工作区 `.sitrepd` 的所有者与访问权限。若可信目录仅有多余的继承权限，可用 `icacls` 收紧权限。若目录曾共享或令牌可能已暴露，请将可信的 `sitrepd.sqlite` 冷备份及配套文件恢复到新私有目录，重新配置工作区，切勿沿用旧令牌。详见 [Windows 升级步骤](./operations.md#windows-upgrade)。
 4. 安装新版本，用 `sitrepd up` 启动托管服务，或用 `sitrepd serve` 在前台运行。用 `sitrepd status` 和 `sitrepd doctor` 核对结果。所有命令都要使用选定的 `--port` 和 `--data-dir`。`up` 和 `status` 都会显示 `/api/health/full` 返回的版本 `version` 和构建指纹 `build`。原生版本在编译时嵌入 SHA-256 指纹，取前 12 位小写十六进制字符。任一值缺失或与 CLI 不匹配时会提示重启。
 5. 按下文更新 MCP 启动命令，执行 `sitrepd install-skill --project .`，并在各个已追踪的仓库中用 `sitrepd init` 刷新已有围栏指令。然后重开宿主会话，刷新已打开的画布。
-6. 从 v0.4.0 升级后，以及每次重启服务或刷新页面后，每个只读标签页都需要重新配对。请在服务所在主机上核对新码，替换所有占位符，在 120 秒内自行运行 `sitrepd pair <CODE> --port <port> --data-dir <dir>`，不要将配对码发给模型。全新启动的 `--temp --demo --seed` 演示无需配对。
+6. 从 v0.3.x 或 v0.4.0 升级后，以及每次重启服务或刷新页面后，每个只读标签页都需要重新配对。请在服务所在主机上核对新码，替换所有占位符，在 120 秒内自行运行 `sitrepd pair <CODE> --port <port> --data-dir <dir>`，不要将配对码发给模型。全新启动的 `--temp --demo --seed` 演示无需配对。
 
 ### 桌面和 SSH 访问
 
