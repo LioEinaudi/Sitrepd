@@ -126,6 +126,16 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 Replace `user@host` with your SSH target and open `http://127.0.0.1:4317/` locally. If you use a custom port, update **both** the local and remote ports in the tunnel command because the server validates the port in the HTTP `Host` header. Only SSH needs to be reachable from your machine.
 
+### Managing the service from the terminal
+
+Opening the terminal interface never starts a service automatically. Endpoint resolution follows `doctor`, and pressing `d` opens a read-only view of doctor and project configuration while `r` refreshes live state.
+
+When the workspace selects a different service from the one resolved using flags, environment variables and defaults, the terminal interface stays read-only. To manage a service from the terminal, pass both a trusted `--port` and `--data-dir`. Unverified endpoints disable administrative actions. Press `s` to start an offline service. Stopping with `x` and restarting with uppercase `R` apply only to managed services and require verifying the displayed endpoint before pressing `Enter` to confirm.
+
+Outside preview, pressing `o` opens the loopback Web canvas. On an authenticated desktop session, the terminal shows only newly issued browser pairing codes for up to 120 seconds and never approves codes automatically. If several codes appear, select one with arrow keys, compare it visually, and press `Enter` only if the code matches your browser to grant read-only access. Seeded anonymous demo sessions require no pairing. Over SSH, the interface displays a port-forwarding hint and instructs running `sitrepd pair CODE` on the service host.
+
+Press `q` or `Ctrl+C` to quit the terminal interface without stopping the background daemon, and press `Esc` to cancel prompts or return to the previous view.
+
 ## Upgrading & Restarting the Daemon
 
 Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace bindings. Stop a foreground daemon with `Ctrl+C`, or run `sitrepd down` or `sitrepd restart` with the same `--port` and `--data-dir` to shut down a verified managed v0.4.0 instance with legacy `write.token`. The CLI waits for the listener and SQLite lock to be released. After a restart, verify with `sitrepd status` and `sitrepd doctor`. `write.token` stays untouched, `sitrepd doctor` reports it, and the new server never accepts it.

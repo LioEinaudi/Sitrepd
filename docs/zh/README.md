@@ -150,6 +150,10 @@ sitrepd serve --temp --demo --seed
 
 按 `Ctrl+C` 退出。如需体验逐批回放、静默提醒与断线重连，见[分批演练](./demo.md)。
 
+### 3. 在终端浏览任务
+
+在交互式终端中无参数运行 `sitrepd` 会打开原生键盘界面，方便直接浏览项目、任务与执行节点，且不会自动启动后台服务。也可以显式运行 `sitrepd tui`。按 `?` 查看快捷键，按 `q` 或 `Ctrl+C` 退出界面且不影响运行中的服务。如需在前台运行服务端，可使用 `sitrepd serve`、传入服务端参数，或重定向标准输入或输出。
+
 ## 支持的 Agent
 
 **Claude Code**、**Codex CLI** 和 **Antigravity（`agy`）** 均可通过原生 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。Antigravity 建议使用 `--actor agy`，通过 MCP 上报时将 `actor` 设为 `agy`。
