@@ -79,6 +79,25 @@ test('standalone method replay keeps both paths and counts only the accepted res
   for (const [i, report] of reports.entries()) assert.partialDeepStrictEqual(full.events[i], report);
 });
 
+test('unadopted polls under a method cannot displace measured progress in compact recent', async t => {
+  const { add, resume } = await fixture(t);
+  const recent = async (n: number) => {
+    const brief = JSON.parse(await resume('--compact', '--recent', String(n), '--json'));
+    return brief.recent.map((row: { event_id: string }) => row.event_id);
+  };
+  await add('progress', 'measured', 'Tests passed', { detail: 'Measured result' });
+  await add('problem', 'issue', 'Unexpected response');
+  await add('method', 'probe', 'Check CI', { parent_id: 'issue' });
+  const parent = { parent_id: 'probe' };
+  for (let i = 1; i <= 12; i++) await add('progress', 'ci' + i, 'Waiting for CI #' + i, parent);
+  assert.deepEqual(await recent(1), ['measured']);
+  await add('progress', 'raw', '{"status":"pending"}', parent);
+  assert.deepEqual(await recent(1), ['measured']);
+  assert.deepEqual(await recent(5), ['measured']);
+  await add('progress', 'real', 'Verified', { ...parent, outcome: 'adopted' });
+  assert.deepEqual(await recent(1), ['real']);
+});
+
 test('compact shows arriving branch work while the answer command still targets the original ask', async t => {
   const { add, invoke, resume } = await fixture(t);
   await add('progress', 'dispatch', '派发链接检查', { detail: '并行校验站内链接' });

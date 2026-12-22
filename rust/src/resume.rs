@@ -343,8 +343,11 @@ fn recent_indices(milestones: &[&Value], limit: usize, pending_seq: Option<u64>)
         let json = raw_json(text);
         // Details and files distinguish observations within recent history.
         // They never protect a poll run or promote a row into the core budget.
+        // History excludes unadopted child progress before ranking. A
+        // parent link alone cannot turn a poll into an accepted result.
+        let adopted_result = event["parent_id"].is_string() && event["outcome"] == "adopted";
         if event["type"] != "progress"
-            || event["parent_id"].is_string()
+            || adopted_result
             || (run.len() == 1
                 && (event["detail"].is_string() || !array(&event["files"]).is_empty())
                 && !(json && json_poll(text)))
