@@ -5,10 +5,11 @@ import { NODE_KINDS, type NodeKind } from '../web/projection.js';
 
 const key = 'sitrepd:node-kinds';
 
-function browser(t: TestContext) {
+function browser(t: TestContext, initial?: string) {
   const tab = new EventTarget();
   const notice = { hidden: true };
   const data = new Map<string, string>();
+  if (initial !== undefined) data.set(key, initial);
   const storage = {
     blocked: false,
     getItem(name: string) {
@@ -37,13 +38,15 @@ function browser(t: TestContext) {
 }
 
 test('node visibility rejects the entire invalid preference and defaults to all visible', t => {
-  const { data, sync, visible } = browser(t);
+  const { data, save, sync, visible } = browser(t, '{"v":1,"hidden":["start","invalid"]}');
   assert.deepEqual(visible(), NODE_KINDS);
   for (const value of [
     '{', 'null', '1', '[]', '{}', '{"v":1}', '{"v":"1","hidden":["start"]}', '{"v":2,"hidden":["start"]}',
     '{"v":1,"hidden":"start"}', '{"v":1,"hidden":["start","start"]}', '{"v":1,"hidden":["start","new"]}',
     '{"v":1,"hidden":["start",null]}', '{"v":1,"hidden":["start",1]}', '{"v":1,"hidden":["start"],"task":"x"}',
   ]) {
+    save(new Set(['start']));
+    assert.deepEqual(visible(), ['start']);
     data.set(key, value);
     sync();
     assert.deepEqual(visible(), NODE_KINDS, value);
