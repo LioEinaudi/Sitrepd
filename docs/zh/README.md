@@ -71,6 +71,8 @@ Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面。开发者与 
 
 安装脚本会对照 `SHA256SUMS.txt` 校验下载的压缩包。预编译版本覆盖 macOS（Apple Silicon 和 Intel）、Linux（`x86_64` 和 ARM64）与 Windows（`x86_64`）。
 
+Linux GNU 的 `x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。安装前请运行 `LC_ALL=C getconf GNU_LIBC_VERSION` 检查版本。旧版系统请参阅 [Linux 兼容性说明和源码构建步骤](operations.md#linux-gnu)。
+
 以下命令固定安装 `v0.5.0`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
 
 #### 固定版本安装脚本
@@ -118,14 +120,16 @@ Get-Content install.ps1
 
 如需在解压前验证构建来源，请安装 GitHub CLI（`gh`），并取消 `gh attestation verify` 一行的注释。
 
-也可用 Homebrew 安装，或在源码目录构建。构建需要 Node.js 22.19+、稳定版 Rust 和 C 编译器。
+也可以用 Homebrew 安装。
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
 
+从全新检出的源码构建时，请使用兼容本机的 Node.js 22.19+、npm、稳定版 Rust 和 C 编译器。先生成前端资源，再编译二进制文件。
+
 ```sh
-npm ci && npm run build
+npm ci && npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml
 ```
 
 编译产物位于 `rust/target/release/sitrepd`（Windows 为 `sitrepd.exe`）。

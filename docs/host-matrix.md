@@ -8,6 +8,8 @@ See [host setup][hosts-en] for Claude Code, Codex CLI and Antigravity (`agy`) ex
 
 ## Quick Start for Generic Hosts
 
+Prebuilt Linux GNU binaries require **glibc >= 2.39** on both `x86_64` and ARM64. Check with `LC_ALL=C getconf GNU_LIBC_VERSION` before installing. For older hosts, see the [Linux compatibility notes and source build steps](operations.md#linux-gnu).
+
 Run these commands in a trusted project directory after ensuring the `sitrepd` binary is on your host `PATH`.
 
 ```bash

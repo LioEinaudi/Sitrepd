@@ -8,6 +8,14 @@ This guide covers managed daemon operations, remote SSH access, upgrades, local 
 
 The commands below install `v0.5.0`. If you are upgrading, [stop the service and back up your data](hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
 
+### Linux GNU
+
+Prebuilt `x86_64` and ARM64 binaries require **glibc >= 2.39**. Ubuntu 24.04+, Debian 13+ and Fedora 40+ meet this minimum. Check the service host with `LC_ALL=C getconf GNU_LIBC_VERSION`. This checkout’s `install.sh` stops before downloading anything if glibc is too old, missing or unrecognized. The pinned `v0.5.0` script below predates that check.
+
+The `v0.5.0` `x86_64` binary has a weak dependency on `GLIBC_2.39`. On glibc 2.35–2.38 the loader may warn even when the command succeeds, as observed on Debian 12 (2.36). Below 2.35, missing required versions can prevent startup. Debian 11 (2.31) cannot load the binary because it lacks `GLIBC_2.32` through `GLIBC_2.34`. Version 2.34 itself is untested and unsupported.
+
+If the host uses an older glibc or a different libc such as musl, [build from source](#build-from-source) with a compatible toolchain.
+
 ### Pinned installer scripts
 
 Download and inspect the pinned script before running it.
@@ -49,14 +57,18 @@ Manual release download and checksum verification in a fresh directory (Linux `x
 
 To verify build provenance before extraction, install the GitHub CLI (`gh`) and uncomment the `gh attestation verify` line.
 
-Alternatively, install via Homebrew or build from a checkout with Node.js 22.19+, stable Rust and a C compiler.
+Homebrew is another installation option.
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
 
+### Build from source
+
+To build from a clean checkout, use a compatible local toolchain with Node.js 22.19+, npm, stable Rust and a C compiler. Generate the web assets before compiling the binary.
+
 ```sh
-npm ci && npm run build
+npm ci && npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml
 ```
 
 The built binary is at `rust/target/release/sitrepd` (`sitrepd.exe` on Windows).
@@ -151,6 +163,13 @@ Sitrepd runs on `127.0.0.1` as a single-account local daemon. Under the data dir
 Three default credentials separate local authority. `read.token` reads `/api/tasks`, `/api/tasks/{id}` and `/api/health/full`. `report.token` posts to `/api/events`. `admin.token` manages shutdown, web pairing approval or revocation and privacy policy updates. Clients verify `GET /api/auth/proof` on the same direct HTTP/1.1 connection before sending credentials. Approval also requires proof of Read access.
 
 On desktop, run `sitrepd open`, confirm the browser code matches the terminal, and press Enter. Over SSH or noninteractive shells, forward the same loopback port, open the URL, and run `sitrepd pair <CODE>` on the host within 120 seconds. Sessions last up to 12 hours or until daemon restart, and reload requires pairing.
+
+The copied command includes a non-default port and keeps the host path private. If you started Sitrepd with `--data-dir`, append that same directory on the service host. In this example, open the service URL after `up`, then replace `CODE` with the code shown in the browser and run `pair` within 120 seconds.
+
+```sh
+sitrepd up --port 5400 --data-dir "$HOME/sitrepd-data"
+sitrepd pair CODE --port 5400 --data-dir "$HOME/sitrepd-data"
+```
 
 Each read requires both an `HttpOnly` cookie and `X-Sitrepd-Tab` held in tab memory. Pair each tab separately. Locking the canvas signs out all tabs sharing that cookie. Only a fresh `serve --temp --demo --seed` allows anonymous reads after seeding and rejects further event writes. `--demo` alone still requires authentication.
 

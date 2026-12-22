@@ -8,6 +8,14 @@
 
 以下命令固定安装 `v0.5.0`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
 
+### Linux GNU
+
+`x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。Ubuntu 24.04+、Debian 13+ 和 Fedora 40+ 满足这一要求。在服务主机上运行 `LC_ALL=C getconf GNU_LIBC_VERSION` 可检查版本。当前源码中的 `install.sh` 遇到 glibc 版本过低、缺失或无法识别时，会在下载前退出。下方固定到 `v0.5.0` 的脚本尚无此项检查。
+
+`v0.5.0` 的 `x86_64` 二进制文件对 `GLIBC_2.39` 有弱依赖。在 glibc 2.35–2.38 上，即使命令成功，加载器也可能发出警告。Debian 12（2.36）已复现该现象。低于 2.35 时，缺少必需的符号版本可能导致启动失败。Debian 11（2.31）缺少 `GLIBC_2.32` 至 `GLIBC_2.34`，因此无法加载该文件。2.34 本身未经测试，也不在支持范围内。
+
+如果主机使用旧版 glibc 或 musl 等其他 C 库，请使用兼容本机的工具链[从源码构建](#从源码构建)。
+
 ### 固定版本安装脚本
 
 先下载并检查脚本内容，再执行安装。
@@ -49,14 +57,18 @@ Get-Content install.ps1
 
 如需在解压前验证构建来源，请安装 GitHub CLI（`gh`），并取消 `gh attestation verify` 一行的注释。
 
-也可用 Homebrew 安装，或在源码目录构建。构建需要 Node.js 22.19+、稳定版 Rust 和 C 编译器。
+也可以用 Homebrew 安装。
 
 ```sh
 brew install LioEinaudi/tap/sitrepd
 ```
 
+### 从源码构建
+
+从全新检出的源码构建时，请使用兼容本机的 Node.js 22.19+、npm、稳定版 Rust 和 C 编译器。先生成前端资源，再编译二进制文件。
+
 ```sh
-npm ci && npm run build
+npm ci && npm run build:web && cargo build --release --locked --manifest-path rust/Cargo.toml
 ```
 
 构建产物位于 `rust/target/release/sitrepd`（Windows 为 `sitrepd.exe`）。
@@ -151,6 +163,13 @@ Sitrepd 作为单账户本地守护进程运行在 `127.0.0.1`。数据目录在
 每种操作使用独立凭据。`read.token` 读取 `/api/tasks`、`/api/tasks/{id}` 和 `/api/health/full`。`report.token` 仅可向 `/api/events` 提交事件。`admin.token` 管理关闭服务、Web 配对审批与吊销以及隐私策略更新。客户端会在同一条直连 HTTP/1.1 连接上验证 `GET /api/auth/proof` 后再发送凭证。 批准配对还需要 `read.token` 的证明。
 
 桌面端运行 `sitrepd open`，确认浏览器配对码与终端一致后再按 Enter。SSH 或非交互环境下，先转发相同本地回环端口并打开链接，再在服务主机上于 120 秒内执行 `sitrepd pair <CODE>`。会话最长持续 12 小时或在守护进程重启后失效，刷新页面需重新配对。
+
+复制的命令会带上非默认端口，不会显示主机路径。如果启动时指定了 `--data-dir`，请在服务主机上追加相同的目录参数。在下面的示例中，执行 `up` 后打开服务链接，将 `CODE` 换成浏览器显示的配对码，并在 120 秒内执行 `pair`。
+
+```sh
+sitrepd up --port 5400 --data-dir "$HOME/sitrepd-data"
+sitrepd pair CODE --port 5400 --data-dir "$HOME/sitrepd-data"
+```
 
 浏览器用 `HttpOnly` 会话 Cookie 和仅存于标签页内存的 `X-Sitrepd-Tab` 共同读取数据。各标签页需分别配对。锁定画布会让共享该 Cookie 的所有标签页退出登录。只有全新的 `serve --temp --demo --seed` 在示例加载完成后允许匿名读取，随后拒绝事件写入。单独的 `--demo` 仍需认证。
 
