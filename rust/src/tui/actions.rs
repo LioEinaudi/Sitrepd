@@ -212,9 +212,7 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
             })
         }
         Work::Manage(expected, action) => Reply::Managed(
-            target.can_manage
-                && daemon::probe_service(endpoint).await == expected
-                && daemon::manage(endpoint, action).await.is_ok(),
+            target.can_manage && daemon::manage(endpoint, expected, action).await.is_ok(),
         ),
     }
 }

@@ -180,15 +180,35 @@ async fn restart_preserves_history_and_rejects_mismatched_owner_or_service() {
     assert!(!other.command("up").output().unwrap().status.success());
     assert!(!other.dir.path().join("report.token").exists());
     assert_eq!(f.get(&http, "health/full").await, health);
-    f.run("restart", &["--stale-seconds", "9"]);
-    assert_ne!(
-        f.get(&http, "health/full").await["instance"],
-        health["instance"]
+    let confirmed = health["instance"].as_str().unwrap();
+    f.run(
+        "restart",
+        &["--stale-seconds", "9", "--expect-instance", confirmed],
     );
+    let replacement = f.get(&http, "health/full").await;
+    assert_ne!(replacement["instance"], confirmed);
+    // A concurrent restart after TUI confirmation must invalidate the child action.
+    for action in ["down", "restart"] {
+        for pin in [confirmed, "invalid"] {
+            let out = f
+                .command(action)
+                .args(["--expect-instance", pin])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert_eq!(f.get(&http, "health/full").await, replacement);
+        }
+    }
     assert_eq!(f.get(&http, "tasks").await["stale_seconds"], 9);
     assert_eq!(f.get(&http, "tasks/before").await["version"], 1);
     assert!(fs::read_to_string(dir.join("report.token")).unwrap() == token);
-    f.run("down", &[]);
+    f.run(
+        "down",
+        &[
+            "--expect-instance",
+            replacement["instance"].as_str().unwrap(),
+        ],
+    );
     assert!(!owner_path.exists());
     assert!(!dir.join("sitrepd.sqlite-wal").exists());
     assert!(!dir.join("sitrepd.sqlite-shm").exists());
