@@ -176,7 +176,7 @@ sitrepd visualize --task my-task --subtree '@e11' --agent codex --format html --
 ```text
 sitrepd enable [--workspace <dir>] [--project <name>] [--privacy <level>] [--port <port>] [--data-dir <dir>] [--agents] [--claude] [--agy] [--generic] [--hooks] [--dry-run] [--force]
 sitrepd disable [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--remove-hooks] [--dry-run] [--force]
-sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] --json
+sitrepd begin "<goal>" --next "<step>" --actor <name> [--intent auto|continue|follow-up|new|parallel] [--project <name>] [--subtopic <stage>] [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--request-id <id>] [--expect-task <id>] [--open|--no-open] [--json]
 sitrepd hook <session-start|resume|compact|stop> [--workspace <dir>] [--managed-v1]
 sitrepd hook session-start --host agy --workspace .. --managed-v1
 sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
@@ -194,7 +194,7 @@ sitrepd doctor [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
 
 `sitrepd disable` 会检查显式传入的端点，将 `enabled` 设为 `false`，移除 `.sitrepd/current.json` 并使 Hook 保持静默，同时保留规则、服务与 SQLite 历史。加 `--remove-hooks` 可一并移除托管的 Hook。可执行 `sitrepd enable` 重新开启追踪。手动 `start` 和 `use` 仍可绑定任务，但不会开启项目追踪，`untrack` 仅移除绑定。
 
-`sitrepd begin --prompt` 始终按顺序读取执行者、目标与下一步三行内容，不能同时传入目标文本、`--actor` 或 `--next`。`begin` 默认采用 `--intent auto`，仅在需要创建任务或校验绑定时按需启动服务，从检查绑定到写入指针，全程持有工作区独占锁。`begin`、`status` 与 `doctor` 按选项逐项解析端点，优先级为 CLI 参数 > `.sitrepd/config.json` > 环境变量 > `.sitrepd/current.json` 绑定 > 默认值。
+即使省略 `--json`，`begin` 仍会输出 JSON。`sitrepd begin --prompt` 始终按顺序读取执行者、目标与下一步三行内容，不能同时传入目标文本、`--actor` 或 `--next`。`begin` 默认采用 `--intent auto`，仅在需要创建任务或校验绑定时按需启动服务，从检查绑定到写入指针，全程持有工作区独占锁。`begin`、`status` 与 `doctor` 按选项逐项解析端点，优先级为 CLI 参数 > `.sitrepd/config.json` > 环境变量 > `.sitrepd/current.json` 绑定 > 默认值。
 
 `begin` 返回 JSON，`v` 固定为 `1`，包含 `action`、`task_id`、`status`、`bound`、`handoff`、`commands` 与 `diagnostic`。上报前先检查 `action`。有交接信息时，`handoff` 内嵌精简摘要。对于 `running` 任务，除 `requires_terminal` 和 `needs_intent` 外，顶层另有 `reporting_hint` 提示如何上报。
 
@@ -267,6 +267,17 @@ sitrepd session locate --task audit --event e1 --json
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关。 |
 | `--task` | `SITREPD_TASK` | `start` 接受 `--task` 但忽略环境变量。后续上报时 `--task` 优先于该变量。`resume` 和 `brief` 使用位置 ID，不接受 `--task`。只有 CLI 会读取此变量。 |
 | `--auto-start`（`sitrepd mcp`） | `SITREPD_AUTO_START` | 默认关闭。传入该选项或将环境变量设为 `1`，允许 `begin_task`、`report_update` 和 `report_event` 按需启动服务。列出工具和读取任务都不会启动服务。 |
+| `--session-trace`（`serve`、`up`、`restart`） | `SITREPD_SESSION_TRACE` | 设为 `1` 允许服务端追踪会话。工作区另用 `enable --session-trace` 开启。`--seed` 禁用追踪与查询。 |
+| `--allow-session-query`（`serve`、`up`、`restart`） | `SITREPD_ALLOW_SESSION_QUERY` | 设为 `1` 允许服务端查询会话。须先开启追踪，工作区也须单独授权。 |
+| `--no-session-trace`（`enable`） | — | 独立的工作区选项，禁用会话追踪 |
+| `--no-allow-session-query`（`enable`） | — | 独立的工作区选项，禁用会话查询 |
+| `--enable-session-tools`（`mcp`） | `SITREPD_ENABLE_SESSION_TOOLS` | 设为 `1` 为 `mcp` 增加只读工具 `locate_session` 与 `query_session`，不授予额外权限 |
+| `--agent claude`（`visualize`） | `SITREPD_CLAUDE_VISUALIZER_SHA256` | 指定受信任的 Claude 原生可执行文件的 SHA-256。 |
+| `--agent generic --command <absolute-path>`（`visualize`） | `SITREPD_VISUALIZER_SHA256` | 指定原生可执行文件的绝对路径及其 SHA-256。 |
+| `--agent codex`、`--agent agy`（`visualize`） | — | 仅支持预览模式 |
+| `--timeout`（`visualize`） | — | 可视化超时时间，范围 1 至 600 秒，默认 180 秒 |
+| `--expect-instance <uuid>`（`down`、`restart`） | — | TUI 传入已确认的实例 UUID。使用此参数时，目标离线、为旧版或已被替换都会使命令失败。 |
+| `--native-session-id` | `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID` | 省略时，只从 `--session-host` 指定的宿主读取会话 ID。 |
 
 ## 工作区指针、项目建树与解析规则
 

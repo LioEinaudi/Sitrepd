@@ -126,6 +126,10 @@ Homebrew is another installation option.
 brew install LioEinaudi/tap/sitrepd
 ```
 
+<a name="build-from-source"></a>
+
+#### Build from source
+
 To build from a clean checkout, use a compatible local toolchain with Node.js 22.19+, npm, stable Rust and a C compiler. Generate the web assets before compiling the binary.
 
 ```sh

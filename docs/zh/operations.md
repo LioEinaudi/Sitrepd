@@ -150,18 +150,57 @@ ssh -N -L 127.0.0.1:4317:127.0.0.1:4317 user@host
 
 ## 升级与重启后台服务
 
-从 v0.4.0 升级会复用原有数据目录、SQLite v1 架构和工作区绑定。前台进程请用 `Ctrl+C` 手动停止，受管守护进程请使用相同 `--port` 和 `--data-dir` 执行 `sitrepd down` 或 `sitrepd restart`，以便通过旧版 `write.token` 关闭经校验的 v0.4.0 实例。CLI 会等待端口与 SQLite 锁释放。重启后运行 `sitrepd status` 和 `sitrepd doctor` 检查状态。`write.token` 会保留在磁盘并由 `sitrepd doctor` 报告，新服务端不会接受它。
+从 v0.3.x 或 v0.4.0 升级到 v0.5+ 时，先暂停写入并关闭宿主适配器。
 
-迁移前请先[停机备份](#停机备份与恢复)。只有健康信息与私有 `daemon.json` 中的 PID、端口、数据目录和启动时间全部一致，CLI 才会向旧实例发送关闭请求。
+- 前台服务按 `Ctrl+C` 退出。受管的 v0.3.x 服务须在替换前用旧版程序执行 `sitrepd down --port <port> --data-dir <dir>`。请将占位符替换为实际端口和目录。
+- v0.4.0 也可用旧版停服。新版 `down` 或 `restart` 仅在 PID、端口、目录和启动时间都与私有 `daemon.json` 匹配时，才会使用旧版 `write.token` 关闭受管 v0.4.0 实例。CLI 会等待端口与 SQLite 锁释放。
+- 确认进程退出后做好[停机备份](#停机备份与恢复)。SQLite v1 架构未变。原地升级会保留 `write.token`，`sitrepd doctor` 会报告其存在，新服务端不会接受它。
 
-重新运行固定版本安装脚本（`install.sh` / `install.ps1`）、执行 `brew upgrade sitrepd` 或手动替换新版压缩包，并将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md#准备-mcp-适配器)。托管服务如使用自定义端口或目录，重启和查询时沿用相同的 `--port` 与 `--data-dir`：
+<a name="windows-upgrade"></a>
 
-```sh
-sitrepd restart
-sitrepd status
+### Windows 升级
+
+分别检查数据目录和工作区的 `.sitrepd`。所有者须为当前用户或提权时的默认所有者 `Administrators`，DACL 仅可授权当前用户、`SYSTEM` 和 `Administrators`。在 PowerShell 中将 `$dir` 设为待检查目录的完整路径，先查看所有者和访问控制项，尤其留意标有 `(I)` 的继承项。
+
+```powershell
+(Get-Acl -LiteralPath $dir).Owner
+icacls $dir
 ```
 
+只有当目录所有者正确、内容可信、凭据未暴露且问题仅为多余的继承权限时，才可对该目录执行以下命令。
+
+```powershell
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls $dir /grant:r "*${sid}:(OI)(CI)F" /inheritance:r
+icacls $dir
+```
+
+[`icacls`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) 为当前用户授予完全控制权，并禁用继承、移除继承项。其他账户的显式授权仍会保留，请复查目录及子项。切勿对整个用户主目录或仓库执行此操作。
+
+#### 冷恢复至全新私有目录
+
+如果原有目录不安全、处于共享位置或包含不受信任的文件，请采用此方案。
+
+1. 在 Git 仓库之外新建一个空的私有目录，并仅将可信的离线备份冷恢复至该目录。
+2. 复制 `sitrepd.sqlite` 及对应的 `-wal`、`-shm`、`-journal` 文件（如存在）。如果启用了会话关联，一并复制同一快照中的 `session-links.sqlite` 及其配套文件。
+3. 切勿复制令牌、outbox 文件、守护进程元数据或旧 ACL。Sitrepd 会在启动时自动生成新的作用域凭据。
+4. 若工作区的 `.sitrepd` 也不可信，请在干净的私有目录中重新配置工作区，切勿复用可疑文件或链接。
+
+### 启动与核验
+
+重新运行固定版本安装脚本（`install.sh` / `install.ps1`）、执行 `brew upgrade sitrepd` 或手动替换新版压缩包，并将原来通过 Node 启动 MCP 的宿主改为[直接调用原生程序](./hosts.md#准备-mcp-适配器)。将占位符换成服务端口和选定的数据目录，所有命令保持一致。
+
+```sh
+sitrepd up --port <port> --data-dir <dir>
+sitrepd status --port <port> --data-dir <dir>
+sitrepd doctor --port <port> --data-dir <dir>
+```
+
+核验任务历史，重新应用隐私设置。若移动了数据目录，请在恢复写入前更新宿主配置和工作区绑定。
+
 在每个已追踪仓库里运行 `sitrepd install-skill --project .` 和 `sitrepd init` 更新 Skill 与围栏指令。若原来全局安装了 Skill，只需执行一次 `sitrepd install-skill` 更新全局副本。重启宿主会话并刷新浏览器以加载新版适配器和界面。
+
+从 v0.4.0 升级后，以及每次重启服务或刷新页面后，每个只读标签页都需要重新配对。请在服务所在主机上核对新码，替换所有占位符，在 120 秒内自行运行 `sitrepd pair <CODE> --port <port> --data-dir <dir>`，不要将配对码发给模型。全新启动的 `--temp --demo --seed` 演示无需配对。
 
 - `GET /api/health` 为公开接口，仅返回 `ok`、`version`、`build`、`demo`、`auth_v`（`2`）和 `read_auth`。
 - `GET /api/health/full` 需要 `read.token` 或 `admin.token`，额外返回 `pid`、`port`、`data_dir`、`instance`、`started_at`、`privacy_policy` 和隐私元数据。

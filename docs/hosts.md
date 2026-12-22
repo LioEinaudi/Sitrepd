@@ -21,12 +21,12 @@ Use the native `sitrepd` executable for Linux or macOS, or `sitrepd.exe` for Win
 
 ### Upgrading from v0.4.0
 
-Upgrading from v0.4.0 reuses the data directory, SQLite schema v1 and workspace bindings. Stop a foreground daemon with `Ctrl+C`, or run `sitrepd down` or `sitrepd restart` with the same `--port` and `--data-dir` to shut down a verified managed v0.4.0 instance with legacy `write.token`. After restart, verify with `sitrepd status` and `sitrepd doctor`. `write.token` stays untouched, `sitrepd doctor` reports it, and the new server never accepts it.
-
-1. Stop writes, shut down the service, and make a [cold backup](operations.md#cold-backup--restore). Close the host’s adapter processes before replacing the executable.
-2. Install the new binary. Run `sitrepd restart` to launch the managed service or `sitrepd serve` to stay in the foreground.
-3. Check `sitrepd status`. Both `up` and `status` display the `version` and `build` reported by `/api/health/full`. The native `build` is a 12-character lowercase hexadecimal SHA-256 fingerprint embedded at compile time. A missing or mismatched value triggers a restart hint.
-4. Update the MCP launch command below, run `sitrepd install-skill --project .` and refresh existing instruction blocks with `sitrepd init` in each tracked repository. Start a new host session and refresh any open canvas.
+1. Stop writes and close host adapters. Press `Ctrl+C` for a foreground service. **For a managed v0.3.x daemon, run `sitrepd down --port <port> --data-dir <dir>` with the old binary before replacing it.** Substitute the active port and data directory. You can also stop v0.4.0 with its own binary. The newer CLI can use `down` or `restart` with legacy `write.token` only for a verified, private managed v0.4.0 instance.
+2. Wait for the process to exit and take a [cold backup](operations.md#cold-backup--restore). You can reuse SQLite schema v1 and existing workspace bindings. The new server ignores `write.token` and `sitrepd doctor` reports its presence.
+3. On Windows, check ownership and permissions on both the data directory and the workspace’s `.sitrepd`. Use `icacls` to remove excess inherited permissions only on trusted directories. If a directory was shared or tokens were exposed, restore a trusted cold backup of `sitrepd.sqlite` and its companions into a new private directory, recreate the workspace settings and keep old tokens out. Follow the [Windows upgrade steps](operations.md#windows-upgrade).
+4. Install the new binary. Run `sitrepd up` for a managed daemon or `sitrepd serve` in the foreground. Check `sitrepd status` and `sitrepd doctor`. Pass the chosen `--port` and `--data-dir` consistently. Both `up` and `status` display the `version` and `build` reported by `/api/health/full`. The native `build` is a 12-character lowercase hexadecimal SHA-256 fingerprint embedded at compile time. A missing or mismatched value triggers a restart hint.
+5. Update the MCP launch command below, run `sitrepd install-skill --project .` and refresh existing instruction blocks with `sitrepd init` in each tracked repository. Start a new host session and refresh any open canvas.
+6. After upgrading from v0.4.0 and after each restart or reload, pair each read-only tab once. On the daemon host, replace all placeholders and run `sitrepd pair <CODE> --port <port> --data-dir <dir>` yourself within 120 seconds using the matching browser code. Keep the code out of model prompts. Fresh `--temp --demo --seed` runs skip pairing.
 
 ### Desktop and SSH access
 
@@ -405,13 +405,19 @@ sitrepd start \
   --open
 ```
 
+Pair the read-only tab in the same shell so `$drill` still points to this run. Replace `<CODE>` with the matching browser code and run the command yourself within 120 seconds. Repeat with a fresh code after a reload or restart.
+
+```sh
+sitrepd pair <CODE> --port 4318 --data-dir "$drill/data"
+```
+
 In Claude Code, replace `<DRILL_DIR>` in the prompt with the printed path. If necessary, replace `sitrepd` with the absolute path to the same binary. In Codex CLI, replace `/agent-report` with `$agent-report`. In Antigravity, ask for the `agent-report` Skill and use `--actor agy`. This self-contained drill explicitly authorizes the agent to close the test task after verification.
 
 ```text
 /agent-report Continue the isolated Sitrepd drill already started in workspace <DRILL_DIR>/ws (data dir <DRILL_DIR>/data, port 4318) using the Sitrepd CLI with --workspace "<DRILL_DIR>/ws" --data-dir "<DRILL_DIR>/data" --port 4318 on every command. Pin each write with --task roster-drill. Do not modify any project files or the current repository's .sitrepd/current.json binding. First run sitrepd resume roster-drill --compact against that isolated workspace, then test the string ["Alice",] with a local strict JSON parser where the goal is to import only "Alice". When parsing fails, switch to stage "Fix Format" (--subtopic "Fix Format"), first try appending null after the trailing comma and check whether the result satisfies the goal, then try removing the trailing comma and re-test. Report each option as a method, its measured result as progress, and the final verification evidence, then finish the task.
 ```
 
-Inspect the L2 Execution Canvas at [`http://127.0.0.1:4318/?task=roster-drill`](http://127.0.0.1:4318/?task=roster-drill) to verify the Stage frames (each displaying only the stage name and time with a tight dashed outline around its nodes) and both branches. The drill task has no `project`, so it appears under **Standalone** in the project-grouped drawer (click a project title to open the L1 Project / Task Map, or a task row to enter L2 directly). On L1, click a project card to open L2, or use the eye button or right-click to preview a summary. From L2, click the top-left project breadcrumb to return to L1, press `Esc` to close popovers, fit the view, then return to L1, or open `?project=<name>`, `?project=<name>&task=<id>`, or legacy `?task=<id>` directly (`task` takes precedence).
+Inspect the L2 Execution Canvas in the paired tab at [`http://127.0.0.1:4318/?task=roster-drill`](http://127.0.0.1:4318/?task=roster-drill) to verify the Stage frames (each displaying only the stage name and time with a tight dashed outline around its nodes) and both branches. The drill task has no `project`, so it appears under **Standalone** in the project-grouped drawer (click a project title to open the L1 Project / Task Map, or a task row to enter L2 directly). On L1, click a project card to open L2, or use the eye button or right-click to preview a summary. From L2, click the top-left project breadcrumb to return to L1, press `Esc` to close popovers, fit the view, then return to L1, or open `?project=<name>`, `?project=<name>&task=<id>`, or legacy `?task=<id>` directly (`task` takes precedence).
 
 - Both `method` events should branch from the same `problem` node via `parent_id`, and each `progress` result should point to its own option via `parent_id`.
 - Appending `null` introduces an extra array element, so that branch should be marked `outcome: "dropped"` and terminate cleanly with no outgoing edge.

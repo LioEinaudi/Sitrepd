@@ -43,6 +43,12 @@ In **Terminal 1**, start Sitrepd with a fresh demo directory and a 15-second sil
 sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
+This run omits `--seed`, so each read-only tab needs approval. In **Terminal 2** on the daemon host, replace `<CODE>` with the matching code from the browser and run the command yourself within 120 seconds. Keep the code out of model prompts. Repeat with a fresh code after a reload or restart.
+
+```sh
+sitrepd pair <CODE> --port 4318 --data-dir .sitrepd/walkthrough
+```
+
 In **Terminal 2**, replay `demo/project-en.ndjson` in batches. Each invocation launches a real MCP stdio client, calls `report_event` line by line, and verifies state with `get_task`.
 
 ```sh
@@ -103,11 +109,17 @@ sitrepd resume docs-localize --port 4318 --data-dir .sitrepd/walkthrough
 After replaying through line 14, press `Ctrl+C` in **Terminal 1** to stop the service.
 
 1. The browser canvas keeps its last rendered graph visible and displays a disconnect banner while retrying in the background.
-2. In **Terminal 2**, attempt to replay line 15 (`--from 15 --to 15`). The MCP adapter performs up to 3 bounded attempts before returning `DELIVERY_UNCONFIRMED`.
+2. In **Terminal 2**, attempt to replay line 15 (`--from 15 --to 15`). Confirm that delivery fails while the service is offline.
 3. Restart the service in **Terminal 1** using the exact same port and data directory.
 
 ```sh
 sitrepd serve --demo --data-dir .sitrepd/walkthrough --port 4318 --stale-seconds 15
 ```
 
-4. Wait for the canvas indicator to reconnect, then re-run `--from 15 --to 15` verbatim in **Terminal 2** to complete `docs-move` (and run `--from 16` if you want to load the remaining 3 tasks).
+4. In **Terminal 2**, replace `<CODE>` with the new code shown in the tab and re-pair within 120 seconds.
+
+```sh
+sitrepd pair <CODE> --port 4318 --data-dir .sitrepd/walkthrough
+```
+
+5. Once the canvas reconnects, re-run `--from 15 --to 15` verbatim in **Terminal 2** to complete `docs-move` (and run `--from 16` if you want to load the remaining 3 tasks).
