@@ -7,7 +7,10 @@ use crate::{
     commands,
     config::{BUILD, Endpoint},
     daemon, hooks, lifecycle, project, resume,
-    security::{self, auth},
+    security::{
+        self, auth,
+        terminal::{TerminalText, terminal},
+    },
     session::Trace,
     tracking, workspace,
 };
@@ -620,7 +623,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             session["server"].as_str().unwrap_or("unknown")
         );
         if let Some(h) = health {
-            println!("Privacy {}", h["privacy"]);
+            println!("Privacy {}", terminal(&h["privacy"].to_string()));
         }
     }
     if let Some(info) = health {
@@ -634,21 +637,21 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         "端口 {} · http://127.0.0.1:{}/\n数据目录 {}",
         ep.port,
         ep.port,
-        ep.data_dir.display()
+        TerminalText::path(&ep.data_dir)
     );
 
     println!(
         "项目追踪 {} · {} · {:?}",
         target.state,
-        fields["config"]["path"].as_str().unwrap_or_default(),
-        fields["config"]["project"].as_str().unwrap_or_default()
+        TerminalText::resource(fields["config"]["path"].as_str().unwrap_or_default()),
+        terminal(fields["config"]["project"].as_str().unwrap_or_default())
     );
     println!(
         "工作区任务 {} · {} · {} · {}",
-        binding["task_id"].as_str().unwrap_or("无"),
-        binding["status"].as_str().unwrap_or("-"),
+        terminal(binding["task_id"].as_str().unwrap_or("无")),
+        terminal(binding["status"].as_str().unwrap_or("-")),
         binding["state"].as_str().unwrap_or_default(),
-        binding["path"].as_str().unwrap_or_default()
+        TerminalText::resource(binding["path"].as_str().unwrap_or_default())
     );
     println!("Reporting {}", fields["reporting"]);
     println!(
@@ -661,7 +664,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         .flatten()
         .filter_map(Value::as_str)
     {
-        println!("{tip}");
+        println!("{}", terminal(tip));
     }
     for suggestion in fields["commands"]
         .as_array()
@@ -669,7 +672,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         .flatten()
         .filter_map(Value::as_str)
     {
-        println!("  {suggestion}");
+        println!("  {}", terminal(suggestion));
     }
     if command == "status"
         && let Some(TaskIndex { mut tasks, .. }) = index

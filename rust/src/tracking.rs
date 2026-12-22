@@ -198,7 +198,10 @@ pub fn plan(batch: &mut Batch, targets: &[InstructionTarget], remove: bool) -> R
                 batch.dry,
                 "conflict: inspect the edited fence in {name} or rerun with --force"
             );
-            println!("{prefix}conflict {}", file.display());
+            println!(
+                "{prefix}conflict {}",
+                crate::security::terminal::TerminalText::path(&file)
+            );
             continue;
         }
         let after = if remove {

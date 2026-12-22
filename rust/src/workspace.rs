@@ -260,7 +260,10 @@ fn exclude(root: &Path, rule: &str, preview: bool) -> Result<()> {
             nl
         };
         if preview {
-            println!("[dry-run] append {}\n{rule}", file.display());
+            println!(
+                "[dry-run] append {}\n{rule}",
+                crate::security::terminal::TerminalText::path(&file)
+            );
             return Ok(());
         }
         let mut dest = OpenOptions::new().append(true).create(true).open(file)?;
@@ -573,7 +576,10 @@ pub fn prepare(root: &Path, preview: bool) -> Result<()> {
     let dir = root.join(".sitrepd");
     if entry(&dir)?.is_none() {
         if preview {
-            println!("[dry-run] mkdir {}", dir.display());
+            println!(
+                "[dry-run] mkdir {}",
+                crate::security::terminal::TerminalText::path(&dir)
+            );
         } else {
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
@@ -589,7 +595,7 @@ pub fn prepare(root: &Path, preview: bool) -> Result<()> {
     if preview {
         println!(
             "[dry-run] lock {} (persistent guard, temporary current.json.lock)",
-            dir.join("current.json.guard").display()
+            crate::security::terminal::TerminalText::path(&dir.join("current.json.guard"))
         );
     }
     exclude(root, "/.sitrepd/", preview)

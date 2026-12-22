@@ -18,6 +18,7 @@ use crate::{
     daemon,
     protocol::{AppError, MAX_SAFE, assert_main_control, parse_event, valid_id, valid_text},
     resume::{self, Mode},
+    security::terminal::{control, terminal},
     skill, tracking,
     workspace::{self, Pointer},
 };
@@ -73,14 +74,14 @@ pub fn task_list(tasks: &[Value]) {
             .as_str()
             .unwrap_or_default()
             .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
+            .map(|c| if control(c) { ' ' } else { c })
             .collect();
         let units: Vec<u16> = goal.encode_utf16().take(88).collect();
         println!(
             "{}  {}  v{}  {}",
-            task["task_id"].as_str().unwrap_or_default(),
-            task["status"].as_str().unwrap_or_default(),
-            task["version"],
+            terminal(task["task_id"].as_str().unwrap_or_default()),
+            terminal(task["status"].as_str().unwrap_or_default()),
+            terminal(&task["version"].to_string()),
             String::from_utf16_lossy(&units)
         );
     }

@@ -1,4 +1,5 @@
-use super::{REPORTING_HINT, array, clean, stage, string};
+use super::{REPORTING_HINT, array, stage, string};
+use crate::security::terminal::control;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -6,7 +7,11 @@ use std::collections::HashSet;
 // terminal and pasted Markdown without changing the command arguments.
 fn plain(text: &str) -> String {
     let mut escaped = String::new();
-    for c in clean(text).chars() {
+    for c in text.chars() {
+        if control(c) {
+            escaped.push(' ');
+            continue;
+        }
         if "\\`<>[]".contains(c) {
             escaped.push('\\');
         }
@@ -316,8 +321,8 @@ pub fn markdown(brief: &Value) -> String {
     }
     lines.push(format!(
         "# 交接简报 · {} · {}",
-        string(brief, "task_id"),
-        string(brief, "status")
+        field(brief, "task_id"),
+        field(brief, "status")
     ));
     let compact = brief["mode"] == "compact";
     if compact {

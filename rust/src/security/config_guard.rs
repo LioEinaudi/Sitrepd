@@ -300,6 +300,7 @@ impl Batch {
     }
 
     pub fn report(&mut self, message: String) {
+        let message = super::terminal::TerminalText::resource(&message).to_string();
         if self.dry {
             println!("[dry-run] {message}");
         } else {

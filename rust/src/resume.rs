@@ -84,7 +84,8 @@ fn shorten(text: &str, limit: usize) -> String {
     }
 }
 
-fn clean(text: &str) -> String {
+// Preserve the existing JSON summary. Markdown screens all display fields separately.
+fn summary_line(text: &str) -> String {
     text.replace(
         |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
         " ",
@@ -98,7 +99,7 @@ fn conclusion(event: &Value) -> String {
     } else {
         text.to_owned()
     };
-    shorten(&clean(&text), 120)
+    shorten(&summary_line(&text), 120)
 }
 
 fn option(key: &str, value: &str) -> String {

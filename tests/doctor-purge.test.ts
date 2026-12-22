@@ -30,6 +30,32 @@ async function fixture(t: TestContext) {
   return { home, cwd, dataDir, port, cli, purge, doctor, opts };
 }
 
+test('plain diagnostics and history screen terminal controls without altering JSON', async t => {
+  const { cwd, dataDir, port, cli } = await fixture(t);
+  const label = '宿主\r\ninjected\x1b[2J\x1b]52;x\x07\x9b\u202e\u2066';
+  const path = join(cwd, label);
+  await mkdir(join(cwd, '.sitrepd'));
+  await writeFile(join(cwd, '.sitrepd/config.json'), JSON.stringify({ v: 1, enabled: true, port, data_dir: path }));
+  const safe = (text: string) => {
+    assert.match(text, /宿主/);
+    assert.doesNotMatch(text, /[\r\x1b\x07\x9b\u202e\u2066]|\ninjected/);
+  };
+  for (const command of ['doctor', 'status']) {
+    safe((await cli(command)).stdout);
+    assert.equal(JSON.parse((await cli(command, '--json')).stdout).service.data_dir, path);
+  }
+  safe((await cli('uninstall', '--dry-run')).stdout);
+  const service = await startService({ port, dataDir });
+  try {
+    await cli('start', label, '--task', 'terminal', '--next', label, '--no-bind', '--data-dir', dataDir);
+    safe((await cli('status', '--data-dir', dataDir)).stdout);
+    safe((await cli('resume', 'terminal', '--full')).stdout);
+    assert.equal(JSON.parse((await cli('resume', 'terminal', '--full', '--json')).stdout).events[0].text, label);
+  } finally {
+    await service.close();
+  }
+});
+
 test('Windows refuses inherited access and gives upgrade guidance', { skip: process.platform !== 'win32' }, async t => {
   const { cwd, dataDir, cli, opts } = await fixture(t);
   await exec('icacls.exe', [opts.env.HOME, '/grant', '*S-1-5-19:(OI)(CI)R'], opts);

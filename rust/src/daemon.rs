@@ -725,7 +725,7 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
             println!(
                 "sitrepd pair <code> --port {} --data-dir \"{}\"",
                 endpoint.port,
-                endpoint.data_dir.display()
+                crate::security::terminal::TerminalText::path(&endpoint.data_dir)
             );
             return Ok(());
         }
@@ -767,7 +767,13 @@ pub async fn pair(command: &str, args: &[String]) -> Result<()> {
 fn printable(text: &str, limit: usize) -> String {
     text.chars()
         .take(limit)
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if crate::security::terminal::control(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 

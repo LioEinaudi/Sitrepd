@@ -163,7 +163,7 @@ pub async fn uninstall(args: &[String]) -> Result<()> {
     }
     println!(
         "History preserved in {}. Only sitrepd purge-history --confirm deletes history.",
-        endpoint.data_dir.display()
+        crate::security::terminal::TerminalText::path(&endpoint.data_dir)
     );
     Ok(())
 }
