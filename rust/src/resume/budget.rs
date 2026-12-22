@@ -1,5 +1,5 @@
 use super::{array, markdown, shorten};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 // Measure the actual compact payload in both formats, including escaping and
@@ -74,14 +74,14 @@ impl Section {
 
 // Give each section one turn before consuming a second row from any of
 // them. Keep a prefix of each ranked list, so restoration never swaps IDs.
-fn interleave(brief: &mut Value, sections: &[Section], start: usize) {
+fn interleave(brief: &mut Value, sections: &[Section], start: usize, limit: usize) {
     for i in start.. {
         let mut added = false;
         for section in sections {
             if array(&brief[section.key]).len() == i
                 && let Some(row) = section.rows.get(i)
             {
-                added |= section.append(brief, preview(row, 160));
+                added |= section.append(brief, preview(row, limit));
             }
         }
         if !added {
@@ -118,17 +118,10 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
     let ask = brief["pending_ask"].take();
     let methods = brief["methods_without_outcome"].take();
     let heading = ["next", "goal"].map(|key| (key, brief[key].clone()));
-    // Long pinned paths may require shorter headings too. Keep at least
-    // one character and an ellipsis before sacrificing a protected identity.
-    const MIN: usize = 2;
-    for (limit, heading_limit) in [
-        (160, 1000),
-        (40, 240),
-        (16, 96),
-        (16, 16),
-        (8, 8),
-        (MIN, MIN),
-    ] {
+    // Probe from richest to shortest. If a protected row's IDs alone are
+    // too large, shrink other previews only when that retains more rows.
+    let mut best: Option<(usize, usize, Value)> = None;
+    for (limit, heading_limit) in [(160, 1000), (40, 240), (16, 96), (16, 16), (8, 8), (2, 2)] {
         if !ask.is_null() {
             brief["pending_ask"] = preview(&ask, limit);
         }
@@ -138,27 +131,29 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
             clip(brief, field, heading_limit);
         }
         let mut head = brief.clone();
-        let mut complete = true;
+        let mut missing = 0;
         for section in &protected {
-            if let Some(row) = section.rows.first() {
-                complete &= section.append(&mut head, preview(row, limit));
+            if let Some(row) = section.rows.first()
+                && !section.append(&mut head, preview(row, limit))
+            {
+                missing += 1;
             }
         }
-        if (complete && fits(&head)) || limit == MIN {
-            *brief = head;
-            break;
+        if fits(&head) && best.as_ref().is_none_or(|(n, ..)| missing < *n) {
+            best = Some((missing, limit, head));
+            if missing == 0 {
+                break;
+            }
         }
     }
-    ensure!(
-        fits(brief),
-        "固定命令超出紧凑简报预算，请使用 resume --full。"
-    );
+    let (_, limit, head) = best.context("固定命令超出紧凑简报预算，请使用 resume --full。")?;
+    *brief = head;
 
     // 2. The highest-ranked summaries are reserved. Interleave additional
     // problems, decisions and fixes before spending anything on recent detail.
-    interleave(brief, &protected, 1);
+    interleave(brief, &protected, 1, limit);
     // 3. Recent starts with terminal conclusions and arriving branch results.
-    interleave(brief, &operational, 0);
+    interleave(brief, &operational, 0, limit);
 
     // 4. Restore optional fields in priority order, then historical context.
     for (key, value) in heading {
@@ -181,7 +176,7 @@ pub(super) fn apply(brief: &mut Value) -> Result<()> {
     for section in protected.iter().chain(&operational) {
         section.restore(brief);
     }
-    interleave(brief, std::slice::from_ref(&dropped), 0);
+    interleave(brief, std::slice::from_ref(&dropped), 0, limit);
     dropped.restore(brief);
     for row in &stages.rows {
         if !stages.append(brief, row.clone()) {
@@ -422,6 +417,80 @@ mod tests {
             "--full",
         ] {
             assert!(text.contains(piece), "{piece}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smaller_first_round_previews_also_apply_to_later_rows() -> Result<()> {
+        let dense = "\u{1}".repeat(1000);
+        let mut events = vec![
+            json!({"seq":1,"type":"decision","event_id":"key","outcome":"adopted","text":"K".repeat(120)}),
+        ];
+        for seq in 2..=121 {
+            events.push(
+                json!({"seq":seq,"type":"decision","event_id":format!("micro{seq}"),
+                "text":"M".repeat(160)}),
+            );
+        }
+        // Fill the last few units with short summaries, leaving no room to
+        // restore the full decision after the initial preview selection.
+        let open: Vec<_> = (122..=500)
+            .map(|seq| json!({"seq":seq,"event_id":format!("p{seq}"),"text":"P"}))
+            .collect();
+        let brief = compact(&json!({
+            "task_id":"pressure","status":"waiting","goal":dense,"next":dense,
+            "events":events,"open_problems":open,
+            "pending_ask":{"seq":501,"event_id":"ask","text":dense},
+        }))?;
+        assert!(fits(&brief));
+        let decisions = array(&brief["key_decisions"]);
+        assert_eq!(decisions.len(), 8);
+        assert_eq!(decisions[0]["event_id"], "key");
+        let chars = |row: &Value| row["text"].as_str().unwrap().chars().count();
+        assert!(
+            decisions[1..]
+                .iter()
+                .all(|row| chars(row) <= chars(&decisions[0]))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn impossible_fix_keeps_the_richest_viable_protected_previews() -> Result<()> {
+        // Even without its text, the fix's three long IDs and four escaped
+        // labels exceed the remaining space beside the two pinned commands.
+        let label = "\u{1}".repeat(64);
+        let source = "s".repeat(128);
+        let text = "T".repeat(1000);
+        let events = json!([
+            {"seq":1,"type":"problem","event_id":source,"actor":label,"text":"source"},
+            {"seq":2,"type":"resolve","event_id":"r".repeat(128),"ref":source,"actor":label,
+                "subtopic":label,"subagent":label,"text":"fix","evidence":"checked"},
+            {"seq":3,"type":"decision","event_id":"key","outcome":"adopted","text":text},
+            {"seq":4,"type":"problem","event_id":"risk","text":text},
+            {"seq":5,"type":"progress","event_id":"last","text":text},
+        ]);
+        let brief = build(
+            &json!({"task_id":"dense","version":5,"status":"running","goal":text,"next":text,
+                "events":events,"open_problems":[events[3]]}),
+            "http://localhost/",
+            false,
+            &Endpoint {
+                port: 5184,
+                data_dir: "service".into(),
+            },
+            Some(std::path::Path::new(&"/A&B".repeat(1020))),
+            Mode::Compact(5),
+            Some("lead"),
+        )?;
+        assert!(fits(&brief));
+        assert_eq!(brief["omitted_resolved"], 1);
+        for key in ["goal", "next"] {
+            assert!(brief[key].as_str().unwrap().chars().count() >= 240);
+        }
+        for key in ["open_problems", "key_decisions"] {
+            assert!(brief[key][0]["text"].as_str().unwrap().chars().count() >= 40);
         }
         Ok(())
     }
