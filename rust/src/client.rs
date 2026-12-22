@@ -48,6 +48,7 @@ pub struct Client {
     pub endpoint: Endpoint,
     auto_start: bool,
     response_limit: usize,
+    expected_instance: Option<Box<str>>,
 }
 
 /// An authenticated snapshot. Older services may omit the freshness clock.
@@ -64,7 +65,15 @@ impl Client {
             endpoint,
             auto_start,
             response_limit: usize::MAX,
+            expected_instance: None,
         }
+    }
+    pub(crate) fn for_instance(mut self, instance: &str) -> Self {
+        self.expected_instance = Some(instance.into());
+        self
+    }
+    pub(crate) fn expected_instance(&self) -> Option<&str> {
+        self.expected_instance.as_deref()
     }
     pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
         self.response_limit = bytes;
@@ -206,6 +215,16 @@ impl Client {
                 return Ok::<_, anyhow::Error>(None);
             };
             connection.response_limit = self.response_limit;
+            // A pairing confirmation must reach the same authenticated
+            // instance the user saw. Check on the very socket used to send
+            // the command, so a replacement cannot win a reconnect race.
+            if let Some(instance) = self.expected_instance() {
+                let health = Box::pin(connection.health(&self.endpoint, Scope::Read)).await?;
+                anyhow::ensure!(
+                    daemon::valid_health(&health, &self.endpoint) && health["instance"] == instance,
+                    "Service instance changed"
+                );
+            }
             connection
                 .exchange(&self.endpoint, scope, path, body, dispatched)
                 .await

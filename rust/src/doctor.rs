@@ -5,7 +5,7 @@ use crate::{
     args::Args,
     client::{Client, TaskIndex},
     commands,
-    config::BUILD,
+    config::{BUILD, Endpoint},
     daemon, hooks, lifecycle, project, resume,
     security::{self, auth},
     session::Trace,
@@ -14,7 +14,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
-use std::{path::Path, sync::LazyLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 // Token diagnostics never parse credentials. Opening the regular file checks
 // its owner, mode / DACL and link count on the same handle.
@@ -234,12 +237,24 @@ fn reporting(
     })
 }
 
-pub async fn run(command: &str, args: &[String]) -> Result<()> {
-    let mut args = args.to_vec();
-    commands::decode_options(&mut args).context("Invalid encoded option")?;
-    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &["json"])
-        .context("Invalid diagnostic options")?;
-    ensure!(opts.pos.is_empty(), "Unexpected positional argument");
+pub(crate) enum InspectionMode {
+    Doctor,
+    Status,
+    Tui,
+}
+
+#[derive(Clone)]
+pub(crate) struct InspectionTarget {
+    pub root: PathBuf,
+    pub endpoint: Endpoint,
+    pub can_manage: bool,
+    state: &'static str,
+    config: Option<project::Config>,
+    validity: &'static str,
+    pointer: Option<workspace::Pointer>,
+}
+
+pub(crate) fn resolve(opts: &Args, mode: InspectionMode) -> Result<InspectionTarget> {
     let root = workspace::tracking_root(opts.get("workspace")).context("Invalid workspace")?;
     let cfg = project::read(&root);
     let state = match &cfg {
@@ -250,31 +265,68 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     };
     let config = cfg.ok().flatten();
     let binding = workspace::pointer(&root);
-    let mut validity = match &binding {
+    let validity = match &binding {
         Ok(Some(_)) => "unverified",
         Ok(None) => "missing",
         Err(_) => "invalid",
     };
     // Traditional status must still signal an unreadable binding to scripts.
     // Doctor can continue with the rest of the checks.
-    let pointer = if command == "status" && !opts.has("json") {
+    let pointer = if matches!(mode, InspectionMode::Status) {
         binding?
     } else {
         binding.ok().flatten()
     };
-    let ep = project::endpoint(&opts, config.as_ref(), pointer.as_ref())?;
-    let ws = resume::workspace_option(&root);
-    let flags = resume::location(&ep, Some(&root), true);
+
+    let endpoint = project::endpoint(opts, config.as_ref(), pointer.as_ref())?;
+    // Explicit flags, environment and defaults are the sole management
+    // authority. Workspace settings can select a read-only target only.
+    let can_manage = matches!(mode, InspectionMode::Tui)
+        && Endpoint::resolve(opts.get("port"), opts.get("data-dir"), None)
+            .is_ok_and(|trusted| trusted == endpoint);
+    Ok(InspectionTarget {
+        root,
+        endpoint,
+        can_manage,
+        state,
+        config,
+        validity,
+        pointer,
+    })
+}
+
+/// Both CLI formats and the interactive projection share the same checked
+/// report. Keep raw health and legacy task rows private to the CLI formatter.
+pub(crate) struct DoctorReport {
+    fields: Value,
+    info: Result<Option<Value>>,
+    index: Option<TaskIndex>,
+    instruction_line: String,
+}
+
+pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
+    let InspectionTarget {
+        root,
+        endpoint: ep,
+        config,
+        pointer,
+        ..
+    } = target;
+    let state = target.state;
+    let mut validity = target.validity;
+
+    let ws = resume::workspace_option(root);
+    let flags = resume::location(ep, Some(root), true);
     let mut tips = vec![];
     let mut repairs = vec![];
     if state == "invalid" {
         tips.push("Check config.json permissions, format and version before enabling.");
     }
-    let git = git_excluded(&root);
+    let git = git_excluded(root);
     if git == "warning" {
         tips.push("Check Git tracking and /.sitrepd/ exclusions.");
     }
-    let info = daemon::get_health(&ep).await;
+    let info = daemon::get_health(ep).await;
     let service = match &info {
         Ok(Some(_)) => "online",
         Ok(None) => {
@@ -317,12 +369,12 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         }
     }
     let mut bound = None;
-    if let Some(p) = &pointer {
-        if !p.matches(&ep) {
+    if let Some(p) = pointer {
+        if !p.matches(ep) {
             validity = "endpoint_mismatch";
             repairs.push(format!(
                 "sitrepd doctor{}",
-                resume::location(&p.endpoint(), Some(&root), true)
+                resume::location(&p.endpoint(), Some(root), true)
             ));
         } else if let Some(i) = &index {
             bound = i.tasks.iter().find(|row| row["task_id"] == p.task_id);
@@ -347,7 +399,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         adapters,
     } = inspect_hosts(
         &AdapterRegistry::builtin(),
-        &root,
+        root,
         state == "enabled",
         trace.enabled,
         &ws,
@@ -370,8 +422,8 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let security = json!({
         "actor_trust":"self_declared", "authorization":"report.token",
         "tokens":tokens, "permissions":permissions, "legacy_write_token":legacy,
-        "git_excluded":git, "managed_conflicts":lifecycle::conflicts(&root),
-        "backups_count":security::config_guard::backups_count(&root),
+        "git_excluded":git, "managed_conflicts":lifecycle::conflicts(root),
+        "backups_count":security::config_guard::backups_count(root),
         "privacy":health.map(|h|&h["privacy"]), "read_auth":health.map(|h|&h["read_auth"])
     });
     let diagnostic_inputs = json!([
@@ -397,14 +449,13 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let reporting = reporting(
         state,
         validity,
-        config.as_ref().is_none_or(|c| c.matches(&ep)),
+        config.as_ref().is_none_or(|c| c.matches(ep)),
         index.as_ref(),
         bound,
         &hooks,
-        crate::outbox::inspect(&root, &ep),
+        crate::outbox::inspect(root, ep),
     );
-    if opts.has("json") {
-        let report = json!({"v":1,"workspace":root,
+    let fields = json!({"v":1,"workspace":root,
             "config":{"state":state,"path":config_path,"project":project,"settings":config},
             "binding":{"state":validity,"path":pointer_path,"task_id":id,"status":status,
                 "port":pointer.as_ref().map(|p|p.port),"data_dir":pointer.as_ref().map(|p|&p.data_dir)},
@@ -415,23 +466,144 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
                 "version_matches":version,"build_matches":build},
             "instructions":instructions,"adapters":adapters,"hooks":hooks,"hook_checkpoints":hook_checkpoints,
             "diagnostics":tips,"commands":repairs,"reporting":reporting});
-        println!("{report}");
+
+    Ok(DoctorReport {
+        fields,
+        info,
+        index,
+        instruction_line,
+    })
+}
+
+impl DoctorReport {
+    /// The UI receives only named scalar diagnostics. This deliberately
+    /// excludes task prose, the full health response, and privacy registries.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let report = &self.fields;
+        let mut lines = Vec::new();
+        for (name, fields, keys) in [
+            ("Tracking", &report["config"], "state project path"),
+            ("Binding", &report["binding"], "state status port"),
+            ("Service", &report["service"], "state port data_dir"),
+            (
+                "Compatibility",
+                &report["service"],
+                "version build version_matches build_matches",
+            ),
+            ("Policy", &report["service"], "privacy_policy read_auth"),
+            (
+                "Project policy",
+                &report["config"]["settings"]["privacy"],
+                "policy allow_detail allow_files",
+            ),
+            ("Session", &report["session_trace"], "state server sidecar"),
+            (
+                "Credentials present",
+                &report["security"]["tokens"],
+                "read report admin session",
+            ),
+            (
+                "Permissions",
+                &report["security"]["permissions"],
+                "data_dir read report admin session",
+            ),
+            (
+                "Workspace",
+                &report["security"],
+                "git_excluded backups_count",
+            ),
+            ("Instructions", &report["instructions"], "agents claude"),
+            ("Hooks", &report["hooks"], "codex claude agy"),
+            (
+                "Reporting",
+                &report["reporting"],
+                "state reason age_ms stale_seconds",
+            ),
+            (
+                "Delivery",
+                &report["reporting"]["delivery"],
+                "state pending_count blocked_count expired_count verification_count",
+            ),
+        ] {
+            let mut parts = Vec::new();
+            for key in keys.split_whitespace() {
+                let label = match &fields[key] {
+                    Value::String(text) => text.clone(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => continue,
+                };
+                parts.push(format!("{key} {label}"));
+            }
+            if !parts.is_empty() {
+                lines.push(format!("{name} · {}", parts.join(" · ")));
+            }
+        }
+        for (host, adapter) in report["adapters"].as_object().into_iter().flatten() {
+            if let Some(status) = adapter["hook_status"].as_str() {
+                lines.push(format!("Adapter {host} · {status}"));
+            }
+        }
+        for key in ["diagnostics", "commands"] {
+            for value in report[key].as_array().into_iter().flatten() {
+                if let Some(text) = value.as_str() {
+                    lines.push(text.to_owned());
+                }
+            }
+        }
+        lines
+    }
+}
+
+pub async fn run(command: &str, args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    commands::decode_options(&mut args).context("Invalid encoded option")?;
+    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &["json"])
+        .context("Invalid diagnostic options")?;
+    ensure!(opts.pos.is_empty(), "Unexpected positional argument");
+
+    let mode = if command == "status" && !opts.has("json") {
+        InspectionMode::Status
+    } else {
+        InspectionMode::Doctor
+    };
+    let target = resolve(&opts, mode)?;
+    let DoctorReport {
+        fields,
+        info,
+        index,
+        instruction_line,
+    } = inspect(&target).await?;
+    if opts.has("json") {
+        println!("{fields}");
         return Ok(());
     }
+
+    let health = info.as_ref().ok().and_then(|i| i.as_ref());
+    let security = &fields["security"];
+    let binding = &fields["binding"];
+    let session = &fields["session_trace"];
+    let ep = &target.endpoint;
     if command == "doctor" {
         println!("actor / subagent are self-declared. report.token authorizes writes.");
-        println!("tokens {tokens} · permissions {permissions} · legacy_write_token {legacy}");
+
         println!(
-            "git_excluded {git} · backups_count {} · managed_conflicts {}",
-            security["backups_count"], security["managed_conflicts"]
+            "tokens {} · permissions {} · legacy_write_token {}",
+            security["tokens"], security["permissions"], security["legacy_write_token"]
+        );
+        println!(
+            "git_excluded {} · backups_count {} · managed_conflicts {}",
+            security["git_excluded"].as_str().unwrap_or_default(),
+            security["backups_count"],
+            security["managed_conflicts"]
         );
         println!("read_auth {}", security["read_auth"]);
         println!(
             "Session trace {} · session.token {} · session-links.sqlite {} · server {}",
-            trace.state(),
-            tokens["session"],
-            permissions[auth::SESSION_FILES[0]],
-            server.map_or("unknown", Trace::state)
+            session["state"].as_str().unwrap_or_default(),
+            session["token"],
+            session["sidecar"],
+            session["server"].as_str().unwrap_or("unknown")
         );
         if let Some(h) = health {
             println!("Privacy {}", h["privacy"]);
@@ -439,7 +611,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     }
     if let Some(info) = health {
         daemon::print_health(info);
-    } else if service == "offline" {
+    } else if fields["service"]["state"] == "offline" {
         println!("Sitrepd 离线");
     } else {
         println!("Sitrepd 无法确认服务身份");
@@ -450,23 +622,39 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         ep.port,
         ep.data_dir.display()
     );
+
     println!(
-        "项目追踪 {state} · {} · {:?}",
-        config_path.display(),
-        project.unwrap_or_default()
+        "项目追踪 {} · {} · {:?}",
+        target.state,
+        fields["config"]["path"].as_str().unwrap_or_default(),
+        fields["config"]["project"].as_str().unwrap_or_default()
     );
     println!(
-        "工作区任务 {} · {} · {validity} · {}",
-        id.unwrap_or("无"),
-        status.unwrap_or("-"),
-        pointer_path.display()
+        "工作区任务 {} · {} · {} · {}",
+        binding["task_id"].as_str().unwrap_or("无"),
+        binding["status"].as_str().unwrap_or("-"),
+        binding["state"].as_str().unwrap_or_default(),
+        binding["path"].as_str().unwrap_or_default()
     );
-    println!("Reporting {reporting}");
-    println!("{instruction_line}\nHook {hooks}\n{hook_checkpoints}");
-    for tip in tips {
+    println!("Reporting {}", fields["reporting"]);
+    println!(
+        "{instruction_line}\nHook {}\n{}",
+        fields["hooks"], fields["hook_checkpoints"]
+    );
+    for tip in fields["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
         println!("{tip}");
     }
-    for suggestion in repairs {
+    for suggestion in fields["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
         println!("  {suggestion}");
     }
     if command == "status"
@@ -499,6 +687,67 @@ mod tests {
     use crate::adapter::{
         Capabilities, HookCapability, HookDriver, HostAdapter, HostId, McpSupport, Selection,
     };
+
+    #[tokio::test]
+    async fn workspace_selects_browsing_only_and_projection_omits_untrusted_fields() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        #[cfg(windows)]
+        let root = temp.path();
+        #[cfg(not(windows))]
+        let root = temp.path().canonicalize()?;
+        let data = root.join("data");
+        let settings = root.join(project::FILE);
+        std::fs::create_dir(root.join(".sitrepd"))?;
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        std::fs::write(
+            &settings,
+            serde_json::to_vec(&json!({
+                "v":1, "enabled":true, "data_dir":data, "project":"Migration"
+            }))?,
+        )?;
+        let options = |explicit| {
+            let mut args = vec![
+                format!("--workspace={}", root.display()),
+                format!("--port={port}"),
+            ];
+            if explicit {
+                args.push(format!("--data-dir={}", data.display()));
+            }
+            Args::parse(&args, &["workspace", "port", "data-dir"], &[])
+        };
+        let browse = resolve(&options(false)?, InspectionMode::Tui)?;
+        assert_eq!(browse.endpoint.data_dir, data);
+        assert!(!browse.can_manage);
+        let explicit = resolve(&options(true)?, InspectionMode::Tui)?;
+        assert_eq!(explicit.endpoint, browse.endpoint);
+        assert!(explicit.can_manage);
+        let mut report = inspect(&browse).await?;
+        report.fields["security"]["authorization"] = "CANARY".into();
+        report.fields["service"]["version"] = json!({"unexpected":"CANARY"});
+        let lines = report.lines().join(
+            "
+",
+        );
+        for expected in ["enabled", "Migration", "Permissions", "Hooks", "Delivery"] {
+            assert!(lines.contains(expected));
+        }
+        assert!(!lines.contains("CANARY"));
+        std::fs::write(
+            &settings,
+            r#"{"v":1,"enabled":true,"project":"Cookie: CANARY"}"#,
+        )?;
+        let sensitive = resolve(&options(true)?, InspectionMode::Tui)?;
+        assert!(inspect(&sensitive).await.is_err());
+        std::fs::write(root.join(".sitrepd/current.json"), b"{")?;
+        assert!(resolve(&options(true)?, InspectionMode::Status).is_err());
+        assert_eq!(
+            resolve(&options(true)?, InspectionMode::Doctor)?.validity,
+            "invalid"
+        );
+        Ok(())
+    }
 
     fn snapshot(now: i64) -> TaskIndex {
         TaskIndex {
