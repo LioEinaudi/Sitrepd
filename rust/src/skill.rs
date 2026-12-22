@@ -119,13 +119,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_skill_is_lf_and_v05_upgrade_hashes_remain_known() {
+    fn bundled_skill_is_lf_and_upgrade_hashes_remain_known_and_unique() {
         use crate::security::config_guard::SHIPPED_BLOCKS;
+        use std::collections::BTreeSet;
         assert!(!BUNDLE.contains(&b'\r'));
-        assert!(
-            SHIPPED_SKILLS
-                .contains(&"2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe")
-        );
+        for history in [SHIPPED_BLOCKS.as_slice(), SHIPPED_SKILLS.as_slice()] {
+            assert_eq!(history.iter().collect::<BTreeSet<_>>().len(), history.len());
+        }
+        for digest in [
+            "68b9fe5d63174bb087c73d598a1d412539c32031d8f015707a7a104a2c2ffc3f", // v0.3.x
+            "d0c9d9469bcbf652e431c0245a4ff92908411703ee95fb79266e1f7c3c057f1e", // v0.4.0
+            "2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe", // v0.5.x
+        ] {
+            assert!(SHIPPED_SKILLS.contains(&digest));
+        }
         assert!(
             SHIPPED_BLOCKS
                 .contains(&"92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4")

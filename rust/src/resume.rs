@@ -25,7 +25,7 @@ const RECENT: usize = 5;
 const DEAD_ENDS: usize = 8;
 const HIGHLIGHTS: usize = 8;
 const METHOD_WINDOW: usize = 4;
-pub(crate) const REPORTING_HINT: &str = "保留固定的 `--task`、服务参数和自己的 `--actor`。`progress` 记阶段成果，`decision` 记关键取舍，实际尝试的不同 `method` 用 `--parent` 指向同一 `problem` 或派发节点，实测结果用子节点 `progress` 标记 `adopted` 或 `dropped`。验证后将 `resolve` 挂到成功结果，用 `--ref` 指向原问题并附 `--evidence`。用 `--subtopic` 切换阶段，`--detail` 补背景与数据，分支同时用 `--subagent` 和 `--parent`。需用户决策时先提交 `sitrepd ask` 再提问。";
+pub(crate) const REPORTING_HINT: &str = "保留 `--task`、服务参数和自己的 `--actor`。每批改动、排障发现和独立测试结果各报一条 `progress`。每项有意义的取舍都报 `decision`，包括微决策。各 `method` 用 `--parent` 挂到同一 `problem` 或派发节点，子 `progress` 记实测，取舍明确时标 `adopted` 或 `dropped`。`resolve` 挂成功结果，`--ref` 指原问题，`--evidence` 写复测。`--subtopic` 分阶段，`--detail` 写依据，`--files` 列相对路径。分支带 `--subagent` 和 `--parent`。跳过读文件、搜索、列目录和 CI 轮询。需用户决策先报 `sitrepd ask`。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
