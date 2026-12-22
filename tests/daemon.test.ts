@@ -302,7 +302,10 @@ test('并发启动都复用同一实例，立即停止后不会被迟到的子�
 
 for (const count of [2, 5]) for (const different of [false, true]) {
   test(`concurrent up: ${count} callers, ${different ? 'different ports' : 'one port'}, fresh and populated`, async t => {
-    const { dir } = await fixture(t);
+    // Each race owns and cleans up its own endpoints. Don't allocate a
+    // fixture port and probe it again after another test may have reused it.
+    const dir = await realpath(privateTempDir());
+    t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }));
     // Repeat the original Linux acceptance sample sizes, including the
     // five-way race on existing databases. Keep a smaller cross-platform run.
     const rounds = process.platform === 'linux' ? (count === 2 ? 30 : 10) : 2;
