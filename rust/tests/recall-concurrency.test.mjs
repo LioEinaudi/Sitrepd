@@ -79,22 +79,24 @@ test('revoking a source invalidates searches in flight across 50,000 receipts', 
   assert.deepEqual(baseline.reply.items, [{ kind: 'decision', conclusion: 'Bound retry queue delays',
     acceptance: 'implicit_trunk', review: 'no_flag_in_window' }]);
 
-  // The third response signals that both workers hold permits. Full health
-  // then queues on the same store mutex as the physical window loaders.
-  const pending = [search(), search(), search()];
-  const first = await Promise.race(pending);
-  assert.equal(first.reply.error?.code, 'STORE_BUSY');
   assert.equal((await getHealth(target)).recall.configured, true);
-  await change('revoke');
-  const responses = await Promise.all(pending);
-  for (const { status, reply } of responses) {
-    assert.equal(status, 503);
-    assert.ok(!('items' in reply));
-  }
-  assert.deepEqual(responses.map(r => r.reply.error.code).sort(),
-    ['RECALL_UNAVAILABLE', 'RECALL_UNAVAILABLE', 'STORE_BUSY']);
+  const [first, second, third] = await Promise.all([search(), search(), search(), change('revoke')]);
   const after = await search();
   assert.equal(after.status, 200);
   assert.equal(after.reply.policy_revision, baseline.reply.policy_revision + 1);
   assert.deepEqual(after.reply.items, []);
+  assert.equal((await getHealth(target)).recall.configured, false);
+
+  // HTTP completion order cannot establish when each search read the policy.
+  // The store test revocation_after_window_load_aborts_in_flight_searches
+  // uses a barrier to require RECALL_UNAVAILABLE for that exact ordering.
+  for (const response of [first, second, third]) {
+    const { status, reply } = response;
+    if (status === 503) {
+      assert.ok(['RECALL_UNAVAILABLE', 'STORE_BUSY'].includes(reply.error.code));
+      assert.ok(!('items' in reply));
+    } else {
+      assert.deepEqual(response, reply.policy_revision === baseline.reply.policy_revision ? baseline : after);
+    }
+  }
 });

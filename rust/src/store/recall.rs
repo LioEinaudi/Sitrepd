@@ -350,6 +350,24 @@ impl Scan {
         tx.commit()?;
         Ok(windows)
     }
+
+    fn finish(
+        mut self,
+        windows: Vec<Window>,
+        store: &Mutex<Store>,
+        dir: &Path,
+        query: &Query,
+        instance: &Value,
+    ) -> Result<Value> {
+        let tasks = windows.into_iter().map(Window::screen).collect();
+        let mut candidates = Candidates::new(tasks, query);
+        let windows = self.review(store, dir, &mut candidates)?;
+        let siblings = windows.into_iter().map(Window::screen).collect();
+        let items = candidates.evaluate(siblings, query);
+        let body = crate::recall::response(instance, self.snapshot.history.revision, items);
+        self.snapshot.check(&store.blocking_lock(), dir)?;
+        Ok(body)
+    }
 }
 
 // Called on a blocking worker holding an advisory permit. The store guard
@@ -362,7 +380,7 @@ pub(crate) fn search(
     local: Option<&Privacy>,
     instance: &Value,
 ) -> Result<Value> {
-    let (mut scan, windows) = {
+    let (scan, windows) = {
         let store = store.blocking_lock();
         let Some(scan) = Scan::load(&store, dir, startup, query, local)? else {
             return Ok(crate::recall::response(
@@ -373,14 +391,7 @@ pub(crate) fn search(
         };
         scan
     };
-    let tasks = windows.into_iter().map(Window::screen).collect();
-    let mut candidates = Candidates::new(tasks, query);
-    let windows = scan.review(store, dir, &mut candidates)?;
-    let siblings = windows.into_iter().map(Window::screen).collect();
-    let items = candidates.evaluate(siblings, query);
-    let body = crate::recall::response(instance, scan.snapshot.history.revision, items);
-    scan.snapshot.check(&store.blocking_lock(), dir)?;
-    Ok(body)
+    scan.finish(windows, store, dir, query, instance)
 }
 
 #[cfg(test)]
@@ -580,6 +591,51 @@ mod tests {
         assert_eq!(scan.siblings.len(), 3);
         assert!(scan.siblings.iter().all(|s| s.event["project"] == "Busy"));
         assert!(windows.iter().all(|w| w.receipts.len() == 1));
+    }
+
+    #[test]
+    fn revocation_after_window_load_aborts_in_flight_searches() {
+        // Exercise both paths: final revalidation alone and sibling review.
+        for count in [1, MAX_TASKS + 1] {
+            let (_temp, dir, mut store) = fixture();
+            grant(&mut store, &dir, "Orders");
+            for i in 0..count {
+                task(&mut store, &format!("run-{i}"), json!({"project":"Orders"}));
+            }
+            let store = Mutex::new(store);
+            let startup = database_id(&dir).unwrap();
+            let instance = json!(uuid::Uuid::new_v4().to_string());
+            let q = query();
+            let baseline = search(&store, &dir, &startup, &q, None, &instance).unwrap();
+            assert!(!baseline["items"].as_array().unwrap().is_empty());
+            let (scan, windows) = Scan::load(&store.blocking_lock(), &dir, &startup, &q, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(scan.siblings.len(), usize::from(count > MAX_TASKS));
+
+            // Hold the writer lock as the reader resumes. The reader cannot
+            // revalidate until the revoke has been persisted and published.
+            let mut writer = store.blocking_lock();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    barrier.wait();
+                    scan.finish(windows, &store, &dir, &q, &instance)
+                });
+                barrier.wait();
+                assert!(
+                    writer
+                        .privacy
+                        .apply_recall(json!({"op":"revoke","project":"Orders"}), &startup, true)
+                        .unwrap()
+                );
+                writer.policy_revision += 1;
+                drop(writer);
+                let error = reader.join().unwrap().unwrap_err();
+                assert_eq!(error.status, 503);
+                assert_eq!(error.code, "RECALL_UNAVAILABLE");
+            });
+        }
     }
 
     #[test]
