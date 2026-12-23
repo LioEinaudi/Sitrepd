@@ -125,7 +125,7 @@ test('search and administrator requests reject ambiguous and unsafe input withou
 });
 
 test('daemon opt-in is explicit and grants are private, idempotent and database-bound', async t => {
-  const { api, cli, data, json, search, config, endpoint } = await fixture(t, false);
+  const { api, cli, data, json, search, config, endpoint, writer } = await fixture(t, false);
   const doctor = () => json('doctor', '--recall-only');
   assert.deepEqual(await doctor(), { state: 'off', server_enabled: false, sources_configured: false, mcp_env_opt_in: false });
   assert.equal((await (await api('health')).json()).recall, undefined);
@@ -170,7 +170,12 @@ test('daemon opt-in is explicit and grants are private, idempotent and database-
   await rename(join(data, 'sitrepd.sqlite'), join(data, 'previous.sqlite'));
   await cli('up', '--enable-recall');
   assert.equal((await doctor()).state, 'unconfigured');
+  const write = await writer('replacement', project);
+  await write('decision', 'choice', { text: 'Limit retry queue depth' });
   assert.deepEqual((await search()).items, []);
+  await cli('privacy', 'recall', 'grant', '--project', project);
+  assert.deepEqual((await search()).items, [{ kind: 'decision', conclusion: 'Limit retry queue depth',
+    acceptance: 'implicit_trunk', review: 'no_flag_in_window' }]);
   await writeFile(privateFile, '{}');
   for (const term of ['test', query]) {
     await error(api('recall', 'read', { query: term }), 503, 'RECALL_UNAVAILABLE');
