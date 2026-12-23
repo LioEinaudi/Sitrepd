@@ -63,7 +63,7 @@ impl Source<'_> {
         Some(Unit {
             task: self.task,
             receipt: index,
-            decision: Some(index),
+            decisions: vec![index],
             score: self.score(&[conclusion], &[event])?,
             item: json!({
                 "kind":"decision", "conclusion":conclusion,
@@ -84,7 +84,7 @@ impl Source<'_> {
         ];
         let mut events = vec![issue, fix];
         let mut approach = None;
-        let mut decision = None;
+        let mut decisions = Vec::new();
         // The closure reference proves the problem. A placement edge alone
         // cannot make an unrelated method the solution to that problem.
         let path = graph.chain(resolved)?;
@@ -100,11 +100,11 @@ impl Source<'_> {
             if !matches!(kind, "method" | "decision" | "progress") {
                 return None;
             }
-            // Review the nearest decision on the winning route even if
-            // the projected approach is a method implementing that choice.
-            if kind == "decision" && decision.is_none() {
+            // A resolution claims the whole route worked. Check every
+            // choice on it, but project only the nearest approach.
+            if kind == "decision" {
                 graph.acceptance(parent)?;
-                decision = Some(parent);
+                decisions.push(parent);
             }
             if approach.is_none() && kind != "progress" {
                 let text = field(e, "text");
@@ -123,7 +123,7 @@ impl Source<'_> {
         Some(Unit {
             task: self.task,
             receipt: resolved,
-            decision,
+            decisions,
             item,
             score,
         })
@@ -154,7 +154,7 @@ impl Candidates {
             if query.kind != "resolution" {
                 units.extend(graph.choices().filter_map(|d| source.decision(d)));
             }
-            if units[first..].iter().any(|u| u.decision.is_some()) {
+            if units[first..].iter().any(|u| !u.decisions.is_empty()) {
                 review.insert(field(graph.receipt(0), "project").to_owned());
             }
             // Even without a match, a loaded task can flag another choice.
@@ -182,13 +182,12 @@ impl Candidates {
             .collect();
         let mut checked = HashMap::new();
         self.units.retain(|u| {
-            let Some(decision) = u.decision else {
-                return true;
-            };
-            *checked.entry((u.task, decision)).or_insert_with(|| {
-                let task = &self.tasks[u.task];
-                self.review.contains(field(task.receipt(0), "project"))
-                    && task.unflagged(decision, self.tasks.iter().chain(&sources))
+            u.decisions.iter().all(|&decision| {
+                *checked.entry((u.task, decision)).or_insert_with(|| {
+                    let task = &self.tasks[u.task];
+                    self.review.contains(field(task.receipt(0), "project"))
+                        && task.unflagged(decision, self.tasks.iter().chain(&sources))
+                })
             })
         });
         rank::select(self.units, &self.tasks, query.limit)

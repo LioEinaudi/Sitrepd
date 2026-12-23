@@ -92,7 +92,7 @@ impl Signals {
 pub(super) struct Unit {
     pub task: usize,
     pub receipt: usize,
-    pub decision: Option<usize>,
+    pub decisions: Vec<usize>,
     pub item: Value,
     pub score: usize,
 }
@@ -122,7 +122,7 @@ pub(super) fn select(mut units: Vec<Unit>, tasks: &[Targets], limit: usize) -> V
     let covered: HashSet<_> = units
         .iter()
         .filter(|u| u.item["approach"]["kind"] == "decision")
-        .filter_map(|u| Some((u.task, u.decision?)))
+        .filter_map(|u| Some((u.task, *u.decisions.first()?)))
         .collect();
     units.retain(|u| !covered.contains(&(u.task, u.receipt)));
     units.sort_by_key(|u| {

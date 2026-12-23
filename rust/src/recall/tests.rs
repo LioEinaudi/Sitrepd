@@ -186,6 +186,54 @@ fn a_method_depends_on_the_decision_it_implements() {
 }
 
 #[test]
+fn resolutions_require_every_decision_between_problem_and_closure() {
+    let source = || {
+        task(
+            "original",
+            "Internal",
+            vec![
+                json!({"type":"problem","text":"Retry queue stalled"}),
+                json!({"type":"decision","text":"Isolate queue workers","outcome":"adopted",
+                    "parent_id":"e2","files":["lib/workers.rs"]}),
+                json!({"type":"decision","text":"Bound retry queue depth","parent_id":"e3","files":["lib/retry.rs"]}),
+                json!({"type":"resolve","text":"Reduced latency","evidence":"Latency stable","ref":"e2","parent_id":"e4"}),
+            ],
+        )
+    };
+    let mut unconfirmed = source();
+    unconfirmed.events[2]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("outcome");
+    assert!(search(vec![unconfirmed], "resolution").is_empty());
+
+    for (project, count) in [("Internal", 0), ("Elsewhere", 1)] {
+        let mut sibling = task(
+            "other",
+            project,
+            vec![json!({"type":"problem","text":"Worker pool failed","files":["lib/workers.rs"]})],
+        );
+        sibling.events[1]["_order"] = 9.into();
+        let units = search(vec![source(), sibling], "resolution");
+        assert_eq!(units.len(), count);
+        if let Some(item) = units.first() {
+            assert_eq!(item["approach"]["text"], "Bound retry queue depth");
+        }
+    }
+    // The older choice is reviewed but is not part of the projection.
+    let mut both = source();
+    both.events[2]["text"] = "Isolate retry queue workers".into();
+    let items = search(vec![both], "all");
+    assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .any(|u| u["conclusion"] == "Isolate retry queue workers")
+    );
+    assert!(items.iter().any(|u| u["kind"] == "resolution"));
+}
+
+#[test]
 fn dropped_hidden_incomplete_and_unsafe_routes_are_never_projected() {
     for (i, key, value) in [
         (1, "outcome", "dropped"),
