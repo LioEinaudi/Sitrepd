@@ -2,7 +2,7 @@ use std::{convert::Infallible, io, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use crate::security::{
     auth::{self, Keys, Scope},
-    privacy::{Level, Privacy, Registry},
+    privacy::{self, Level, Privacy, Registry},
     web::Sessions,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -49,6 +49,8 @@ struct Server {
     dir: std::path::PathBuf,
     public: Value,
     seeded: bool,
+    recall_enabled: bool,
+    database_id: Option<String>,
     sessions: Mutex<Sessions>,
     health: Value,
     stale: u64,
@@ -143,7 +145,7 @@ async fn bounded_body(request: Request) -> Result<axum::body::Bytes, AppError> {
         .map_err(|_| too_large())
 }
 
-async fn json_body(request: Request) -> Result<Value, AppError> {
+async fn json_bytes_body(request: Request) -> Result<axum::body::Bytes, AppError> {
     let media_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -157,7 +159,11 @@ async fn json_body(request: Request) -> Result<Value, AppError> {
             "仅接受 application/json",
         ));
     }
-    let bytes = bounded_body(request).await?;
+    bounded_body(request).await
+}
+
+async fn json_body(request: Request) -> Result<Value, AppError> {
+    let bytes = json_bytes_body(request).await?;
     // TextDecoder('utf-8', { fatal: true }) accepts a leading BOM.
     let value: Value =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
@@ -476,6 +482,31 @@ impl Server {
                 ));
             }
             self.require(req.headers(), &[Scope::Admin])?;
+            if raw == "/api/privacy/recall" {
+                if self.seeded {
+                    return Err(AppError::new(403, "READ_ONLY", "演示数据只读。"));
+                }
+                let body = privacy::decode_object(&json_bytes_body(req).await?)
+                    .ok_or_else(|| AppError::new(400, "INVALID_POLICY", "Invalid recall grant"))?;
+                self.keys.reject_credentials(&body)?;
+                let dir = self.dir.clone();
+                let startup = self.database_id.clone();
+                let enabled = self.recall_enabled;
+                let configured = self
+                    .query(move |s| {
+                        let id = crate::outbox::database_id(&dir)
+                            .map_err(|_| privacy::recall_unavailable())?;
+                        if startup.as_ref() != Some(&id) && body["op"] == "grant" {
+                            return Err(privacy::recall_unavailable());
+                        }
+                        if s.privacy.apply_recall(body, &id, enabled)? {
+                            s.policy_revision += 1;
+                        }
+                        Ok(s.privacy.recall_configured(&id))
+                    })
+                    .await?;
+                return Ok(json_response(&json!({"ok":true,"configured":configured})));
+            }
             if raw == "/api/privacy/policy" {
                 let body = json_body(req).await?;
                 self.keys.reject_credentials(&body)?;
@@ -542,7 +573,15 @@ impl Server {
             "/api/health/full" => {
                 self.require(req.headers(), &[Scope::Read, Scope::Admin])?;
                 let mut full = self.health.clone();
-                full["privacy"] = self.store.lock().await.privacy.metadata();
+                let store = self.store.lock().await;
+                full["privacy"] = store.privacy.metadata();
+                let configured = self.database_id.as_ref().is_some_and(|id| {
+                    store.privacy.recall_configured(id)
+                        && crate::outbox::database_id(&self.dir).as_ref().ok() == Some(id)
+                        && store.privacy.current()
+                });
+                full["recall"] =
+                    json!({"v":1,"enabled":self.recall_enabled,"configured":configured});
                 return Ok(json_response(&full));
             }
             "/api/tasks" => {
@@ -650,6 +689,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
             "seed",
             "demo",
             "daemon",
+            "enable-recall",
             "session-trace",
             "allow-session-query",
         ],
@@ -658,6 +698,11 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let temp = opts.has("temp");
     let seed = opts.has("seed");
     let demo = opts.has("demo");
+    let recall_enabled = opts.has("enable-recall");
+    ensure!(
+        !recall_enabled || !(seed || demo),
+        "--enable-recall cannot be used with --seed or --demo"
+    );
     let daemon = opts.has("daemon");
     let trace = if seed {
         session::Trace::default()
@@ -729,9 +774,10 @@ pub async fn serve(args: &[String]) -> Result<()> {
         .transpose()
         .context(START_ERROR)?;
     let public = json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"build":config::BUILD,"demo":demo,"auth_v":2,"read_auth":!seed});
+    let database_id = crate::outbox::database_id(&endpoint.data_dir).ok();
     let mut health = json!({
         "privacy_policy":store.privacy.floor(),
-        "database_id":crate::outbox::database_id(&endpoint.data_dir).ok().map(|id|id[..32].to_owned()),
+        "database_id":database_id.as_ref().map(|id|&id[..32]),
         "pid": std::process::id(), "port": port, "data_dir": endpoint.data_dir,
         "instance": Uuid::new_v4().to_string(), "started_at": started_at,
     });
@@ -750,6 +796,8 @@ pub async fn serve(args: &[String]) -> Result<()> {
         dir: endpoint.data_dir.clone(),
         public,
         seeded: seed,
+        recall_enabled,
+        database_id,
         sessions: Mutex::default(),
         health,
         stale,

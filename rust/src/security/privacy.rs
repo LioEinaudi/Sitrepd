@@ -1,6 +1,6 @@
 //! Policy checks for admission and explicit disclosure. Historical payloads
 //! remain byte-for-byte replayable regardless of later changes to rules.
-use super::auth::{read_private, write_private};
+use super::auth::{read_bounded, write_private};
 use crate::protocol::{AppError, valid_text};
 use anyhow::{Context, Result, ensure};
 use regex::{Regex, RegexSet};
@@ -193,13 +193,33 @@ impl Privacy {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+const REGISTRY_LIMIT: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct RecallGrants {
+    v: u8,
+    database_id: String,
+    #[serde(default)]
+    sources: BTreeMap<String, RecallSource>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecallSource {
+    #[serde(default)]
+    pub file_signals: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
     #[serde(skip)]
     path: PathBuf,
     floor: Level,
     projects: BTreeMap<String, Privacy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recall: Option<RecallGrants>,
 }
 
 pub fn valid_project(project: &str) -> bool {
@@ -225,10 +245,52 @@ pub(crate) fn restricted_text(text: &str) -> bool {
     restricted_resource(text) || PROSE_PATH.is_match(text)
 }
 
+/// File hints have their own policy. Prose must never carry paths through
+/// the text projection, even on a host with different path separators.
+pub(crate) fn restricted_recall_prose(text: &str) -> bool {
+    static PRIVATE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)(?:\.env|id_rsa|credentials|(?:\.pem|\.key|\.token)(?:$|[^a-z0-9_])|(?:^|[^\w])\.\.?/)"
+    ).unwrap()
+    });
+    if text.chars().any(super::terminal::control)
+        || super::terminal::restricted(text, restricted_text)
+        || text.contains('\\')
+        || PRIVATE_NAME.is_match(text)
+    {
+        return true;
+    }
+    // A single slash between prose words or numeric ratios is ambiguous.
+    // Withhold absolute paths, nested paths and file-like components.
+    text.split(|c: char| !(c.is_alphanumeric() || "._-/".contains(c)))
+        .any(|word| {
+            let token = word.trim_end_matches('.');
+            let Some((dir, name)) = token.split_once('/') else {
+                return false;
+            };
+            if dir.eq_ignore_ascii_case("http")
+                && name.split_once('.').is_some_and(|(a, b)| {
+                    !a.is_empty()
+                        && !b.is_empty()
+                        && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+                })
+            {
+                return false;
+            }
+            !token.eq("/")
+                && (dir.is_empty()
+                    || name.is_empty()
+                    || name.contains('/')
+                    || token.contains('.')
+                    || matches!(dir, "src" | "lib" | "bin" | "docs" | "config" | "tests"))
+        })
+}
+
 pub(crate) struct HistoricalPolicy {
     registry: Registry,
     project: Option<String>,
     local: Option<String>,
+    caller: Option<Privacy>,
 }
 
 impl HistoricalPolicy {
@@ -270,6 +332,7 @@ impl HistoricalPolicy {
             registry,
             project: project.map(str::to_owned),
             local: local.map(serde_json::to_string).transpose()?,
+            caller: None,
         })
     }
 
@@ -289,14 +352,52 @@ impl HistoricalPolicy {
                 })
             })
     }
+
+    pub(crate) fn for_recall(
+        registry: &Registry,
+        project: &str,
+        local: Option<&Privacy>,
+        caller: Option<&str>,
+    ) -> Result<Self> {
+        ensure!(valid_project(project));
+        // Copy just the two relevant policies, never the grant map.
+        let mut source = Registry::default();
+        if let Some(policy) = registry.projects.get(project) {
+            source.projects.insert(project.to_owned(), policy.clone());
+        }
+        let mut policy = Self::strict(source, Some(project), local)?;
+        policy.caller = caller.and_then(|name| registry.projects.get(name)).cloned();
+        Ok(policy)
+    }
+
+    pub(crate) fn permits_recall(&self, event: &Value) -> bool {
+        self.caller.as_ref().is_none_or(|p| p.permits(event))
+            && self.permits(event)
+            && event.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| {
+                    if key == "task_id" && value.as_str().is_some_and(super::request_task_id) {
+                        return true;
+                    }
+                    if key == "files" {
+                        !super::auth::any_string(value, &|s| {
+                            s.chars().any(super::terminal::control)
+                        })
+                    } else {
+                        !super::auth::any_string(value, &restricted_recall_prose)
+                    }
+                })
+            })
+    }
 }
 
 impl Registry {
     pub(crate) fn current(&self) -> bool {
-        let Ok(Some(bytes)) = super::auth::read_bounded(&self.path, 1024 * 1024) else {
+        let Ok(Some(bytes)) = read_bounded(&self.path, REGISTRY_LIMIT) else {
             return false;
         };
-        serde_json::from_slice::<Self>(&bytes).is_ok_and(|disk| disk.metadata() == self.metadata())
+        // We always publish the same canonical private encoding. Comparing it
+        // also detects duplicate keys and explicit nulls inserted on disk.
+        serde_json::to_vec_pretty(self).is_ok_and(|expected| expected == bytes)
     }
 
     // Use only the registry returned by authenticated full health. An
@@ -315,7 +416,8 @@ impl Registry {
         );
         let policy: Self = serde_json::from_value(health["privacy"].clone())?;
         let disk: Self = serde_json::from_slice(
-            &read_private(&dir.join("privacy.json"))?.context("missing privacy policy")?,
+            &read_bounded(&dir.join("privacy.json"), REGISTRY_LIMIT)?
+                .context("missing privacy policy")?,
         )?;
         ensure!(
             policy.metadata() == disk.metadata()
@@ -337,13 +439,26 @@ impl Registry {
 
     pub fn load(dir: &Path, floor: Option<Level>) -> Result<Self> {
         let path = dir.join("privacy.json");
-        let mut registry: Self = match read_private(&path)? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .ok()
+        let mut registry: Self = match read_bounded(&path, REGISTRY_LIMIT)? {
+            Some(bytes) => decode_object(&bytes)
+                .and_then(|v| serde_json::from_value(v).ok())
                 .context("Invalid privacy.json")?,
             None => Self::default(),
         };
         registry.path = path;
+        if let Some(grants) = &registry.recall {
+            ensure!(
+                grants.v == 1
+                    && super::auth::hex(&grants.database_id, 64)
+                    && grants.sources.keys().all(|p| valid_source(p)),
+                "Invalid recall grants"
+            );
+            if grants.sources.is_empty()
+                || crate::outbox::database_id(dir).ok().as_ref() != Some(&grants.database_id)
+            {
+                registry.recall = None;
+            }
+        }
         ensure!(
             registry.projects.keys().all(|p| valid_project(p)),
             "Invalid project in privacy.json"
@@ -364,11 +479,96 @@ impl Registry {
     }
 
     pub fn metadata(&self) -> Value {
-        json!(self)
+        json!({"floor":self.floor,"projects":self.projects})
     }
 
     fn persist(&self) -> Result<()> {
-        write_private(&self.path, &serde_json::to_vec_pretty(self)?)
+        let bytes = serde_json::to_vec_pretty(self)?;
+        ensure!(
+            bytes.len() as u64 <= REGISTRY_LIMIT,
+            "Privacy registry exceeds 1 MiB"
+        );
+        write_private(&self.path, &bytes)
+    }
+
+    pub(crate) fn recall_sources(
+        &self,
+        database_id: &str,
+    ) -> Option<&BTreeMap<String, RecallSource>> {
+        self.recall
+            .as_ref()
+            .filter(|g| g.v == 1 && g.database_id == database_id && !g.sources.is_empty())
+            .map(|g| &g.sources)
+    }
+
+    pub(crate) fn recall_configured(&self, database_id: &str) -> bool {
+        self.recall_sources(database_id).is_some()
+    }
+
+    fn revoke(&mut self, project: &str) {
+        if let Some(grants) = &mut self.recall {
+            grants.sources.remove(project);
+            if grants.sources.is_empty() {
+                self.recall = None;
+            }
+        }
+    }
+
+    pub(crate) fn apply_recall(
+        &mut self,
+        body: Value,
+        database_id: &str,
+        enabled: bool,
+    ) -> Result<bool, AppError> {
+        #[derive(Deserialize)]
+        #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+        enum Change {
+            Grant {
+                project: String,
+                #[serde(default)]
+                file_signals: bool,
+            },
+            Revoke {
+                project: String,
+            },
+            RevokeAll {},
+        }
+        let invalid = || AppError::new(400, "INVALID_POLICY", "Invalid recall grant");
+        let change = serde_json::from_value(body).map_err(|_| invalid())?;
+        let mut updated = self.clone();
+        if updated.recall_sources(database_id).is_none() {
+            updated.recall = None;
+        }
+        match change {
+            Change::Grant {
+                project,
+                file_signals,
+            } if valid_source(&project) => {
+                if !enabled {
+                    return Err(recall_disabled());
+                }
+                let grants = updated.recall.get_or_insert_with(|| RecallGrants {
+                    v: 1,
+                    database_id: database_id.to_owned(),
+                    sources: BTreeMap::new(),
+                });
+                grants
+                    .sources
+                    .insert(project, RecallSource { file_signals });
+            }
+            Change::Revoke { project } if valid_source(&project) => updated.revoke(&project),
+            Change::RevokeAll {} => updated.recall = None,
+            _ => return Err(invalid()),
+        }
+        if !self.current() {
+            return Err(recall_unavailable());
+        }
+        if self.recall == updated.recall {
+            return Ok(false);
+        }
+        updated.persist().map_err(|_| AppError::internal())?;
+        *self = updated;
+        Ok(true)
     }
 
     pub fn apply(&mut self, body: Value) -> Result<Value, AppError> {
@@ -387,6 +587,12 @@ impl Registry {
         // The caller holds the same store lock as event admission. Publish
         // before switching policies so a failed write cannot lower a limit.
         let mut updated = self.clone();
+        if self.recall.is_some() && !self.current() {
+            return Err(recall_unavailable());
+        }
+        if self.projects.get(&project) != Some(&privacy) {
+            updated.revoke(&project);
+        }
         updated.projects.insert(project, privacy);
         updated.persist().map_err(|_| AppError::internal())?;
         *self = updated;
@@ -438,9 +644,169 @@ impl Registry {
     }
 }
 
+/// Parsing into a map alone silently keeps the last of duplicate keys.
+/// Count structural colons before and after decoding, including nested objects.
+pub(crate) fn decode_object(bytes: &[u8]) -> Option<Value> {
+    fn members(bytes: &[u8]) -> usize {
+        let mut string = false;
+        let mut iter = bytes.iter();
+        let mut n = 0;
+        while let Some(byte) = iter.next() {
+            match byte {
+                b'"' => string = !string,
+                b'\\' if string => {
+                    iter.next();
+                }
+                b':' if !string => n += 1,
+                _ => {}
+            }
+        }
+        n
+    }
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    (value.is_object() && members(bytes) == members(&serde_json::to_vec(&value).ok()?))
+        .then_some(value)
+}
+
+pub(crate) fn valid_source(project: &str) -> bool {
+    valid_project(project)
+        && project.trim() == project
+        && !project.chars().any(super::terminal::control)
+}
+
+pub(crate) fn recall_disabled() -> AppError {
+    AppError::new(
+        403,
+        "RECALL_DISABLED",
+        "Cross-project recall is not enabled on this service.",
+    )
+}
+
+pub(crate) fn recall_unavailable() -> AppError {
+    AppError::new(
+        503,
+        "RECALL_UNAVAILABLE",
+        "Recall history or policy changed.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_grants_are_private_bound_and_revocable() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("service");
+        super::super::auth::prepare_dir(&dir)?;
+        let path = dir.join("sitrepd.sqlite");
+        std::fs::write(&path, "")?;
+        let database = crate::outbox::database_id(&dir)?;
+        let mut registry = Registry::load(&dir, None)?;
+        let apply = json!({"project":"Vault","privacy":{"policy":"standard"}});
+        registry.apply(apply.clone())?;
+        let before = registry.metadata();
+        let grant = json!({"op":"grant","project":"Vault","file_signals":true});
+        assert_eq!(
+            registry
+                .apply_recall(grant.clone(), &database, false)
+                .unwrap_err()
+                .code,
+            "RECALL_DISABLED"
+        );
+        assert!(registry.apply_recall(grant.clone(), &database, true)?);
+        assert!(!registry.apply_recall(grant.clone(), &database, true)?);
+        assert!(registry.current());
+        assert_eq!(registry.metadata(), before);
+        assert!(!registry.recall_configured("other"));
+        registry.apply(apply)?;
+        assert!(registry.recall_sources(&database).unwrap()["Vault"].file_signals);
+        registry.apply(json!({"project":"Vault","privacy":{"policy":"strict"}}))?;
+        assert!(!registry.recall_configured(&database));
+        assert!(registry.apply_recall(grant, &database, true)?);
+        let mut reloaded = Registry::load(&dir, None)?;
+        assert!(reloaded.recall_configured(&database));
+        assert!(reloaded.apply_recall(json!({"op":"revoke_all"}), &database, false)?);
+        assert!(!registry.current());
+        assert!(
+            registry
+                .apply_recall(json!({"op":"grant","project":"Other"}), &database, true)
+                .is_err()
+        );
+        assert!(reloaded.apply_recall(
+            json!({"op":"grant","project":"Another"}),
+            &database,
+            true
+        )?);
+        std::fs::rename(&path, dir.join("original"))?;
+        std::fs::write(&path, "")?;
+        assert!(Registry::load(&dir, None)?.recall.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn registry_size_and_ambiguous_input_fail_closed() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("service");
+        super::super::auth::prepare_dir(&dir)?;
+        let registry = Registry::load(&dir, None)?;
+        let mut large = registry.clone();
+        large
+            .projects
+            .insert("x".repeat(REGISTRY_LIMIT as usize), Privacy::default());
+        assert!(large.persist().is_err());
+        assert!(registry.current());
+        write_private(&registry.path, &vec![b' '; REGISTRY_LIMIT as usize + 1])?;
+        assert!(!registry.current());
+        assert!(Registry::load(&dir, None).is_err());
+        assert!(decode_object(br#"{"a":{"x":true,"\u0078":false}}"#).is_none());
+        assert!(decode_object(br#"{"a":"a:b\"c"}"#).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn recall_screens_paths_hidden_fields_and_caller_policy() -> Result<()> {
+        for s in [
+            "foo/bar.rs",
+            r"a\b\c.ts",
+            "./script.sh",
+            "../config.toml",
+            "a/b/c",
+            "查看.env.dev",
+            "id_rsa.pub",
+            "credentials.json",
+            "backup.pem",
+            "cert.key",
+            "write.token",
+            "/home/dev",
+            "private\u{202e}data",
+            "queue\x1b",
+            "token=abc",
+        ] {
+            assert!(restricted_recall_prose(s), "{s}");
+        }
+        for s in [
+            "p95 < 300 ms",
+            "HTTP/1.1 read/write",
+            "读写延迟降低了 30%",
+            "2/3 checks passed",
+        ] {
+            assert!(!restricted_recall_prose(s), "{s}");
+        }
+        let mut registry = Registry::default();
+        registry.projects.insert(
+            "Caller".into(),
+            Privacy {
+                allow_files: Some(false),
+                ..Default::default()
+            },
+        );
+        let policy = HistoricalPolicy::for_recall(&registry, "Source", None, Some("Caller"))?;
+        assert!(policy.permits_recall(&json!({"text":"roll back"})));
+        assert!(!policy.permits_recall(&json!({"files":["lib.rs"]})));
+        assert!(!policy.permits_recall(&json!({"detail":"check foo/log.txt"})));
+        Ok(())
+    }
 
     #[test]
     fn strict_policy_accepts_all_bundled_fixtures() {
