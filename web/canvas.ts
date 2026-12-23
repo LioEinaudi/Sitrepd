@@ -71,7 +71,7 @@ export class TreeCanvas {
   private folded = new Set<string>();
   private foldAnchor?: string;
   private scene = layoutTree(this.tree);
-  private project?: { tasks: Summary[]; open: (id: string) => void; preview: (id: string) => void };
+  private project?: { tasks: Summary[]; open: (id: string) => void; preview: (id: string) => void; latest?: Box };
   private bounds = this.scene.bounds;
   private escapeArmed = false;
   private elements = new Map<string, HTMLElement>();
@@ -79,7 +79,7 @@ export class TreeCanvas {
   private year = false;
   private events: Detail['events'] = [];
   private minimap: Minimap;
-  private target: 'all' | 'manual' | number = 'all';
+  private target: 'latest' | 'all' | 'manual' | number = 'latest';
   private inspector = byId('node-inspector');
   private camera: Camera;
   private refreshRail = setupTopicRail();
@@ -115,7 +115,7 @@ export class TreeCanvas {
           return;
         }
         if (mode === 'full') this.unfold();
-        if (this.target === 'manual' && this.inspector.hidden) this.target = 'all';
+        if (this.target === 'manual' && this.inspector.hidden) this.target = 'latest';
         this.draw();
         this.center(true);
       };
@@ -252,7 +252,8 @@ export class TreeCanvas {
     this.closeInspector();
     this.elements.clear();
     this.events = [];
-    this.target = 'all';
+    this.target = 'latest';
+    this.escapeArmed = false;
     this.tree = buildTree([]);
     this.scene = layoutTree(this.tree);
     this.bounds = this.scene.bounds;
@@ -386,9 +387,9 @@ export class TreeCanvas {
 
   showProject(tasks: Summary[], open: (id: string) => void, preview: (id: string) => void) {
     const entering = !this.project && this.events.length > 0;
-    if (this.project?.tasks[0]?.project !== tasks[0].project) {
+    if (!this.project || this.project.tasks[0].project !== tasks[0].project) {
       this.closeInspector();
-      this.target = 'all';
+      this.target = 'latest';
       this.escapeArmed = false;
       this.elements.clear();
       this.events = [];
@@ -404,11 +405,12 @@ export class TreeCanvas {
   show(task: Detail | undefined, read: number, reset = false) {
     const entering = !!this.project && !!task;
     this.project = undefined;
+    reset ||= entering;
     if (reset) {
       this.live = new HistoryView('compact');
       this.escapeArmed = false;
       this.unfold();
-      this.target = 'all';
+      this.target = 'latest';
       this.closeInspector();
     }
     const selected = this.inspector.dataset.eventId;
@@ -420,6 +422,7 @@ export class TreeCanvas {
     this.read = read;
     this.draw();
     if (selected && changed) this.renderInspector(selected, this.inspector.scrollTop);
+    if (reset && !this.bounds.width) this.camera.flyTo(0, 0, 1, false);
     this.center(entering, entering ? .78 : undefined);
   }
 
@@ -469,10 +472,12 @@ export class TreeCanvas {
     if (this.replay) return this.replay.reproject();
     if (reset && this.hasFullViewFolds) this.unfold();
     const empty = !this.scene.tiles.size;
+    this.camera.stop();
     this.draw();
     const id = this.inspector.dataset.eventId;
     if (id) this.renderInspector(id, this.inspector.scrollTop);
     if (empty && this.target !== 'manual') this.center(false);
+    else this.resolveStage();
   }
 
   private modeButtons(view: HistoryView) {
@@ -496,6 +501,7 @@ export class TreeCanvas {
       byId('no-matches').hidden = true;
       const { tasks, open, preview } = this.project;
       const map = layoutProject(tasks, compact);
+      this.project.latest = map.latest;
       this.minimap.draw(map);
       this.drawEdges(map.bounds, map.edges.map(projectEdge));
       byId('frames').replaceChildren();
@@ -569,22 +575,42 @@ export class TreeCanvas {
     return viewport;
   }
 
+  private latestBox() {
+    if (this.project) return this.project.latest;
+    const item = this.projection?.latest;
+    return item && this.scene.tiles.get(item.id);
+  }
+
+  // A filter can remove the selected stage. Retire its selection without
+  // moving the camera, but keep the target while the whole scene is empty.
+  private resolveStage() {
+    if (typeof this.target !== 'number' || !this.bounds.width) return;
+    const frame = this.scene.frames.find(f => f.segment.index === this.target);
+    if (!frame) this.target = 'latest';
+    return frame;
+  }
+
   private center(animate: boolean, entryScale?: number) {
-    const { frames, tiles } = this.scene;
-    if (!this.bounds.width) return;
-    const selected = tiles.get(this.inspector.dataset.eventId ?? '');
-    const viewport = this.viewport();
+    const frame = this.resolveStage();
     for (const control of byId('subtopics').querySelectorAll('button')) {
       control.setAttribute('aria-pressed', String(Number(control.dataset.index) === this.target));
     }
-    if (selected) {
+    if (!this.bounds.width) return this.camera.stop();
+    const viewport = this.viewport();
+    if (!this.inspector.hidden) {
+      const selected = this.scene.tiles.get(this.inspector.dataset.eventId!);
+      if (!selected) return;
       const rect = this.inspector.getBoundingClientRect();
       if (innerWidth <= 740) viewport.height = Math.max(48, rect.top - viewport.y - 16);
       else viewport.width = rect.left - viewport.x - 24;
       this.camera.fit(selected, viewport, 1.56, animate);
-    } else if (this.target !== 'manual') {
-      const frame = frames.find(f => f.segment.index === this.target);
-      this.camera.fit(frame ?? this.bounds, viewport, frame ? 1.65 : 1, animate, entryScale);
+    } else if (frame) {
+      this.camera.fit(frame, viewport, 1.65, animate);
+    } else if (this.target === 'latest') {
+      const box = this.latestBox();
+      if (box) this.camera.focusBox(box, viewport, animate, entryScale);
+    } else if (this.target === 'all') {
+      this.camera.fit(this.bounds, viewport, 1, animate, entryScale);
     }
   }
 
@@ -592,7 +618,7 @@ export class TreeCanvas {
     if (this.closeInspector()) return;
     if (this.escapeArmed && !byId('project-back').hidden) return back();
     this.fitTree();
-    this.escapeArmed = true;
+    this.escapeArmed = !byId('project-back').hidden;
   }
 
   fitTree() {

@@ -116,6 +116,16 @@ export class Camera {
     move(zoom, animate);
   }
 
+  focusBox(box: Box, viewport: Box, animate = true, entryScale?: number) {
+    const move = (z: number, smooth: boolean) => {
+      const x = viewport.x + Math.max(0, (viewport.width - box.width * z) / 2) - box.x * z;
+      const y = viewport.y + Math.max(0, (viewport.height - box.height * z) / 2) - box.y * z;
+      this.flyTo(x, y, z, smooth);
+    };
+    if (animate && entryScale && !this.reduced.matches) move(limit(entryScale), false);
+    move(1, animate);
+  }
+
   centerAt(x: number, y: number, animate: boolean) {
     this.manual();
     const { zoom } = this.view;

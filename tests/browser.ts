@@ -151,6 +151,24 @@ async function camera(page: Page) {
   });
 }
 
+async function fitOverview(page: Page) {
+  await page.locator('#fit').click();
+  return camera(page);
+}
+
+async function assertLatestCentered(page: Page, target: Locator) {
+  await target.waitFor();
+  const view = await camera(page);
+  const tile = await box(target);
+  const { width, height } = page.viewportSize()!;
+  const top = width < 760 ? 110 : 82;
+  approx(view.zoom, 1, .001);
+  approx(tile.x + tile.width / 2, width / 2);
+  approx(tile.y + tile.height / 2, (top + height - 82) / 2);
+  assert.equal(await page.locator('#zoom-value').innerText(), '100%');
+  await lod(page, 'mid');
+}
+
 async function checkTree(page: Page) {
   await lod(page, 'mid');
   const bounds = new Map<string, Rect>();
@@ -491,7 +509,7 @@ test('同源健康检查与独立窗口清单可从浏览器读取，安装图�
   assert.ok(icon.width >= 192);
 });
 
-test('深链接优先选中指定任务并展示全图，切换任务替换 URL 且不重载', async t => {
+test('深链接优先选中指定任务并居中最新节点，切换任务替换 URL 且不重载', async t => {
   const { newPage, submit, approve } = await setup(t);
   const active = 'docs:active';
   await submit(...sample, { ...sample[0], task_id: active });
@@ -499,15 +517,15 @@ test('深链接优先选中指定任务并展示全图，切换任务替换 URL 
   const task = page.locator('#task-name .mono');
   await unread(page, 15);
   assert.equal(await task.innerText(), taskId);
-  const initial = await camera(page);
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  await assertLatestCentered(page, node(page, 'e15'));
+  assert.ok((await fitOverview(page)).zoom < 1);
   const documentState = () => page.evaluate(() => [performance.timeOrigin, history.length]);
   const before = await documentState();
   await page.locator('#sidebar-toggle').click();
   await page.locator('#sidebar .task').filter({ hasText: active }).click();
   await unread(page, 1);
   assert.equal(await task.innerText(), active);
+  await assertLatestCentered(page, node(page, 'e01'));
   assert.deepEqual(await documentState(), before);
   const switched = new URL(page.url());
   assert.equal(switched.searchParams.get('task'), active);
@@ -536,8 +554,11 @@ test('CLI 续播 v14 → v15，阶段内并列试错与派发，舍弃断头、�
   assert.equal(await page.locator('#links .merge').count(), 1);
   assert.equal(await edge(page, 'e07', 'e08').count(), 1);
   assert.equal(await page.locator('#links path[data-to="e15"]').count(), 0);
+  await assertLatestCentered(page, node(page, 'e14'));
   await replay('demo/fusion.ndjson', '--from', 15);
   await unread(page, 15);
+  await assertLatestCentered(page, node(page, 'e15'));
+  await fitOverview(page);
   await checkTree(page);
   assert.match(await moduleButton(page, 'problems').innerText(), /0\s*\/\s*1/);
   assert.match(await moduleButton(page, 'decisions').innerText(), /6/);
@@ -569,6 +590,8 @@ for (const width of [1440, 320]) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await unread(page, 7);
     await checkViewport(page);
+    await assertLatestCentered(page, node(page, 'fix'));
+    await fitOverview(page);
     assert.equal(await page.locator('#view-mode [data-mode=condensed]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#tiles .node').count(), 7);
     assert.match(await moduleButton(page, 'decisions').innerText(), /0/);
@@ -798,7 +821,7 @@ test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动�
   assert.equal(await page.locator('.cluster-toggle[data-count="40"]').count(), 1);
   assert.equal(await map.locator('.map-node').count(), 17);
   await page.locator('#view-mode [data-mode=full]').click();
-  await settled(page);
+  await assertLatestCentered(page, node(page, 'e15'));
   assert.equal(await map.locator('.map-node').count(), 56);
   assert.equal(await map.locator('.map-node[data-outcome=adopted]').count(), 3);
   assert.equal(await map.locator('.map-node[data-outcome=dropped]').count(), 2);
@@ -811,15 +834,15 @@ test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动�
   approx(lanes[1].x, lanes[2].x, .1);
   const fills = await map.locator('.map-node').evaluateAll(ns => ns.map(n => getComputedStyle(n).fill));
   assert.ok(new Set(fills).size >= 5, '小地图的迷你节点应保留类型颜色');
-  const initial = await camera(page);
+  const overview = await fitOverview(page);
   const bounds = await box(map);
   const viewport = await box(view);
   assert.ok(viewport.width < bounds.width / 2);
   await page.mouse.click(bounds.x + bounds.width * .65, bounds.y + bounds.height / 2);
   const moved = await camera(page);
   const after = await box(view);
-  assert.ok(moved.x < initial.x && after.x > viewport.x);
-  assert.equal(moved.zoom, initial.zoom);
+  assert.ok(moved.x < overview.x && after.x > viewport.x);
+  assert.equal(moved.zoom, overview.zoom);
   const x = after.x + after.width / 2, y = after.y + after.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
@@ -827,15 +850,14 @@ test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动�
   await page.mouse.up();
   const dragged = await camera(page);
   assert.ok(dragged.x > moved.x);
-  assert.equal(dragged.zoom, initial.zoom);
+  assert.equal(dragged.zoom, overview.zoom);
   approx((await box(view)).x, after.x - 24, 2);
   await toggle.click();
   await map.waitFor({ state: 'hidden' });
   await toggle.click();
   await map.waitFor();
   assert.deepEqual(await camera(page), dragged);
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await fitOverview(page), overview);
   await unread(page, 56);
 });
 
@@ -924,6 +946,8 @@ for (const width of [320, 390, 1440]) {
     const active = page.locator('#view-mode [aria-pressed=true]');
     const clusters = page.locator('.cluster-toggle[aria-expanded=false]');
     const polls = page.locator('.cluster-toggle[data-first=e36]');
+    const latestGroup = page.locator('.cluster[data-capsule-id="@d:e36"]');
+    await assertLatestCentered(page, latestGroup);
     const ids = () => page.locator('.node').evaluateAll(ns => ns.map(n => n.getAttribute('data-event-id')));
     const original = events.map(e => e.event_id);
     const retained = [...original.slice(0, 18), 'e34', 'e35'];
@@ -956,12 +980,14 @@ for (const width of [320, 390, 1440]) {
     assert.equal(await active.innerText(), 'Compact');
     await activate(page.locator('#view-mode [data-mode=full]'));
     assert.equal(await active.innerText(), 'Full');
+    await assertLatestCentered(page, node(page, 'e50'));
     assert.equal(await page.locator('#spotlight').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(await ids(), original);
     assert.equal(await page.locator('.cluster-toggle').count(), 0);
     const fullWidth = await checkHistoryLayout(page, 50);
     assert.ok(condensedWidth < fullWidth * .6, `${condensedWidth} / ${fullWidth}`);
     await activate(page.locator('#view-mode [data-mode=condensed]'));
+    await assertLatestCentered(page, latestGroup);
     assert.deepEqual(await ids(), retained);
     assert.equal(await mark(page).innerText(), '+50 new ✓');
     await activate(mark(page));
@@ -1025,8 +1051,9 @@ test('空白拖拽阈值、光标锚点滚轮缩放、三级 LOD、缩放控件�
   await submit(...sample);
   const page = await newPage();
   await unread(page, 15);
+  await assertLatestCentered(page, node(page, 'e15'));
+  const overview = await fitOverview(page);
   await lod(page, 'mid');
-  const initial = await camera(page);
   const n = node(page, 'e03');
   assert.ok(await n.locator('.node-title').isVisible());
   assert.ok(await n.locator('.node-short').isHidden());
@@ -1036,12 +1063,12 @@ test('空白拖拽阈值、光标锚点滚轮缩放、三级 LOD、缩放控件�
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + 2, y + 2);
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await camera(page), overview);
   await page.mouse.move(x + 83, y + 37, { steps: 5 });
   await page.mouse.up();
   const moved = await camera(page);
-  approx(moved.x - initial.x, 83);
-  approx(moved.y - initial.y, 37);
+  approx(moved.x - overview.x, 83);
+  approx(moved.y - overview.y, 37);
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, 1200);
   await lod(page, 'far');
@@ -1069,13 +1096,13 @@ test('空白拖拽阈值、光标锚点滚轮缩放、三级 LOD、缩放控件�
   approx((await camera(page)).zoom, 2.2, .001);
   assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [x, y]), 'canvas-stage');
   await page.mouse.dblclick(x, y);
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await camera(page), overview);
   const origin = await box(n);
   await page.mouse.move(origin.x + 24, origin.y + 28);
   await page.mouse.down();
   await page.mouse.move(origin.x + 42, origin.y + 28, { steps: 4 });
   await page.mouse.up();
-  approx((await camera(page)).x - initial.x, 18);
+  approx((await camera(page)).x - overview.x, 18);
   assert.ok(await page.locator('#node-inspector').isHidden(), '拖动节点时不得误开详情');
 });
 
@@ -1084,7 +1111,7 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   await submit(...sample);
   const page = await newPage();
   await unread(page, 15);
-  const initial = await camera(page);
+  const overview = await fitOverview(page);
   await node(page, 'e07').click();
   await lod(page, 'near');
   const panel = await inspector(page, 'e07');
@@ -1147,10 +1174,12 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   assert.equal(await winner.locator('.original').innerText(), sample[5].text);
   await winner.locator('.siblings [data-jump="e04"]').click();
   await inspector(page, 'e04');
+  const inspected = await camera(page);
   await escape(page);
   await page.locator('#node-inspector').waitFor({ state: 'hidden' });
+  assert.deepEqual(await camera(page), inspected);
   await escape(page);
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await camera(page), overview);
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await node(page, 'e08').click();
@@ -1176,8 +1205,7 @@ test('详情保留原文与证据，签名精确到秒，排障与派发清单�
   assert.doesNotMatch(await dropped.innerText(), protocol);
   await dropped.getByRole('button', { name: '关闭详情' }).click();
   assert.ok(await dropped.isHidden());
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await fitOverview(page), overview);
   await node(page, 'e06').click();
   await inspector(page, 'e06');
   assert.equal(await page.evaluate(() => document.elementFromPoint(40, 120)?.id), 'canvas-stage');
@@ -1239,7 +1267,7 @@ test('展开和收起分支保留镜头、操作节点和点阵位置，只有�
   await unread(page, 15);
   const root = node(page, 'e08');
   const toggle = root.locator('.branch-toggle');
-  const initial = await camera(page);
+  const overview = await fitOverview(page);
   await page.locator('.subtopic-go').last().click();
   await settled(page);
   await page.mouse.move(720, 150);
@@ -1247,7 +1275,7 @@ test('展开和收起分支保留镜头、操作节点和点阵位置，只有�
   await page.mouse.move(799, 184, { steps: 5 });
   await page.mouse.up();
   const before = await camera(page);
-  assert.ok(before.zoom > initial.zoom);
+  assert.ok(before.zoom > overview.zoom);
   const position = await box(root);
   const grid = () => page.locator('#canvas-stage').evaluate(el => el.style.backgroundPosition);
   const origin = await grid();
@@ -1266,14 +1294,13 @@ test('展开和收起分支保留镜头、操作节点和点阵位置，只有�
     assert.deepEqual(await camera(page), before);
     assert.deepEqual(await box(root), position);
   }
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await fitOverview(page), overview);
   // Interrupt a flight in the same frame, before the browser can advance it.
   await page.evaluate(() => {
     document.querySelector<HTMLButtonElement>('#zoom-in')!.click();
     document.querySelector<HTMLButtonElement>('[data-event-id="e08"] .branch-toggle')!.click();
   });
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await camera(page), overview);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
 });
 
@@ -1282,7 +1309,7 @@ test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头',
   await submit(...sample);
   const page = await newPage();
   await unread(page, 15);
-  const initial = await camera(page);
+  const overview = await fitOverview(page);
   assert.deepEqual(await moduleIds(page), ['problems', 'decisions']);
   const panel = page.locator('#hud-panel');
   assert.ok(await panel.isHidden());
@@ -1299,9 +1326,8 @@ test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头',
   await panel.locator('[data-jump="e03"]').click();
   await inspector(page, 'e03');
   assert.ok(await panel.isHidden());
-  assert.ok((await camera(page)).zoom > initial.zoom);
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  assert.ok((await camera(page)).zoom > overview.zoom);
+  assert.deepEqual(await fitOverview(page), overview);
   assert.ok(await page.locator('#node-inspector').isHidden());
 
   for (const { root, next, lanes } of forks) {
@@ -1311,7 +1337,7 @@ test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头',
     const initialGap = await gap();
     for (const collapsed of [true, false]) {
       await toggle.click();
-      assert.deepEqual(await camera(page), initial);
+      assert.deepEqual(await camera(page), overview);
       assert.deepEqual(await box(node(page, root)), position);
       const count = collapsed ? 15 - lanes.flat().length : 15;
       assert.equal(await toggle.getAttribute('aria-expanded'), String(!collapsed));
@@ -1352,14 +1378,13 @@ test('分支折叠、模块悬浮窗开合及定位、阶段导航联动镜头',
   for (const name of [...topics].reverse()) {
     const button = page.locator(`#subtopics .subtopic-go[data-subtopic="${name}"]`);
     await button.click();
-    assert.notDeepEqual(await camera(page), initial);
+    assert.notDeepEqual(await camera(page), overview);
     assert.equal(await button.getAttribute('aria-pressed'), 'true');
     assert.ok(await page.locator('#node-inspector').isHidden());
     const f = await box(frame(page, name));
     assert.ok(f.x >= 0 && f.right <= 1440 && f.y >= 0 && f.bottom <= 900);
   }
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  assert.deepEqual(await fitOverview(page), overview);
   await unread(page, 15);
 });
 
@@ -1725,6 +1750,51 @@ test('连续阶段优先于会话分段，缺少阶段时可回退旧会话名',
   await checkReplay(page, 4, 4, false);
 });
 
+test('live updates follow late branches, preserve manual and stage views, and refit an explicit overview', async t => {
+  const { newPage, submit } = await setup(t);
+  const reports = interleaved.slice();
+  reports[21] = { ...reports[21], detail: 'Checked the release notes.\n'.repeat(50) };
+  await submit(...reports.slice(0, 8));
+  const page = await newPage();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const advance = async (from: number, to: number) => {
+    await submit(...reports.slice(from, to));
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await unread(page, to);
+  };
+  await assertLatestCentered(page, node(page, 'e08'));
+  await advance(8, 9);
+  await assertLatestCentered(page, node(page, 'e09'));
+  assert.ok((await box(node(page, 'e09'))).x < (await box(node(page, 'e08'))).x);
+  await page.locator('#zoom-in').click();
+  const manual = await camera(page);
+  await advance(9, 11);
+  assert.deepEqual(await camera(page), manual);
+  const first = page.locator('.subtopic-go').first();
+  await first.click();
+  const stage = frame(page, interleaved[0].subtopic!);
+  const before = await box(stage);
+  await advance(11, 15);
+  assert.equal(await first.getAttribute('aria-pressed'), 'true');
+  const after = await box(stage);
+  approx(after.x, before.x);
+  approx(after.y, before.y);
+  approx(after.width, before.width);
+  const overview = await fitOverview(page);
+  await advance(15, 22);
+  const updated = await camera(page);
+  assert.ok(updated.zoom < overview.zoom);
+  assert.deepEqual(updated, await fitOverview(page));
+  await page.locator('#view-mode [data-mode=full]').click();
+  assert.deepEqual(await camera(page), updated);
+  await node(page, 'e22').locator('.node-open').click();
+  const panel = await inspector(page, 'e22');
+  await panel.evaluate(el => { el.scrollTop = 60; });
+  await advance(22, 23);
+  await inspector(page, 'e22');
+  assert.equal(await panel.evaluate(el => el.scrollTop), 60);
+});
+
 test('25 条交错汇报仅按主干分框，异步节点紧贴所属阶段且保留原始主题', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...interleaved);
@@ -1839,6 +1909,7 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   for (const [id, label] of [['e01', 'Start'], ['e02', 'Progress'], ['e03', 'Resolved'], ['e07', 'Fix'], ['e15', 'Done']]) {
     assert.equal(await node(page, id).locator('.type').textContent(), label);
   }
+  await fitOverview(page);
   await toggle.click();
   await settled(page);
   await node(page, 'e07').click();
@@ -1898,6 +1969,76 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
 
 const projectCard = (page: Page, id: string) => page.locator('.project-node[data-task-id="' + id + '"]');
 
+test('mobile task and project entry centers the latest card below the controls at 100%', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample, ...fixture('demo/project-zh.ndjson'));
+  for (const width of [320, 390]) {
+    const page = await newPage(width, true, '/?task=' + taskId, 'en-US', async tab => {
+      await tab.emulateMedia({ reducedMotion: 'reduce' });
+      await tab.setViewportSize({ width, height: width === 320 ? 568 : 800 });
+    });
+    await assertLatestCentered(page, node(page, 'e15'));
+    const scales = await page.evaluate(() => {
+      const stage = document.getElementById('canvas-stage')!;
+      const observer = new MutationObserver(() => {});
+      observer.observe(stage, { attributes: true, attributeFilter: ['data-zoom', 'data-moving'], attributeOldValue: true });
+      document.getElementById('project-back')!.click();
+      const values = observer.takeRecords().map(change => change.oldValue);
+      observer.disconnect();
+      return values;
+    });
+    assert.ok(scales.every(scale => scale === '1'));
+    const latest = projectCard(page, 'docs-localize');
+    await assertLatestCentered(page, latest);
+    await latest.locator('.project-open').tap();
+    await assertLatestCentered(page, node(page, 'e03'));
+    for (const width of [561, 560]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.locator('#canvas-stage[data-layout=' + (width === 560 ? 'compact' : 'desktop') + ']').waitFor();
+      await assertLatestCentered(page, node(page, 'e03'));
+    }
+    await page.context().close();
+  }
+});
+
+test('short windows keep oversized project and report headers clickable at 100%', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(960, false, '/?project=帮助中心迁移', 'en-US',
+    tab => tab.setViewportSize({ width: 960, height: 290 }));
+  for (const card of [projectCard(page, taskId), node(page, 'e15')]) {
+    await card.waitFor();
+    assert.equal((await camera(page)).zoom, 1);
+    const rect = await box(card);
+    approx(rect.y, 82);
+    assert.ok(rect.height > 290 - 2 * 82);
+    for (const hud of await page.locator('#hud-top-left, #hud-top-right').all()) {
+      assert.ok((await box(hud)).bottom <= rect.y);
+    }
+    await card.locator('.project-open, .node-open').click({ position: { x: 24, y: 20 } });
+  }
+  await page.locator('#node-inspector[data-event-id=e15]').waitFor();
+});
+
+test('the project map follows a newly cancelled branch and respects manual zoom on later updates', async t => {
+  const { newPage, submit } = await setup(t);
+  const extra = fixture('demo/project-zh.ndjson');
+  const branch = extra.filter(e => e.task_id === 'docs-suggest');
+  const others = extra.filter(e => e.task_id !== 'docs-suggest');
+  await submit(...sample, ...branch.slice(0, 2), ...others.slice(0, -1));
+  const page = await newPage();
+  await assertLatestCentered(page, projectCard(page, 'docs-localize'));
+  await submit(branch[2]);
+  const cancelled = projectCard(page, 'docs-suggest');
+  await page.locator('.project-node[data-status=cancelled]').waitFor();
+  await assertLatestCentered(page, cancelled);
+  await page.locator('#zoom-in').click();
+  const manual = await camera(page);
+  await submit(others.at(-1)!);
+  await projectCard(page, 'docs-localize').locator('.project-issues').waitFor();
+  assert.deepEqual(await camera(page), manual);
+});
+
 test('项目树只读列表摘要，支持任务分叉、预览、下钻、面包屑、Esc 和跨层已读', async t => {
   const { newPage, submit, detailRequests, approve } = await setup(t);
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));
@@ -1906,6 +2047,8 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
   await root.waitFor();
   const url = () => new URL(page.url());
   const name = '帮助中心迁移';
+  const active = projectCard(page, 'docs-localize');
+  await assertLatestCentered(page, active);
   const initial = await camera(page);
   assert.equal(url().searchParams.get('project'), name);
   assert.equal(url().searchParams.get('task'), null);
@@ -1922,7 +2065,6 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
   assert.match(await root.innerText(), /3 阶段 · 15 节点/);
   assert.match(await root.locator('.project-evidence').innerText(), /240/);
   assert.equal(await root.locator('.project-unread').innerText(), '+15');
-  const active = projectCard(page, 'docs-localize');
   assert.match(await active.locator('.project-issues').innerText(), /1/);
   await active.locator('.project-preview').click();
   const preview = page.locator('#hud-panel[data-preview]');
@@ -1932,17 +2074,17 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
   assert.match(await page.locator('#task-name').innerText(), /Task Map/);
   assert.deepEqual(await camera(page), initial);
   await escape(page);
+  const overview = await fitOverview(page);
+  assert.notDeepEqual(overview, initial);
   await root.click({ button: 'right' });
   assert.match(await preview.innerText(), /240/);
   await escape(page);
   await page.locator('#zoom-in').click();
-  assert.ok((await camera(page)).zoom > initial.zoom);
-  await page.locator('#fit').click();
-  assert.deepEqual(await camera(page), initial);
+  assert.ok((await camera(page)).zoom > overview.zoom);
+  assert.deepEqual(await fitOverview(page), overview);
   assert.deepEqual(detailRequests, []);
   await root.locator('.project-open').click();
-  await node(page, 'e07').waitFor();
-  await settled(page);
+  await assertLatestCentered(page, node(page, 'e15'));
   assert.equal(url().searchParams.get('task'), taskId);
   assert.equal(url().searchParams.get('project'), name);
   assert.equal(await page.locator('.stage-frame').count(), 3);
@@ -1955,22 +2097,26 @@ test('项目树只读列表摘要，支持任务分叉、预览、下钻、面�
     assert.ok(await page.locator('#task-name b').evaluate(el => el.scrollWidth <= el.clientWidth),
       '面包屑保留短任务 ID，长项目名可截断 ' + width);
   }
+  const taskOverview = await fitOverview(page);
   await node(page, 'e07').click();
   const panel = await inspector(page, 'e07');
   assert.equal(await panel.locator('.original').innerText(), sample[6].text);
+  const inspecting = await camera(page);
   await escape(page);
   assert.ok(await panel.isHidden());
+  assert.deepEqual(await camera(page), inspecting);
   await escape(page);
-  await settled(page);
+  assert.deepEqual(await camera(page), taskOverview);
   assert.equal(url().searchParams.get('task'), taskId);
   await escape(page);
   await root.waitFor();
   assert.equal(url().searchParams.get('task'), null);
-  await settled(page);
+  await assertLatestCentered(page, active);
+  await fitOverview(page);
   await root.locator('.project-open').click();
   await mark(page).click();
   await page.locator('#project-back').click();
-  await root.waitFor();
+  await assertLatestCentered(page, active);
   assert.equal(await root.locator('.project-unread').count(), 0);
   assert.equal(url().searchParams.get('source'), 'demo');
   assert.equal(url().hash, '#canvas');
@@ -2012,6 +2158,7 @@ test('项目与独立任务可折叠搜索、直接定位，英文样例无阶�
   await settled(page);
   assert.deepEqual(await page.locator('.stage-label b').allInnerTexts(), ['Preparation', 'Link repair', 'QA and release']);
   assert.deepEqual(await page.locator('.subtopic-go').allInnerTexts(), ['Preparation', 'Link repair', 'QA and release']);
+  await fitOverview(page);
   await node(page, 'e03').click();
   const panel = await inspector(page, 'e03');
   assert.equal(await panel.locator('.detail').textContent(), english[2].detail);
@@ -2241,11 +2388,14 @@ test('replay stays within the inclusive prefix across controls, inspection, shor
   await returnLive(page).click();
   await checkDisposed(page);
   await unread(page, 15);
+  await assertLatestCentered(page, node(page, 'e15'));
   assert.equal(await page.locator('#view-mode [data-mode=condensed]').getAttribute('aria-pressed'), 'true');
   await page.locator('.subtopic-go').nth(1).click();
   await page.locator('#replay-stage').click();
   await checkReplay(page, 3, 15, true);
   await returnLive(page).click();
+  await assertLatestCentered(page, node(page, 'e15'));
+  await fitOverview(page);
   await node(page, 'e07').locator('.node-open').click();
   await page.locator('#replay-node').click();
   await checkReplay(page, 7, 15, true);
@@ -2368,7 +2518,7 @@ test('in-flight and later reports stay buffered during replay without reading th
   await checkReplay(page, cursor, 8);
   assert.equal(await mark(page).evaluate(el => el.onclick), null);
   await returnLive(page).click();
-  await node(page, 'e10').waitFor();
+  await assertLatestCentered(page, node(page, 'e10'));
   assert.match(await mark(page).innerText(), /\+2 new/);
   assert.deepEqual(await read(), [8]);
   await page.locator('#silent').waitFor();
@@ -2713,6 +2863,66 @@ const typeButton = (page: Page) => page.locator('#node-types');
 const typeOption = (page: Page, kind: string) => page.locator('#type-options input[value=' + kind + ']');
 const savedKinds = (page: Page) => page.evaluate(() => localStorage.getItem('sitrepd:node-kinds'));
 
+test('an empty task starts at a neutral zoom and follows the first matching report', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample.slice(0, 2));
+  const page = await newPage(1440, false, '/?project=帮助中心迁移', 'en-US', async tab => {
+    await tab.addInitScript(() => {
+      localStorage.setItem('sitrepd:node-kinds', JSON.stringify({ v: 1, hidden: ['start', 'progress'] }));
+    });
+  });
+  await projectCard(page, taskId).waitFor();
+  await page.locator('#zoom-in').click();
+  assert.ok((await camera(page)).zoom > 1);
+  await projectCard(page, taskId).locator('.project-open').click();
+  await page.locator('#no-matches').waitFor();
+  assert.deepEqual(await camera(page), { x: 0, y: 0, zoom: 1 });
+  await submit(sample[2]);
+  await assertLatestCentered(page, node(page, 'e03'));
+  const moving = await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('.subtopic-go')!.click();
+    document.querySelector<HTMLInputElement>('#type-options input[value=problem]')!.click();
+    return document.getElementById('canvas-stage')!.hasAttribute('data-moving');
+  });
+  assert.equal(moving, false);
+  await page.locator('#no-matches button').click();
+  await page.locator('.subtopic-go[data-index="1"][aria-pressed=true]').waitFor();
+  assert.ok((await camera(page)).zoom > 1);
+});
+
+test('saved filters focus the latest visible report and mode changes respect folds and missing stages', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(1440, false, '/', 'en-US', async tab => {
+    await tab.addInitScript(() => {
+      localStorage.setItem('sitrepd:node-kinds', JSON.stringify({ v: 1, hidden: ['finish'] }));
+    });
+  });
+  await assertLatestCentered(page, node(page, 'e14'));
+  const full = page.locator('#view-mode [data-mode=full]');
+  const compact = page.locator('#view-mode [data-mode=condensed]');
+  await full.click();
+  await assertLatestCentered(page, node(page, 'e14'));
+  await node(page, 'e08').locator('.branch-toggle').click();
+  await compact.click();
+  await assertLatestCentered(page, node(page, 'e08'));
+  const stage = page.locator('.subtopic-go[data-index="0"]');
+  await stage.click();
+  const selected = await camera(page);
+  await full.click();
+  assert.equal(await stage.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await camera(page), selected);
+  await typeButton(page).click();
+  await typeOption(page, 'start').uncheck();
+  await typeOption(page, 'progress').uncheck();
+  assert.equal(await stage.count(), 0);
+  assert.deepEqual(await camera(page), selected);
+  await escape(page);
+  await compact.click();
+  await assertLatestCentered(page, node(page, 'e14'));
+  assert.equal(await page.locator('.subtopic-go[aria-pressed=true]').count(), 0);
+});
+
 test('node types reconnect method results, retain selection and restore the category from the inspector', async t => {
   const { newPage, replay, approve } = await setup(t);
   await replay('demo/method.ndjson');
@@ -2775,6 +2985,8 @@ test('node types reconnect method results, retain selection and restore the cate
   await escape(page);
   assert.equal(await node(page, 'r2').count(), 0);
   assert.ok(await result.getByRole('button', { name: 'Show category' }).isVisible());
+  await page.locator('#view-mode [data-mode=full]').click();
+  assert.deepEqual(await camera(page), selected);
   await result.locator('.lineage [data-jump=m2]').click();
   assert.ok(await page.locator('#node-inspector[data-event-id=m2]').isVisible());
   await moduleButton(page, 'problems').click();
@@ -2846,7 +3058,9 @@ test('sparse stage rails and a completely hidden history retain controls and rec
   await escape(page);
   assert.equal(await page.locator('#replay-count').innerText(), '13 / 15');
   await returnLive(page).click();
+  assert.deepEqual(await camera(page), { x: 0, y: 0, zoom: 1 });
   await page.locator('#no-matches button').click();
+  await assertLatestCentered(page, node(page, 'e15'));
   assert.equal(await savedKinds(page), '{"v":1,"hidden":[]}');
   assert.equal(await page.locator('.node').count(), sample.length);
   assert.equal(await page.locator('.map-node').count(), sample.length);
@@ -2917,6 +3131,7 @@ test('320px live and replay filters sync across tabs without fetching or moving 
   await checkReplay(page, 3, 15);
   assert.equal(await typeButton(page).getAttribute('aria-label'), 'Node types · 11/11');
   await returnLive(page).tap();
+  await assertLatestCentered(page, node(page, 'e15'));
   assert.equal(await page.locator('.node').count(), 15);
   assert.deepEqual(detailRequests, ['/api/tasks/' + taskId]);
 });
