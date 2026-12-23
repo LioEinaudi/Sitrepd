@@ -10,6 +10,8 @@ The Web UI defaults to English and follows the top-right `中` / `EN` preference
 
 Reference screenshots: [Project Map (Light)](../docs/project-map.png) · [Project Map (Dark)](../docs/project-map-dark.png) · [Execution Canvas (Light)](../docs/dashboard.png) · [Execution Canvas (Dark)](../docs/dashboard-dark.png).
 
+The map and canvas open at 100% zoom on the latest visible card. Choose **Fit** on the map to find `docs-move`. Its canvas opens on `#15`. Choose **Fit** again or double-click empty space to see earlier reports such as `#3` and `#8`.
+
 ## L1 · Project Task Map (`Help Center Migration`)
 
 | Task | Lines | Parent Task | Status | What to Inspect |

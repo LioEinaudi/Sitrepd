@@ -6,6 +6,10 @@ The embedded web UI provides a read-only browser view organized into three level
 
 ## Controls & Navigation
 
+Both views open at **100% zoom**. The Project Task Map centers the most recently updated task, including failed and cancelled tasks. The Execution Canvas centers the latest visible report, skipping hidden node types. If that report is grouped or folded, the canvas centers its **+N details** card or the head of its branch. In short windows, the card header stays below the top controls.
+
+Live updates follow the latest visible card until you navigate elsewhere. If you pan or zoom, the view stays where you left it. If you select a stage or choose **Fit**, updates keep that stage or the whole graph in view. To see the overview, choose **Fit**, double-click empty space or press `Esc` with all panels closed.
+
 | Surface | Interaction |
 |---|---|
 | **Project Task Map (L1)** | Click any task card to enter its **Execution Canvas** (L2). Click the eye button or right-click a card to preview its goal, parent task, stage and node counts, issue counts, next step, or evidence. |
@@ -37,7 +41,7 @@ Look for the fuchsia wrench labeled **Method**. In the inspector, select a metho
 
 Open **Node types** next to **Compact** and **Full**. On small screens, look for the filter icon. All 11 types start enabled. A count of **9/11** means nine types are visible. Use `Tab` to move between checkboxes, `Space` to toggle a type and `Esc` to close the panel.
 
-Try hiding **Method**. The canvas reconnects the **Result** cards to the issue and keeps the **Resolution** connected. The minimap follows the visible cards. The project map, module histories, unread counts, resolutions and answers stay intact. Open a hidden report from a module or inspector link and choose **Show category** to bring back that type.
+Try hiding **Method**. The canvas reconnects the **Result** cards to the issue and keeps the **Resolution** connected. The minimap follows the visible cards. Changing the filter keeps the live view in place while cards remain visible. The project map, module histories, unread counts, resolutions and answers stay intact. Open a hidden report from a module or inspector link and choose **Show category** to bring back that type.
 
 Choose **Reset All** in the panel or on the canvas when nothing matches. This restores all types and keeps your view mode, **Focus** setting and any open groups that still apply. To see every report, including folded branches, choose **Full** and then **Reset All**.
 
@@ -55,7 +59,7 @@ Replay counts hidden reports too. If the current report is hidden, the controls 
 - Pan, zoom or use the minimap to stop following. Resume or recenter to follow again. On phones, open **⋯** for pacing, idle skipping and recentering.
 - **Event order** defaults to 900 ms per report at 1×. **Real time** uses gaps between server receipts. **Skip idle** compresses gaps over 10 seconds to 700 ms by default. Both modes support 0.5×, 1×, 2× and 4× after compression. A gap alone says nothing about agent activity.
 
-Polling continues. Playback stops at the last report available on entry. **+N live** shows arrivals alongside the live total. **Return to Live** (**Live** on mobile) restores your view preference and shows the latest reports.
+Polling continues. Playback stops at the last report available on entry. **+N live** shows arrivals alongside the live total. **Return to Live** (**Live** on mobile) restores your live view mode and resumes following the latest visible report at 100% zoom, including reports that arrived during replay.
 
 Browser replay never marks reports read, sends writes, reruns agents or changes SQLite. The separate CLI command `sitrepd replay` submits events.
 
