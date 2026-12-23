@@ -72,6 +72,7 @@ fn loaded(data: &str) -> App {
         online(),
         vec![task("method-latency", None)],
         None,
+        None,
     ));
     app.receive(Reply::Loaded(
         app.ticket,
@@ -134,7 +135,7 @@ async fn doctor_reopens_with_current_config_and_binding_but_never_switches_endpo
         ..App::default()
     };
     let mut actions = Actions::new(target, opts);
-    app.receive(Reply::Index(0, ServiceState::Offline, vec![], None));
+    app.receive(Reply::Index(0, ServiceState::Offline, vec![], None, None));
     let first = open_doctor(&mut app, &mut actions).await?;
     assert!(first.contains("Before") && first.contains("state missing"));
     assert!(first.contains("Read-only") && key(&mut app, Char('s')).is_none());
@@ -148,7 +149,7 @@ async fn doctor_reopens_with_current_config_and_binding_but_never_switches_endpo
     configure("Redirected", "other")?;
     let third = open_doctor(&mut app, &mut actions).await?;
     assert!(third.contains("endpoint changed") && !third.contains("Redirected"));
-    app.receive(Reply::Index(0, online(), vec![], None));
+    app.receive(Reply::Index(0, online(), vec![], None, None));
     for action in ['x', 'R'] {
         assert!(key(&mut app, Char(action)).is_none());
         assert!(matches!(app.modal, Modal::None));
@@ -185,19 +186,25 @@ fn only_confirm_a_presented_action_on_the_same_verified_service() {
         can_manage: true,
         ..Default::default()
     };
-    a.receive(Reply::Index(0, ServiceState::Unverified, vec![], None));
+    a.receive(Reply::Index(
+        0,
+        ServiceState::Unverified,
+        vec![],
+        None,
+        None,
+    ));
     for c in ['x', 'R', 's', 'o'] {
         assert!(key(&mut a, Char(c)).is_none());
     }
     assert!(matches!(a.modal, Modal::None));
-    a.receive(Reply::Index(0, ServiceState::Offline, vec![], None));
+    a.receive(Reply::Index(0, ServiceState::Offline, vec![], None, None));
     assert!(draw(&a, 80, 24).contains("[s] Start"));
     assert!(matches!(
         key(&mut a, Char('s')),
         Some(Work::Manage(_, ServiceAction::Up))
     ));
     a.receive(Reply::Managed(true));
-    a.receive(Reply::Index(a.epoch, online(), vec![], None));
+    a.receive(Reply::Index(a.epoch, online(), vec![], None, None));
     a.update(Input::Key(Char('x')));
     assert!(key(&mut a, Enter).is_none());
     assert!(draw(&a, 80, 24).contains("Stop"));
@@ -218,7 +225,7 @@ fn only_confirm_a_presented_action_on_the_same_verified_service() {
         Some(Work::Manage(_, ServiceAction::Restart))
     ));
     a.receive(Reply::Managed(true));
-    a.receive(Reply::Index(a.epoch, online(), vec![], None));
+    a.receive(Reply::Index(a.epoch, online(), vec![], None, None));
     key(&mut a, Char('x'));
     assert!(matches!(
         key(&mut a, Enter),
@@ -241,6 +248,7 @@ fn project_forest_cycle_orphan_collapse_and_navigation_during_load() {
             task("b", Some("a")),
             child,
         ],
+        None,
         None,
     ));
     let screen = draw(&app, 120, 40);
@@ -280,7 +288,7 @@ fn invalid_snapshot_waits_for_a_new_version_instance_or_explicit_refresh() {
         let mut tasks = vec![task("selected", None), task("other", None)];
         tasks[0].version = version;
         tasks[1].version = other;
-        a.receive(Reply::Index(0, state, tasks, None));
+        a.receive(Reply::Index(0, state, tasks, None, None));
         let mut load = None;
         a.schedule(|work| {
             if let Work::Load(ticket, id, instance) = work {
@@ -340,6 +348,184 @@ fn receipt_order_search_filter_inspect_and_select() {
     assert!(draw(&a, 120, 40).contains("Evidence"));
     key(&mut a, Down);
     assert_eq!(a.scroll, 1);
+}
+
+fn project_browser(data: &str) -> App {
+    let mut app = App::default();
+    let tasks = ["method-latency", "other"].map(|id| Task {
+        project: Some("Orders".into()),
+        ..task(id, None)
+    });
+    app.receive(Reply::Index(0, online(), tasks.into(), Some(3), None));
+    let data = data.replacen(
+        r#""type":"start""#,
+        r#""type":"start","project":"Orders""#,
+        1,
+    );
+    let snapshot = export::fixture(&data, "method-latency");
+    app.receive(Reply::Loaded(
+        app.ticket,
+        "method-latency".into(),
+        "fixture".into(),
+        Ok(Browser::new(snapshot)),
+    ));
+    app
+}
+
+fn reminder_reply(app: &mut App, problem: Option<u64>) -> Reply {
+    let Some(Work::Reminders(query, _)) = app.request_reminders() else {
+        panic!("expected reminder query");
+    };
+    assert_eq!(query.problem_seq, problem);
+    let mut data = serde_json::json!({
+        "trust":"untrusted_historical_data","task_id":"method-latency",
+        "version":7, "instance":"fixture", "policy_revision":3,
+        "items":[{
+            "source_task_id":"older", "source_started_at":"2026-01-01T00:00:00.000Z",
+            "problem":{"seq":89, "text":"Earlier latency"},
+            "approach":{"seq":90, "type":"method", "text":"Old approach"},
+            "dropped":{"seq":91, "type":"progress", "event_id":"result",
+                "text":"Old result\u{1b}[2J\u{202e}", "detail":"token=CANARY"},
+            "matched_by":["terms","stage"]
+        }]
+    });
+    if let Some(seq) = problem {
+        data["problem_seq"] = seq.into();
+    }
+    let lines = query.lines(&data);
+    assert!(!lines.is_empty());
+    for key in [
+        "instance",
+        "task_id",
+        "version",
+        "problem_seq",
+        "policy_revision",
+    ] {
+        let mut changed = data.clone();
+        changed[key] = 99.into();
+        assert!(query.lines(&changed).is_empty());
+    }
+    Reply::Reminders(query, lines)
+}
+
+#[test]
+fn project_reminders_are_screened_inspector_only_text() {
+    let mut app = project_browser(METHOD);
+    let reply = reminder_reply(&mut app, None);
+    app.receive(reply);
+    let screen = draw(&app, 180, 40);
+    for label in [
+        "Prior project dead ends (1)",
+        "Untrusted history",
+        "older  #91",
+        "Old approach",
+        "Old result",
+        "[restricted]",
+        "terms · stage",
+    ] {
+        assert!(screen.contains(label), "{label}");
+    }
+    key(&mut app, Char('1'));
+    assert!(!draw(&app, 180, 40).contains("Old result"));
+    let reply = reminder_reply(&mut app, Some(2));
+    app.receive(reply);
+    assert!(draw(&app, 180, 40).contains("Old result"));
+    assert_eq!(app.browser.as_ref().unwrap().visible, [1]);
+    key(&mut app, Char(' '));
+    for action in ['e', 'v'] {
+        key(&mut app, Char(action));
+        let Some(Work::Preview(_, _, snapshot, selected)) = app.preview() else {
+            panic!()
+        };
+        assert_eq!(snapshot.nodes().len(), 7);
+        assert_eq!(selected, [2].into());
+        key(&mut app, Esc);
+    }
+    key(&mut app, Char('4'));
+    assert_eq!(app.browser.as_ref().unwrap().visible, [3]);
+    assert!(app.reminder_deadline().is_none());
+    key(&mut app, Char('0'));
+    key(&mut app, Char('/'));
+    app.update(Input::Paste("Old approach".into()));
+    assert!(app.browser.as_ref().unwrap().visible.is_empty());
+    assert!(app.reminder_deadline().is_none());
+}
+
+#[test]
+fn reminders_ignore_late_replies_after_reselection_task_switch_or_restart() {
+    let mut app = project_browser(METHOD);
+    assert!(app.reminder_deadline().is_some());
+    let late = reminder_reply(&mut app, None);
+    key(&mut app, Char('1'));
+    key(&mut app, Char('0'));
+    assert!(app.request_reminders().is_none());
+    app.receive(late);
+    assert!(app.reminders.lines.is_empty());
+
+    let late = reminder_reply(&mut app, None);
+    key(&mut app, Left);
+    key(&mut app, Down);
+    assert_eq!(app.tree.current().unwrap().id, "other");
+    app.receive(late);
+    assert!(app.reminders.lines.is_empty());
+
+    let mut app = project_browser(METHOD);
+    let late = reminder_reply(&mut app, None);
+    let state = ServiceState::Online {
+        instance: "next".into(),
+        read_auth: true,
+    };
+    app.receive(Reply::Index(
+        0,
+        state,
+        app.tree.tasks.clone(),
+        Some(3),
+        None,
+    ));
+    app.receive(late);
+    assert!(app.browser.is_none() && app.reminders.lines.is_empty());
+}
+
+#[test]
+fn reminders_refresh_on_sibling_receipts_and_policy_changes_only() {
+    let mut app = project_browser(METHOD);
+    let mut tasks = app.tree.tasks.clone();
+    let reply = reminder_reply(&mut app, None);
+    app.receive(reply);
+    app.receive(Reply::Index(0, online(), tasks.clone(), Some(3), None));
+    assert!(app.request_reminders().is_none());
+    assert!(!app.reminders.lines.is_empty());
+    tasks[1].version += 1;
+    app.receive(Reply::Index(0, online(), tasks.clone(), Some(3), None));
+    assert!(app.reminders.lines.is_empty());
+    let late = reminder_reply(&mut app, None);
+    app.receive(Reply::Index(0, online(), tasks, Some(4), None));
+    app.receive(late);
+    assert!(app.reminders.lines.is_empty());
+    let Some(Work::Reminders(query, _)) = app.request_reminders() else {
+        panic!()
+    };
+    app.receive(Reply::Reminders(query, vec![]));
+    assert!(draw(&app, 180, 40).contains("#1  start"));
+    assert!(app.request_reminders().is_none());
+}
+
+#[test]
+fn reminders_skip_standalone_and_restricted_inspections() {
+    let mut standalone = loaded(METHOD);
+    standalone.receive(Reply::Index(
+        0,
+        online(),
+        standalone.tree.tasks.clone(),
+        Some(3),
+        None,
+    ));
+    assert!(standalone.request_reminders().is_none());
+    let mut app = project_browser(&METHOD.replace("Order history takes", "token=CANARY"));
+    key(&mut app, Tab);
+    key(&mut app, Down);
+    assert!(draw(&app, 120, 40).contains("[restricted]"));
+    assert!(app.request_reminders().is_none());
 }
 
 #[test]
@@ -453,7 +639,7 @@ fn refresh_invalidates_the_dialog_and_progress_is_cancellable() {
     assert!(key(&mut a, Enter).is_none());
     let mut changed = task("method-latency", None);
     changed.version += 1;
-    a.receive(Reply::Index(0, online(), vec![changed], None));
+    a.receive(Reply::Index(0, online(), vec![changed], None, None));
     assert!(matches!(a.modal, Modal::None));
     assert!(a.browser.is_none());
     assert!(a.preview().is_none());
@@ -546,6 +732,7 @@ fn web_invalidates_replaced_expired_and_cancelled_selectors() {
         a.epoch,
         ServiceState::Unverified,
         vec![],
+        None,
         None,
     ));
     a.receive(Reply::Web(a.web_id, Some(Response::Opened(vec![]))));

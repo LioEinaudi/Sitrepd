@@ -234,6 +234,7 @@ fn details(app: &App) -> String {
             lines.push(format!("{label}  #{seq}"));
         }
     }
+    lines.extend_from_slice(&app.reminders.lines);
     lines.join("\n")
 }
 

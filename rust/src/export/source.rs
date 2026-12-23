@@ -102,6 +102,23 @@ impl TaskSnapshot {
     pub async fn verify(&self) -> Result<(), ExportError> {
         self.guard.verify().await
     }
+
+    /// Keep optional inspector reads bound to the snapshot's service and workspace.
+    pub(crate) async fn reminders(&self, problem_seq: Option<u64>) -> Option<Value> {
+        self.verify().await.ok()?;
+        let Guard { client, local, .. } = self.guard.as_ref();
+        let response = client
+            .reminders(
+                self.index.events.first()?["task_id"].as_str()?,
+                self.index.events.len() as u64,
+                problem_seq,
+                local.as_ref(),
+            )
+            .await
+            .ok()?;
+        self.verify().await.ok()?;
+        Some(response)
+    }
 }
 
 pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> {

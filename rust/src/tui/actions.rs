@@ -1,7 +1,7 @@
 //! Synchronous validation, file access and snapshot work run off the UI task.
 use super::{
     app::{Browser, Task},
-    publish,
+    publish, reminders,
 };
 use crate::{
     args::Args,
@@ -20,6 +20,7 @@ pub enum Work {
     Web(u64, ServiceState, super::pair::Request),
     Refresh(u64, Option<Arc<TaskSnapshot>>),
     Load(u64, String, String),
+    Reminders(reminders::Request, Arc<TaskSnapshot>),
     Inspect,
     Preview(u64, Box<publish::Form>, Arc<TaskSnapshot>, BTreeSet<u64>),
     Publish(u64),
@@ -29,8 +30,15 @@ pub enum Work {
 
 pub enum Reply {
     Web(u64, Option<super::pair::Response>),
-    Index(u64, ServiceState, Vec<Task>, Option<Arc<TaskSnapshot>>),
+    Index(
+        u64,
+        ServiceState,
+        Vec<Task>,
+        Option<u64>,
+        Option<Arc<TaskSnapshot>>,
+    ),
     Loaded(u64, String, String, Result<Browser, export::ExportError>),
+    Reminders(reminders::Request, Vec<String>),
     Report(Vec<TerminalText>),
     Managed(bool),
     Preview(
@@ -149,12 +157,14 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
         Work::Refresh(gen_id, snapshot) => {
             let mut state = daemon::probe_service(endpoint).await;
             let mut tasks = Vec::new();
+            let mut policy_revision = None;
             if let ServiceState::Online { instance, .. } = &state {
                 let client = Client::new(endpoint.clone(), false)
                     .with_response_limit(16 * 1024 * 1024)
                     .for_instance(instance);
                 match client.index().await {
                     Ok(index) if index.instance.as_ref() == Some(instance) => {
+                        policy_revision = index.policy_revision;
                         tasks = index
                             .tasks
                             .into_iter()
@@ -179,7 +189,12 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
                 Some(s) if s.verify().await.is_err() => Some(s),
                 _ => None,
             };
-            Reply::Index(gen_id, state, tasks, invalid)
+            Reply::Index(gen_id, state, tasks, policy_revision, invalid)
+        }
+        Work::Reminders(request, snapshot) => {
+            let result = snapshot.reminders(request.problem_seq).await;
+            let lines = result.map(|data| request.lines(&data)).unwrap_or_default();
+            Reply::Reminders(request, lines)
         }
         Work::Load(ticket, id, instance) => {
             let snapshot = export::TaskTarget {
