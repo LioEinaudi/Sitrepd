@@ -247,6 +247,30 @@ test('decision evidence stays in its source project and suppresses stale winning
   assert.deepEqual((await search()).items, []);
 });
 
+for (const location of ['same task', 'sibling task']) {
+  test(`a withheld later problem in the ${location} suppresses the choice and its resolution`, async t => {
+    const { api, search, writer } = await fixture(t);
+    const source = await writer('original');
+    await source('problem', 'delay', { text: 'Retry queue latency' });
+    await source('method', 'batch', { text: 'Batch item reads', parent_id: 'delay' });
+    await source('resolve', 'faster', { text: 'Reduced latency', evidence: 'Fewer reads', ref: 'delay', parent_id: 'batch' });
+    const files = ['src/retry.rs'];
+    await source('problem', 'overflow', { text: 'Retry queue overflow' });
+    await source('decision', 'choice', { text: 'Limit retry queue depth', parent_id: 'overflow', files });
+    await source('resolve', 'bounded', { text: 'Bounded memory', evidence: 'Stable usage', ref: 'overflow', parent_id: 'choice' });
+    assert.ok((await api('privacy/recall', 'admin', grant)).ok);
+    const choices = { query, kind: 'decision' };
+    assert.equal((await search(choices)).items[0].acceptance, 'confirmed');
+    const before = (await search()).items;
+    assert.deepEqual(before.map(item => item.approach.kind).sort(), ['decision', 'method']);
+
+    const write = location === 'same task' ? source : await writer('sibling');
+    await write('problem', 'recurrence', { text: 'Retry queue overflow again', detail: 'Inspect src/private.rs', files });
+    assert.deepEqual((await search(choices)).items, []);
+    assert.deepEqual((await search()).items, before.filter(item => item.approach.kind === 'method'));
+  });
+}
+
 test('MCP registration is independent of session tools and forwards caller restrictions', async t => {
   const { api, config, env, endpoint, root, writer } = await fixture(t);
   const source = await writer('original');

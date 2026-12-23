@@ -169,14 +169,22 @@ impl Window {
         let mut events = Vec::with_capacity(1 + self.receipts.len());
         let task = field(&self.start.event, "task_id").to_owned();
         events.push(self.start.event);
-        events.extend(
-            self.receipts
-                .into_values()
-                .filter_map(|raw| raw.screen(raw.decode(&task)?, &self.start.policy)),
-        );
+        // A missing final receipt leaves no visible sequence gap. Retain
+        // only its position, never the withheld event or its signals.
+        let mut last_withheld = 0;
+        for raw in self.receipts.into_values() {
+            match raw
+                .decode(&task)
+                .and_then(|e| raw.screen(e, &self.start.policy))
+            {
+                Some(event) => events.push(event),
+                None => last_withheld = raw.seq as u64,
+            }
+        }
         Task {
             events,
             gap,
+            last_withheld,
             file_signals: self.start.file_signals,
         }
     }
@@ -440,6 +448,35 @@ mod tests {
         assert!(run(&query()).is_err());
         std::fs::write(dir.join("privacy.json"), "{}").unwrap();
         assert_eq!(run(&noise).unwrap_err().code, "RECALL_UNAVAILABLE");
+    }
+
+    #[test]
+    fn invalid_receipts_cannot_leave_earlier_decisions_in_good_standing() {
+        let (_temp, dir, mut store) = fixture();
+        grant(&mut store, &dir, "Orders");
+        task(&mut store, "orders", json!({"project":"Orders"}));
+        let startup = database_id(&dir).unwrap();
+        let store = Mutex::new(store);
+        let instance = json!(uuid::Uuid::new_v4().to_string());
+        let run = || search(&store, &dir, &startup, &query(), None, &instance).unwrap();
+        assert_eq!(run()["items"].as_array().unwrap().len(), 1);
+        store
+            .blocking_lock()
+            .db
+            .execute(
+                "INSERT INTO events VALUES ('orders',3,'invalid','2026-05-01T00:00:00.000Z','{}')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(run()["items"], json!([]));
+        store.blocking_lock().db.execute(
+            "INSERT INTO events VALUES ('orders',4,'new','2026-05-01T00:00:01.000Z',?1)",
+            [json!({"v":1,"task_id":"orders","event_id":"new","base_version":3,"type":"decision",
+            "actor":"lead","next":"Check","text":"Throttle the retry queue"}).to_string()],
+        ).unwrap();
+        let result = run();
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["conclusion"], "Throttle the retry queue");
     }
 
     #[test]

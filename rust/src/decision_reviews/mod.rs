@@ -25,13 +25,22 @@ pub(crate) fn later(a: &Value, b: &Value) -> bool {
 pub(crate) struct Targets {
     task: Vec<Node>,
     decisions: Vec<DecisionBaseline>,
+    last_withheld: u64,
 }
 
 impl Targets {
     pub(crate) fn new(events: Vec<Value>, gap: bool) -> Self {
+        Self::screened(events, gap, 0)
+    }
+
+    pub(crate) fn screened(events: Vec<Value>, gap: bool, last_withheld: u64) -> Self {
         let task = graph(events, gap);
         let decisions = eligibility::select(&task);
-        Self { task, decisions }
+        Self {
+            task,
+            decisions,
+            last_withheld,
+        }
     }
 
     pub(crate) fn acceptances(&self) -> Vec<&Value> {
@@ -104,7 +113,8 @@ impl Targets {
                 && node.event["outcome"] != "dropped"
                 && matches!(node.kind(), "decision" | "problem" | "progress" | "resolve")
         };
-        if self.task[d.accepted + 1..].iter().any(incomplete)
+        if self.last_withheld > self.task[d.accepted].seq()
+            || self.task[d.accepted + 1..].iter().any(incomplete)
             || evidence::find(&self.task, d, &self.task, false).is_some()
         {
             return false;
@@ -120,11 +130,14 @@ impl Targets {
             if other["project"].as_str() != Some(project) || other["task_id"] == start["task_id"] {
                 continue;
             }
-            if source.task[0].early
-                && source
-                    .task
-                    .last()
-                    .is_some_and(|e| !later(accepted, &e.event))
+            // Sequence numbers are task-specific. A withheld sibling
+            // receipt cannot be proved to predate this acceptance.
+            if source.last_withheld != 0
+                || source.task[0].early
+                    && source
+                        .task
+                        .last()
+                        .is_some_and(|e| !later(accepted, &e.event))
                 || source
                     .task
                     .iter()

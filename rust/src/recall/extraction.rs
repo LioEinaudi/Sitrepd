@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct Task {
     pub events: Vec<Value>,
     pub gap: bool,
+    pub last_withheld: u64,
     pub file_signals: bool,
 }
 
@@ -133,7 +134,7 @@ impl Candidates {
         let mut units = Vec::new();
         let mut review = HashSet::new();
         for task in input {
-            let graph = Targets::new(task.events, task.gap);
+            let graph = Targets::screened(task.events, task.gap, task.last_withheld);
             let source = Source {
                 task: tasks.len(),
                 graph: &graph,
@@ -175,7 +176,7 @@ impl Candidates {
     pub(crate) fn evaluate(mut self, siblings: Vec<Task>, query: &Query) -> Vec<Value> {
         let sources: Vec<_> = siblings
             .into_iter()
-            .map(|t| Targets::new(t.events, t.gap))
+            .map(|t| Targets::screened(t.events, t.gap, t.last_withheld))
             .collect();
         let mut checked = HashMap::new();
         self.units.retain(|u| {

@@ -18,6 +18,7 @@ fn task(id: &str, project: &str, rows: Vec<Value>) -> Task {
     Task {
         events,
         gap: false,
+        last_withheld: 0,
         file_signals: false,
     }
 }
@@ -264,6 +265,17 @@ fn ending_a_task_cannot_rescue_an_abandoned_or_unverifiable_decision() {
         ],
     );
     assert!(search(vec![missing], "decision").is_empty());
+}
+
+#[test]
+fn withheld_sibling_receipts_only_block_decisions_from_their_own_project() {
+    let request = query("all");
+    for (project, expected) in [("Internal", 0), ("Elsewhere", 1)] {
+        let mut sibling = task("sibling", project, vec![]);
+        sibling.last_withheld = 2;
+        let candidates = Candidates::new(vec![resolved("decision")], &request);
+        assert_eq!(candidates.evaluate(vec![sibling], &request).len(), expected);
+    }
 }
 
 #[test]
