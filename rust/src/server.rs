@@ -895,6 +895,63 @@ pub async fn serve(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn disabled_recall_never_locks_history_and_noise_bypasses_advisories() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("service");
+        auth::prepare_dir(&dir)?;
+        let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
+        store.privacy = Registry::load(&dir, None)?;
+        let keys = Keys::init(&dir, false)?;
+        let read = format!("Bearer {}", keys.key(Scope::Read).unwrap());
+        let mut server = Server {
+            port: 0,
+            keys,
+            trace: session::Trace::default(),
+            dir,
+            public: Value::Null,
+            seeded: false,
+            recall_enabled: false,
+            database_id: None,
+            sessions: Mutex::default(),
+            health: json!({"instance":Uuid::new_v4().to_string()}),
+            stale: 0,
+            demo: false,
+            stop: None,
+            store: Arc::new(Mutex::new(store)),
+            advisories: Arc::new(tokio::sync::Semaphore::new(0)),
+        };
+        let request = |query: &str| {
+            Request::post("/api/recall")
+                .header(header::AUTHORIZATION, &read)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"query":query}).to_string()))
+                .unwrap()
+        };
+        let lock = server.store.lock().await;
+        let denied = timeout(
+            Duration::from_secs(1),
+            server.recall(request("retry queue")),
+        )
+        .await?;
+        assert_eq!(denied.unwrap_err().code, "RECALL_DISABLED");
+        drop(lock);
+        server.recall_enabled = true;
+        let response = server.recall(request("fix tests")).await?;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), MAX_BYTES).await?)?;
+        assert_eq!(body["items"], json!([]));
+        assert_eq!(
+            server
+                .recall(request("retry queue"))
+                .await
+                .unwrap_err()
+                .code,
+            "STORE_BUSY"
+        );
+        Ok(())
+    }
+
     #[test]
     fn guard_checks_authority_origin_and_browser_write_boundary() {
         let mut req = Request::builder()

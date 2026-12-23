@@ -249,9 +249,14 @@ pub(crate) fn restricted_text(text: &str) -> bool {
 /// the text projection, even on a host with different path separators.
 pub(crate) fn restricted_recall_prose(text: &str) -> bool {
     static PRIVATE_NAME: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r"(?i)(?:\.env|id_rsa|credentials|(?:\.pem|\.key|\.token)(?:$|[^a-z0-9_])|(?:^|[^\w])\.\.?/)"
-    ).unwrap()
+        Regex::new(concat!(
+            r"(?i)(?:\.env|id_rsa|credentials|",
+            r"(?:\.pem|\.key|\.token|\.ssh|\.aws)(?:$|[^a-z0-9_])|(?:^|[^\w])\.\.?/)"
+        ))
+        .unwrap()
+    });
+    static HTTP_VERSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^[^\x00-\x7F]*http/[0-9]+\.[0-9]+[^\x00-\x7F]*$").unwrap()
     });
     if text.chars().any(super::terminal::control)
         || super::terminal::restricted(text, restricted_text)
@@ -268,16 +273,10 @@ pub(crate) fn restricted_recall_prose(text: &str) -> bool {
             let Some((dir, name)) = token.split_once('/') else {
                 return false;
             };
-            if dir.eq_ignore_ascii_case("http")
-                && name.split_once('.').is_some_and(|(a, b)| {
-                    !a.is_empty()
-                        && !b.is_empty()
-                        && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
-                })
-            {
+            if HTTP_VERSION.is_match(token) {
                 return false;
             }
-            !token.eq("/")
+            token != "/"
                 && (dir.is_empty()
                     || name.is_empty()
                     || name.contains('/')
@@ -788,6 +787,7 @@ mod tests {
         for s in [
             "p95 < 300 ms",
             "HTTP/1.1 read/write",
+            "采用HTTP/1.1协议后延迟下降",
             "读写延迟降低了 30%",
             "2/3 checks passed",
         ] {
