@@ -247,6 +247,28 @@ test('decision evidence stays in its source project and suppresses stale winning
   assert.deepEqual((await search()).items, []);
 });
 
+test('a workspace-blocked sibling start suppresses decisions only in its own project', async t => {
+  const { api, http, search, writer } = await fixture(t);
+  const files = ['src/retry.rs'];
+  for (const [task, name, text] of [['first', project, 'Limit retry queue depth'],
+    ['second', 'Independent', 'Batch retry queue reads']]) {
+    const write = await writer(task, name);
+    await write('decision', 'choice', { text, files });
+    assert.ok((await api('privacy/recall', 'admin', { ...grant, project: name })).ok);
+  }
+  const restricted = { 'x-sitrepd-privacy': '{"policy":"standard","allow_detail":false}' };
+  const choices = async headers => (await search({ query, kind: 'decision' }, headers)).items.map(item => item.conclusion).sort();
+  const both = ['Batch retry queue reads', 'Limit retry queue depth'];
+  assert.deepEqual(await choices(restricted), both);
+  const sibling = { v: 1, task_id: 'sibling', actor: 'worker', next: 'Inspect delays' };
+  await http.report({ ...sibling, base_version: 0, type: 'start', event_id: 'open', project,
+    text: 'Investigate retries', detail: 'CANARY' });
+  assert.deepEqual(await choices(), both);
+  await http.report({ ...sibling, base_version: 1, type: 'problem', event_id: 'again',
+    text: 'Retry queue overflow', files });
+  assert.deepEqual(await choices(restricted), ['Batch retry queue reads']);
+});
+
 for (const location of ['same task', 'sibling task']) {
   test(`a withheld later problem in the ${location} suppresses the choice and its resolution`, async t => {
     const { api, search, writer } = await fixture(t);

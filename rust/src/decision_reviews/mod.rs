@@ -124,16 +124,19 @@ impl Targets {
             return true;
         };
         for source in siblings {
-            let Some(other) = source.task.first().map(|n| &n.event) else {
-                continue;
+            // Recall supplies only windows with screened starts. A blocked
+            // start invalidates that project's review in the store instead.
+            let Some(start_node) = source.task.first().filter(|n| n.kind() == "start") else {
+                return false;
             };
+            let other = &start_node.event;
             if other["project"].as_str() != Some(project) || other["task_id"] == start["task_id"] {
                 continue;
             }
             // Sequence numbers are task-specific. A withheld sibling
             // receipt cannot be proved to predate this acceptance.
             if source.last_withheld != 0
-                || source.task[0].early
+                || start_node.early
                     && source
                         .task
                         .last()
@@ -141,7 +144,7 @@ impl Targets {
                 || source
                     .task
                     .iter()
-                    .any(|e| incomplete(e) && later(&e.event, accepted))
+                    .any(|e| incomplete(e) && !later(accepted, &e.event))
                 || evidence::find(&self.task, d, &source.task, true).is_some()
             {
                 return false;

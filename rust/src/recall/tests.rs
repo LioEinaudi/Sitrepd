@@ -268,6 +268,35 @@ fn ending_a_task_cannot_rescue_an_abandoned_or_unverifiable_decision() {
 }
 
 #[test]
+fn incomplete_siblings_require_proof_they_predate_acceptance() {
+    use crate::decision_reviews::Targets;
+    let mut source = resolved("decision");
+    let mut sibling = task(
+        "other",
+        "Internal",
+        vec![json!({"type":"problem","text":"Unrelated","parent_id":"missing"})],
+    );
+    // A proven earlier receipt is harmless. With the same timestamp and
+    // no commit order after restart, its timing cannot be established.
+    let earlier = Targets::new(sibling.events.clone(), false);
+    assert!(Targets::new(source.events.clone(), false).unflagged(2, std::iter::once(&earlier)));
+    source.events[3]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("_order");
+    sibling.events[1]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("_order");
+    let baseline = Targets::new(source.events, false);
+    let without_start = sibling.events[1..].to_vec();
+    for (events, withheld) in [(sibling.events, 0), (without_start, 1), (vec![], 1)] {
+        let other = Targets::screened(events, false, withheld);
+        assert!(!baseline.unflagged(2, std::iter::once(&other)));
+    }
+}
+
+#[test]
 fn withheld_sibling_receipts_only_block_decisions_from_their_own_project() {
     let request = query("all");
     for (project, expected) in [("Internal", 0), ("Elsewhere", 1)] {

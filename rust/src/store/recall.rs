@@ -234,6 +234,7 @@ impl Scan {
         let positions = store.order.positions();
         let mut budget = Budget::default();
         let mut roster = Vec::new();
+        let mut truncated = HashSet::new();
         let mut rounds = HashMap::<&str, usize>::new();
         {
             let mut ids = tx.prepare_cached(ROSTER)?;
@@ -262,6 +263,9 @@ impl Scan {
                 let policy = HistoricalPolicy::for_recall(&store.privacy, project, local, caller)
                     .map_err(|_| unavailable())?;
                 let Some(event) = raw.screen(event, &policy) else {
+                    // Do not read any other receipts from this task. We
+                    // cannot rule out later evidence in its source project.
+                    truncated.insert(project.clone());
                     continue;
                 };
                 let round = rounds.entry(project).or_default();
@@ -289,7 +293,7 @@ impl Scan {
         for task in &tasks {
             retained.insert(field(&task.start.event, "project"), 0);
         }
-        let mut truncated = HashSet::new();
+        truncated.retain(|project| retained.contains_key(project.as_str()));
         roster.retain(|start| {
             let project = field(&start.event, "project");
             let Some(n) = retained.get_mut(project) else {
@@ -485,6 +489,38 @@ mod tests {
         let result = run();
         assert_eq!(result["items"].as_array().unwrap().len(), 1);
         assert_eq!(result["items"][0]["conclusion"], "Throttle the retry queue");
+    }
+
+    #[test]
+    fn a_blocked_start_prevents_review_without_loading_the_sibling_window() {
+        let (_temp, dir, mut store) = fixture();
+        task(&mut store, "original", json!({"project":"Orders"}));
+        task(
+            &mut store,
+            "sibling",
+            json!({"project":"Orders","detail":"Restricted"}),
+        );
+        grant(&mut store, &dir, "Orders");
+        let local = Privacy::hint(r#"{"policy":"standard","allow_detail":false}"#).unwrap();
+        let startup = database_id(&dir).unwrap();
+        let (scan, windows) = Scan::load(&store, &dir, &startup, &query(), Some(&local))
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan.budget.rows, 2 + 2);
+        assert_eq!(windows.len(), 1);
+        assert!(scan.siblings.is_empty());
+        assert!(scan.truncated.contains("Orders"));
+        let instance = json!(uuid::Uuid::new_v4().to_string());
+        let reply = search(
+            &Mutex::new(store),
+            &dir,
+            &startup,
+            &query(),
+            Some(&local),
+            &instance,
+        )
+        .unwrap();
+        assert_eq!(reply["items"], json!([]));
     }
 
     #[test]
