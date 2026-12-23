@@ -21,7 +21,7 @@ fn invalid_event() -> AppError {
     AppError::new(400, "INVALID_EVENT", "请提供合法的续报字段和明确的目标。")
 }
 
-fn root(value: Option<&Value>) -> Result<PathBuf, AppError> {
+pub(super) fn root(value: Option<&Value>) -> Result<PathBuf, AppError> {
     let invalid = || AppError::new(400, "INVALID_WORKSPACE", "请指定有效的本地工作区目录。");
     let path = match value {
         Some(v) => v.as_str().ok_or_else(invalid)?,

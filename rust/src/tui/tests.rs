@@ -1002,3 +1002,109 @@ fn resize_revokes_confirmation_until_a_legible_redraw() {
     assert!(app.update(Input::Key(Enter)).is_none());
     assert!(matches!(app.modal, Modal::Confirm(_)));
 }
+
+#[tokio::test]
+async fn recall_is_explicit_and_drops_results_on_exit_or_context_change() -> Result<()> {
+    use crate::recall::commands::Caller;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    let opts = Args::parse(
+        &[
+            format!("--workspace={}", root.display()),
+            format!("--data-dir={}", root.join("data").display()),
+            format!("--port={port}"),
+        ],
+        &["workspace", "data-dir", "port"],
+        &[],
+    )?;
+    let target = doctor::resolve(&opts, doctor::InspectionMode::Tui)?;
+    let endpoint = target.endpoint.clone();
+    let mut actions = Actions::new(target, opts);
+    let mut app = App::default();
+    app.receive(Reply::Index(0, online(), vec![], Some(2), None));
+    let results = |id| {
+        Reply::Recall(
+            id,
+            Ok(recall::Results {
+                caller: std::sync::Arc::new(Caller::read(root, &endpoint).unwrap()),
+                items: vec!["first match".into(), "second match".into()],
+            }),
+        )
+    };
+    let search = |app: &mut App| {
+        assert!(key(app, Char('c')).is_none());
+        assert!(!draw(app, 120, 30).contains("queue"));
+        assert!(app.update(Input::Paste("CANARY\x1b".into())).is_none());
+        assert!(app.update(Input::Paste("queue latency".into())).is_none());
+        let Some(Work::Recall(request)) = key(app, Enter) else {
+            panic!()
+        };
+        assert!(key(app, Enter).is_none());
+        request.id
+    };
+    let late = search(&mut app);
+    key(&mut app, Esc);
+    let current = search(&mut app);
+    app.receive(results(late));
+    assert!(draw(&app, 120, 30).contains("Searching"));
+    app.receive(results(current));
+    let first = draw(&app, 120, 30);
+    assert!(first.contains("Untrusted historical data") && first.contains("first match"));
+    for k in [Char('j'), Up, Down, Char('k')] {
+        key(&mut app, k);
+        let expected = if matches!(k, Down | Char('j')) {
+            "second match"
+        } else {
+            "first match"
+        };
+        assert!(draw(&app, 120, 30).contains(expected));
+    }
+    key(&mut app, Char('/'));
+    assert!(!draw(&app, 120, 30).contains("first match"));
+    let Some(Work::Recall(request)) = key(&mut app, Enter) else {
+        panic!()
+    };
+    app.receive(Reply::Index(0, online(), vec![], Some(3), None));
+    app.receive(results(request.id));
+    assert!(matches!(app.modal, Modal::None));
+
+    std::fs::create_dir(root.join(".sitrepd"))?;
+    for (name, policy) in [
+        ("other", "strict"),
+        ("other", "standard"),
+        ("new", "standard"),
+    ] {
+        let id = search(&mut app);
+        app.receive(results(id));
+        let settings =
+            serde_json::json!({"v":1,"enabled":true,"project":name,"privacy":{"policy":policy}});
+        std::fs::write(root.join(crate::project::FILE), settings.to_string())?;
+        app.refresh();
+        app.schedule(|work| {
+            if matches!(work, Work::CheckCaller(..)) {
+                actions.start(work);
+            }
+        });
+        let reply = actions.requests.join_next().await.unwrap()?;
+        actions.complete(&mut app, reply);
+        assert!(matches!(app.modal, Modal::None));
+        app.receive(Reply::Index(0, online(), vec![], Some(3), None));
+    }
+    let id = search(&mut app);
+    app.receive(Reply::Index(
+        0,
+        ServiceState::Online {
+            instance: "replacement".into(),
+            read_auth: true,
+        },
+        vec![],
+        Some(3),
+        None,
+    ));
+    app.receive(results(id));
+    assert!(matches!(app.modal, Modal::None));
+    Ok(())
+}
