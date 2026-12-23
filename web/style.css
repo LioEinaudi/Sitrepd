@@ -265,8 +265,12 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
   margin: auto; height: fit-content; max-width: 360px; text-align: center; text-wrap: balance;
 }
 #no-matches p { margin-bottom: 12px; font-size: 16px; font-weight: 600 }
+/* Only check for the inspector when recovery is visible. Document-wide
+   :has() checks here make large histories expensive to render. */
 @media (width > 740px) {
-  body:has(#node-inspector:not([hidden])) #no-matches { right: calc(420px + var(--edge)) }
+  #canvas-stage:has(~ #node-inspector:not([hidden])) > #no-matches:not([hidden]) {
+    right: calc(420px + var(--edge));
+  }
 }
 
 /* Corner docks */
@@ -594,8 +598,8 @@ button.primary { padding-inline: 18px }
     top: auto; bottom: calc(var(--edge) + 2 * var(--row) + 17px); max-height: 46dvh;
     width: min(100vw - 2 * var(--edge), 470px);
   }
-  body:has(#node-inspector:not([hidden])) #no-matches { margin-top: 6px }
-  body:has(#no-matches:not([hidden])) #node-inspector {
+  #canvas-stage:has(~ #node-inspector:not([hidden])) > #no-matches:not([hidden]) { margin-top: 6px }
+  #canvas-stage:has(> #no-matches:not([hidden])) ~ #node-inspector:not([hidden]) {
     max-height: min(46dvh, 100dvh - var(--panel-top) - var(--above-transport, 100px) - 116px);
   }
 }
