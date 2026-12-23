@@ -50,7 +50,19 @@
   </div>
   <aside id="sidebar" class="floating" aria-label="Projects &amp; tasks" data-label-zh="项目与任务" inert>
     <div class="line sidebar-title"><span data-zh="项目与任务">Projects &amp; tasks</span> <kbd>Ctrl B</kbd></div>
+    <div id="sidebar-views" role="group" aria-label="Sidebar view" data-label-zh="侧栏视图">
+      <button id="view-featured" aria-pressed="true"><span data-zh="精选">Featured</span><span class="count"></span></button>
+      <button id="view-all" aria-pressed="false"><span data-zh="全部">All</span><span class="count"></span></button>
+    </div>
     <div class="search"><input id="query" type="search" placeholder="Search projects, tasks, goals or agents" aria-label="Search tasks" data-label-zh="搜索任务"></div>
+    <p id="searching-all" class="muted" role="status" data-zh="正在搜索全部" hidden>Searching all</p>
+    <button id="show-current" hidden></button>
+    <div id="featured-settings" hidden>
+      <label for="featured-limit" data-zh="精选数量上限">Featured limit</label>
+      <select id="featured-limit"></select>
+      <span id="featured-status" role="status"></span>
+      <button id="featured-auto" data-zh="恢复自动精选" hidden>Restore automatic selection</button>
+    </div>
     <nav aria-label="Task list" data-label-zh="任务列表"></nav>
   </aside>
   <section id="task-popover" class="floating" hidden></section>

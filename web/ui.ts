@@ -34,6 +34,7 @@ const shapes = {
   start: 'M6 3 20 12 6 21Z',
   attempt: 'M18 7a8 8 0 1 0 1 9M19 3v6h-6',
   sidebar: 'M3 6h18M3 12h18M3 18h18',
+  pin: 'M14 3l7 7-2 2-2-1-4 5-1 4-8-8 4-1 5-4-1-2Z M8 16l-5 5',
   tick: 'M4 12l5 5L20 6',
   plus: 'M4 12h16M12 4v16',
   minus: 'M4 12h16',

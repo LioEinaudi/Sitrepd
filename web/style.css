@@ -507,26 +507,61 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 }
 #sidebar[inert] { visibility: hidden; transform: translateX(calc(-100% - 2 * var(--edge))); opacity: 0 }
 .sidebar-title { justify-content: space-between; font-weight: 600; margin: 0 8px }
-.search { position: relative; margin: 14px 6px 4px; color: var(--sub) }
+#sidebar-views {
+  display: flex; margin: 12px 6px 0; padding: 3px; gap: 3px;
+  background: var(--bg); border-radius: 11px;
+}
+#sidebar-views button { flex: 1; min-height: 34px; color: var(--sub); font-weight: 600 }
+#sidebar-views .count { margin: 0; padding-inline: 5px; border-radius: 6px; background: var(--hover); color: inherit }
+#sidebar-views [aria-pressed=true] { color: var(--sky); background: var(--paper); box-shadow: var(--shadow) }
+.search { position: relative; margin: 10px 6px 4px; color: var(--sub) }
 .search svg { position: absolute; top: 10px; left: 11px }
 .search input {
   width: 100%; min-width: 0; height: 36px; padding: 0 10px 0 33px; background: var(--paper);
-  font-size: 13px; color: var(--ink); border-radius: 9px; border: 1px solid var(--line);
+  font-size: 13px; color: var(--ink); border-radius: 9px; border: 1px solid var(--line); text-overflow: ellipsis;
 }
-nav { overflow-y: auto }
+#searching-all { margin: 4px 10px 0 }
+#show-current, #featured-auto, .empty-group button { color: var(--sky); min-height: 36px }
+#show-current { margin: 2px 6px; background: var(--bg) }
+#featured-settings {
+  margin: 4px 6px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line);
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 3px 8px; font-size: 13px;
+}
+#featured-limit {
+  justify-self: start; height: 34px; padding-inline: 6px; border: 1px solid var(--line); border-radius: 8px;
+  font: inherit; color: var(--ink); background: var(--paper); cursor: pointer;
+}
+#featured-status { grid-column: 1 / -1; color: var(--sub); font-size: 12px }
+#featured-auto { grid-area: 1 / 3; max-width: 116px; font-size: 12px; padding: 2px 4px; line-height: 16px }
+nav { overflow-y: auto; padding: 3px; margin: -3px }
 .group h2 { font-size: 13px; color: var(--sub); margin: 19px 10px 6px }
 .project-row { gap: 2px; margin-top: 10px }
+.tree-pin { flex: none; width: 38px; height: 38px; color: var(--sub) }
+.tree-pin[aria-pressed=true] { color: var(--sky) }
+.tree-pin[aria-pressed=true] svg { fill: currentColor }
+.over-limit {
+  flex: none; padding: 1px 5px; color: var(--amber); background: var(--bg); border-radius: 5px;
+  font-size: 11px; font-weight: 500; white-space: nowrap;
+}
+.standalone-row { gap: 2px }
+.standalone-row .task { flex: 1; min-width: 0 }
+.standalone-row .over-limit { margin-right: 6px }
 .project-toggle[aria-expanded=false] svg { transform: rotate(-90deg) }
 .project-title { flex: 1; min-width: 0; justify-content: start; font-size: 14px; padding-inline: 9px }
 .project-title svg { color: var(--sky) }
 .project-title[aria-current=true] { background: var(--bg); color: var(--sky) }
 .project-row + .task-list { margin-left: 14px; padding-left: 9px; border-left: 1px solid var(--line) }
-.empty-group { padding: 4px 26px }
+.empty-group { padding: 12px; text-align: center }
 .task { display: block; text-align: left; width: 100%; padding: 10px 12px; margin: 2px 0 }
 .task[aria-current=true] { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line) }
 .task .goal { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 550 }
-.task-info { margin-top: 7px; font-size: 12px; color: var(--sub); white-space: nowrap }
-.task-info .mono { flex: 1 }
+.task-info { margin-top: 7px; gap: 5px; font-size: 12px; color: var(--sub); white-space: nowrap }
+.task-info .mono { flex: 1; min-width: 3ch }
+.task-info time { overflow: hidden; text-overflow: ellipsis }
+@media (max-height: 540px), (max-height: 680px) and (max-width: 1060px) {
+  #sidebar { display: block; overflow-y: auto }
+  #sidebar nav { overflow: visible }
+}
 dialog { width: 400px; padding: 22px }
 dialog::backdrop { background: #11141833 }
 dialog > .line { justify-content: space-between }

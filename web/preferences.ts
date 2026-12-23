@@ -29,10 +29,11 @@ function save(key: string, value: string) {
 
 const featuredKey = 'sitrepd:featured-trees';
 export const MAX_PINS = 1024;
+export const MAX_TREES = 20;
 export type FeaturedTrees = { v: 1; maxTrees: number; pins: string[] | null };
 
 function validLimit(n: number) {
-  return Number.isSafeInteger(n) && n >= 1 && n <= 20;
+  return Number.isSafeInteger(n) && n >= 1 && n <= MAX_TREES;
 }
 
 function validPin(value: unknown) {
@@ -229,7 +230,10 @@ export function setupSidebar(beforeOpen: () => void) {
     if (document.querySelector('dialog[open]') || event.isComposing || event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'b') {
       event.preventDefault();
-      if (!event.repeat) toggle.click();
+      if (!event.repeat) {
+        toggle.click();
+        (sidebar.inert ? toggle : document.getElementById('query')!).focus();
+      }
     }
   });
   return labels;

@@ -2182,6 +2182,219 @@ test('项目与独立任务可折叠搜索、直接定位，英文样例无阶�
   assert.ok(await page.locator('#project-back').isHidden());
 });
 
+const longProject = 'Planning'.repeat(8);
+const longTask = 'x'.repeat(128);
+const savedFeatured = (page: Page) => page.evaluate(() => localStorage.getItem('sitrepd:featured-trees'));
+
+async function sidebarWorkspace(t: TestContext) {
+  const workspace = await setup(t, 1800, false);
+  const start = (task_id: string, project?: string): ReportEvent => ({
+    v: 1, type: 'start', task_id, project, actor: 'lead', base_version: 0, event_id: 'begin',
+    text: 'Review ' + task_id, next: 'Check',
+  });
+  await workspace.submit(...sample, start('release-docs', 'Release:QA'), start('release-tests', 'Release:QA'),
+    start('plans', longProject), start('audit-readme'), start('verify-packages'), start('prepare-build'), start(longTask));
+  return workspace;
+}
+
+test('Featured counts whole trees and keeps newest pins through limit changes, reload and an empty selection', async t => {
+  const { newPage, approve, detailRequests } = await sidebarWorkspace(t);
+  const page = await newPage(1440, false, '/?task=' + taskId, 'en-US');
+  await node(page, 'e15').waitFor();
+  const location = page.url();
+  const drawer = page.locator('#sidebar');
+  const featured = drawer.locator('#view-featured');
+  const all = drawer.locator('#view-all');
+  const limit = drawer.locator('#featured-limit');
+  const trees = drawer.locator('.project-title, .standalone .task');
+  const counts = () => drawer.locator('#sidebar-views .count').allTextContents();
+  await page.keyboard.press('Control+b');
+  await drawer.waitFor();
+  assert.ok(await drawer.locator('#query:focus').isVisible());
+  assert.deepEqual(await counts(), ['5', '7']);
+  assert.equal(await featured.getAttribute('aria-pressed'), 'true');
+  assert.equal(await trees.count(), 5);
+  assert.equal(await drawer.locator('.tree-pin, .task[aria-current=true]').count(), 0);
+  assert.equal(await savedFeatured(page), null);
+  await all.press('Enter');
+  assert.equal(await all.getAttribute('aria-pressed'), 'true');
+  assert.equal(await trees.count(), 7);
+  assert.equal(await drawer.locator('.task').count(), 8);
+  assert.equal(await drawer.locator('.project-row > .tree-pin, .standalone-row > .tree-pin').count(), 7);
+  assert.equal(await drawer.locator('button button').count(), 0);
+  assert.equal(await drawer.locator('#featured-status').innerText(), 'Automatic selection');
+  assert.equal(await limit.inputValue(), '5');
+  assert.deepEqual(await limit.locator('option').allTextContents(), Array.from({ length: 20 }, (_, i) => String(i + 1)));
+  const order = await trees.allTextContents();
+  const release = drawer.locator('.project-row').filter({ hasText: 'Release:QA' });
+  const pin = release.locator('.tree-pin');
+  assert.equal(await pin.getAttribute('aria-label'), 'Pin project Release:QA');
+  await pin.press('Space');
+  assert.ok(await pin.evaluate(el => el === document.activeElement));
+  assert.deepEqual(await counts(), ['1', '7']);
+  await drawer.getByLabel('Pin standalone task audit-readme', { exact: true }).click();
+  await drawer.getByLabel('Pin standalone task prepare-build', { exact: true }).click();
+  assert.deepEqual(await trees.allTextContents(), order);
+  await limit.selectOption('2');
+  assert.equal(await release.locator('.over-limit').innerText(), 'Over limit');
+  assert.equal(await drawer.locator('#featured-status').innerText(), '2 shown · 1 over limit');
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await counts(), ['2', '7']);
+  await limit.selectOption('1');
+  assert.equal(await drawer.locator('.over-limit').count(), 2);
+  await featured.click();
+  assert.deepEqual(await counts(), ['1', '7']);
+  assert.equal(await trees.getAttribute('data-task-id'), 'prepare-build');
+  await all.click();
+  await limit.selectOption('3');
+  assert.deepEqual(await counts(), ['3', '7']);
+  assert.equal(await drawer.locator('.over-limit').count(), 0);
+  assert.equal(page.url(), location);
+  assert.deepEqual(detailRequests, ['/api/tasks/' + taskId]);
+  const saved = (await savedFeatured(page))!;
+  assert.doesNotMatch(saved, /Release:QA|release-docs|audit-readme|prepare-build|Review/);
+  const [first, second, third] = JSON.parse(saved).pins;
+  assert.match(first, /^t:[A-Za-z0-9_-]{43}$/);
+  assert.match(second, /^t:[A-Za-z0-9_-]{43}$/);
+  assert.match(third, /^p:[A-Za-z0-9_-]{43}$/);
+  await page.reload();
+  await approve(page);
+  await node(page, 'e15').waitFor();
+  assert.equal(await savedFeatured(page), saved);
+  assert.equal(await featured.getAttribute('aria-pressed'), 'true');
+  assert.equal(await drawer.locator('.task-list .task').count(), 2);
+  assert.deepEqual(await drawer.locator('.standalone .task').evaluateAll(rows => rows.map(row =>
+    row.getAttribute('data-task-id'))), ['prepare-build', 'audit-readme']);
+  for (let i = 2; i >= 0; i--) {
+    await drawer.locator('.tree-pin[aria-pressed=true]').first().press('Enter');
+    assert.deepEqual(await counts(), [String(i), '7']);
+    assert.ok(await drawer.evaluate(el => el.contains(document.activeElement)));
+  }
+  assert.match(await drawer.locator('.empty-group').innerText(), /No pinned items/);
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 3, pins: [] });
+  await drawer.locator('.empty-group .browse-all').click();
+  assert.equal(await drawer.locator('#featured-status').innerText(), 'No pinned items');
+  await drawer.locator('#featured-auto').click();
+  assert.ok(await limit.evaluate(el => el === document.activeElement));
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 3, pins: null });
+  assert.deepEqual(await counts(), ['3', '7']);
+});
+
+test('global search and Show current reveal unpinned deep links and lock removes private sidebar content', async t => {
+  const { newPage, approve, url } = await sidebarWorkspace(t);
+  const page = await newPage(390, true, '/?task=release-docs', 'en-US');
+  await node(page, 'begin').waitFor();
+  const drawer = page.locator('#sidebar');
+  const query = drawer.locator('#query');
+  const jump = drawer.locator('#show-current');
+  const release = drawer.locator('.group').filter({ hasText: 'Release:QA' });
+  await page.locator('#sidebar-toggle').tap();
+  await drawer.locator('#view-all').tap();
+  await release.locator('.project-toggle').tap();
+  await drawer.getByLabel('Pin standalone task audit-readme', { exact: true }).tap();
+  const saved = await savedFeatured(page);
+  await drawer.locator('#view-featured').tap();
+  assert.equal(await jump.innerText(), 'Show current in All');
+  await query.fill('RELEASE-DOCS');
+  assert.equal(await drawer.locator('#searching-all').innerText(), 'Searching all');
+  assert.ok(await jump.isHidden());
+  assert.equal(await drawer.locator('.task:visible').count(), 1);
+  assert.ok(await release.locator('.tree-pin[aria-pressed=false]').isVisible());
+  await release.locator('.tree-pin').tap();
+  assert.equal(JSON.parse((await savedFeatured(page))!).pins.length, 2);
+  await release.locator('.tree-pin[aria-pressed=true]').tap();
+  assert.equal(await savedFeatured(page), saved);
+  await query.clear();
+  assert.equal(await release.count(), 0);
+  assert.equal(await drawer.locator('#view-featured').getAttribute('aria-pressed'), 'true');
+  await drawer.locator('#view-all').tap();
+  assert.equal(await release.locator('.project-toggle').getAttribute('aria-expanded'), 'false');
+  await drawer.locator('#view-featured').tap();
+  await jump.tap();
+  assert.equal(await drawer.locator('#view-all').getAttribute('aria-pressed'), 'true');
+  assert.ok(await release.locator('.task[data-task-id=release-docs]:focus').isVisible());
+  assert.equal(new URL(page.url()).searchParams.get('task'), 'release-docs');
+
+  await page.goto(url + '/?project=Release%3AQA');
+  await approve(page);
+  await projectCard(page, 'release-docs').waitFor();
+  await jump.tap();
+  assert.ok(await release.locator('.project-title:focus').isVisible());
+  assert.equal(new URL(page.url()).searchParams.get('project'), 'Release:QA');
+  await query.fill('Release:QA');
+  const checkLocked = async (click: boolean) => {
+    // Sample the DOM in the same turn as logout, before the server can reply.
+    assert.deepEqual(await page.evaluate(click => {
+      if (click) document.getElementById('lock')!.click();
+      const drawer = document.getElementById('sidebar')!;
+      return [drawer.querySelector('nav')!.childElementCount, drawer.querySelector('input')!.value,
+        drawer.querySelector('#view-featured')!.getAttribute('aria-pressed'), document.getElementById('show-current')!.hidden,
+        [...drawer.querySelectorAll('#sidebar-views .count, #featured-status, #show-current')].map(el => el.textContent).join(''),
+        /release-docs|Release:QA|audit-readme/.test(drawer.outerHTML)];
+    }, click), [0, '', 'true', true, '', false]);
+    assert.equal(await savedFeatured(page), saved);
+  };
+  await checkLocked(true);
+  await approve(page);
+  await drawer.locator('.standalone .task[data-task-id=audit-readme]').waitFor();
+  await page.route('**/api/tasks', route => route.fulfill({ status: 401 }), { times: 1 });
+  await page.locator('#pair-code').waitFor();
+  await checkLocked(false);
+});
+
+test('mobile sidebar keeps replay, camera, read cursors and focus stable across tabs and languages', async t => {
+  const { newPage, detailRequests, url } = await sidebarWorkspace(t);
+  const page = await newPage(320, true, '/?task=' + taskId, 'en-US');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await node(page, 'e15').waitFor();
+  const tab = await page.context().newPage();
+  await tab.goto(url + '/icon.svg');
+  await page.bringToFront();
+  await page.locator('#replay').tap();
+  await replayRange(page).fill('3');
+  await checkReplay(page, 3, 15);
+  const view = await camera(page);
+  const cursors = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('sitrepd:seen:')));
+  const before = await cursors();
+  const drawer = page.locator('#sidebar');
+  await page.locator('#sidebar-toggle').tap();
+  await drawer.locator('#view-all').tap();
+  await drawer.getByLabel('Pin project ' + longProject, { exact: true }).tap();
+  const pin = drawer.locator('.standalone-row').filter({ hasText: longTask }).locator('.tree-pin');
+  await pin.press('Space');
+  await page.keyboard.press('.');
+  await checkReplay(page, 3, 15);
+  await tab.evaluate(() => {
+    const key = 'sitrepd:featured-trees';
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), maxTrees: 1 }));
+  });
+  await drawer.locator('.over-limit').waitFor();
+  assert.equal(await drawer.locator('#featured-limit').inputValue(), '1');
+  assert.ok(await pin.evaluate(el => el === document.activeElement));
+  await page.keyboard.press(',');
+  await checkReplay(page, 3, 15);
+  assert.deepEqual(await camera(page), view);
+  assert.deepEqual(await cursors(), before);
+  for (const language of ['en', 'zh']) {
+    if (language === 'zh') await page.locator('#lang-toggle').tap();
+    assert.equal(await drawer.locator('.over-limit').innerText(), language === 'en' ? 'Over limit' : '超出上限');
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 800 });
+      await drawer.locator('#featured-limit').tap({ trial: true });
+      await pin.tap({ trial: true });
+      const bounds = await box(drawer);
+      assert.ok(bounds.x >= 0 && bounds.right <= width && bounds.bottom <= (await box(page.locator('#transport'))).y);
+      assert.ok(await drawer.evaluate(el => [el, ...el.querySelectorAll('nav, .project-row, .standalone-row, .task')]
+        .every(row => row.scrollWidth <= row.clientWidth)));
+      const hit = await box(pin);
+      assert.ok(hit.width >= 36 && hit.height >= 36 && hit.x >= bounds.x && hit.right <= bounds.right);
+    }
+  }
+  await checkReplay(page, 3, 15);
+  assert.deepEqual(detailRequests, ['/api/tasks/' + taskId]);
+});
+
 test('从任务返回项目树后，迟到的详情响应不能覆盖新视图', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));
