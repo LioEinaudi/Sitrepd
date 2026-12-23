@@ -630,7 +630,7 @@ export class TreeCanvas {
     if (this.replay) {
       if (capsule && !capsule.expanded) this.showReplayCursor(this.replay.cursor);
       else this.patchReplay();
-    } else if (!this.elements.has(id)) {
+    } else if (!this.elements.has(id) && this.projection?.states.get(id) !== 'masked') {
       for (let p = node.parent; p; p = p.parent) this.folded.delete(p.event.event_id);
       this.draw();
     }

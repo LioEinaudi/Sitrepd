@@ -2745,6 +2745,20 @@ test('node types reconnect method results, retain selection and restore the cate
   for (const [from, to] of [['p1', 'r1'], ['p1', 'r2'], ['r2', 'fix']]) {
     assert.equal(await edge(page, from, to).count(), 1);
   }
+  const fold = node(page, 'p1').locator('.branch-toggle');
+  await fold.click();
+  await node(page, 'p1').locator('.node-open').click();
+  await page.keyboard.press('ArrowRight');
+  const showMethod = page.locator('#node-inspector[data-event-id=m1] .show-category');
+  assert.ok(await showMethod.evaluate(button => button === document.activeElement));
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+  assert.equal(await node(page, 'r1').count(), 0);
+  await showMethod.click();
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+  assert.ok(await node(page, 'm1').locator('.node-open:focus').isVisible());
+  assert.ok(await node(page, 'r1').isVisible());
+  await trigger.click();
+  await typeOption(page, 'method').uncheck();
   await page.reload();
   await approve(page);
   await node(page, 'fix').click();
