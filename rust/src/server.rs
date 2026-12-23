@@ -2,7 +2,7 @@ use std::{convert::Infallible, io, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use crate::security::{
     auth::{self, Keys, Scope},
-    privacy::{Level, Registry},
+    privacy::{Level, Privacy, Registry},
     web::Sessions,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -55,6 +55,7 @@ struct Server {
     demo: bool,
     stop: Option<Arc<Notify>>,
     store: Arc<Mutex<Store>>,
+    reminders: tokio::sync::Semaphore,
 }
 
 fn browser_route(path: &str) -> bool {
@@ -191,6 +192,16 @@ fn task_query(url: &Url, encoded: &str) -> Result<(String, u64), AppError> {
     Ok((id.into_owned(), after))
 }
 
+fn revision_response(value: &Value, revision: Option<u64>) -> Response {
+    let mut response = json_response(value);
+    if let Some(n) = revision {
+        response
+            .headers_mut()
+            .insert("x-sitrepd-policy-revision", n.into());
+    }
+    response
+}
+
 fn json_response(value: &Value) -> Response {
     json_bytes(serde_json::to_vec(value).expect("serializable JSON"))
 }
@@ -273,6 +284,73 @@ impl Server {
         }
         self.sessions.lock().await.access(h, self.port, false)
     }
+    async fn reminders(
+        &self,
+        url: &Url,
+        encoded: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response, AppError> {
+        self.read(headers).await?;
+        let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid reminder query");
+        let task = percent_decode_str(encoded)
+            .decode_utf8()
+            .map_err(|_| invalid())?
+            .into_owned();
+        let (mut version, mut problem) = (None, None);
+        for (key, value) in url.query_pairs() {
+            let n = value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (1..=MAX_SAFE).contains(n) && value.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(invalid)?;
+            match key.as_ref() {
+                "version" if version.is_none() => version = Some(n),
+                "problem_seq" if problem.is_none() => problem = Some(n),
+                _ => return Err(invalid()),
+            }
+        }
+        let version = version.ok_or_else(invalid)?;
+        let local = headers
+            .get("x-sitrepd-privacy")
+            .map(|v| Privacy::hint(v.to_str().map_err(|_| invalid())?))
+            .transpose()?;
+        let _permit = self
+            .reminders
+            .try_acquire()
+            .map_err(|_| AppError::new(503, "STORE_BUSY", "Busy"))?;
+        let id = task.clone();
+        let (revision, mut items) = self
+            .with_store(move |store| {
+                let inputs = store.reminder_inputs(&id, version, problem, local.as_ref())?;
+                let revision = store.policy_revision;
+                drop(store);
+                Ok((revision, crate::reminders::rank(inputs)))
+            })
+            .await?;
+        let id = task.clone();
+        let (current, valid) = self
+            .query(move |s| {
+                s.reminder_version(&id, version)?;
+                Ok((
+                    s.policy_revision,
+                    s.policy_revision == revision && s.privacy.current(),
+                ))
+            })
+            .await?;
+        if !valid {
+            items.clear();
+        }
+        let mut body = json!({"instance":self.health["instance"],"policy_revision":current,"task_id":task,"version":version,
+            "trust":"untrusted_historical_data","items":items});
+        if let Some(n) = problem {
+            body["problem_seq"] = n.into();
+        }
+        while body.to_string().len() > MAX_BYTES {
+            body["items"].as_array_mut().unwrap().pop();
+        }
+        Ok(revision_response(&body, Some(current)))
+    }
+
     fn proof(&self, url: &Url) -> Result<Response, AppError> {
         let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid proof request");
         let mut scope = None;
@@ -369,7 +447,13 @@ impl Server {
                 let body = json_body(req).await?;
                 self.keys.reject_credentials(&body)?;
                 return Ok(json_response(
-                    &self.query(move |s| s.privacy.apply(body)).await?,
+                    &self
+                        .query(move |s| {
+                            let result = s.privacy.apply(body)?;
+                            s.policy_revision += 1;
+                            Ok(result)
+                        })
+                        .await?,
                 ));
             }
             if matches!(
@@ -430,7 +514,9 @@ impl Server {
             }
             "/api/tasks" => {
                 self.read(req.headers()).await?;
-                let tasks = self.query(|s| s.list()).await?;
+                let (tasks, revision) = self
+                    .query(|s| Ok((s.list()?, s.privacy.current().then_some(s.policy_revision))))
+                    .await?;
                 let mut index = json!({
                     "stale_seconds": self.stale,
                     "server_time": Utc::now().timestamp_millis(),
@@ -438,13 +524,16 @@ impl Server {
                     "instance": self.health["instance"]
                 });
                 index["tasks"] = tasks;
-                return Ok(json_response(&index));
+                return Ok(revision_response(&index, revision));
             }
             _ => {}
         }
         let url = Url::parse(&format!("http://127.0.0.1{raw}")).map_err(|_| invalid())?;
         if url.path() == "/api/auth/proof" {
             return self.proof(&url);
+        }
+        if let Some(encoded) = uri.path().strip_prefix("/api/reminders/") {
+            return self.reminders(&url, encoded, req.headers()).await;
         }
         if let Some(encoded) = url
             .path()
@@ -631,6 +720,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         demo,
         stop: daemon.then(|| stop.clone()),
         store: Arc::new(Mutex::new(store)),
+        reminders: tokio::sync::Semaphore::new(2),
     });
     let task = tokio::spawn(listen(listener, server, stop.clone()));
     println!(

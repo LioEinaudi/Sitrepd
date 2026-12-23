@@ -18,6 +18,7 @@ mod pinned_admin;
 mod project;
 mod protocol;
 mod purge;
+mod reminders;
 mod replay;
 mod resume;
 mod security;

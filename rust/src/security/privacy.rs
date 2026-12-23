@@ -76,7 +76,7 @@ pub fn sensitive(text: &str) -> bool {
     secret_kind(text).is_some()
 }
 
-fn unsafe_file(path: &str) -> bool {
+pub(crate) fn unsafe_file(path: &str) -> bool {
     // Check both syntaxes independent of the daemon's host OS. Never resolve
     // paths against the local disk. Allow internal normalization (src/../lib).
     let path = path.trim().to_ascii_lowercase();
@@ -169,6 +169,16 @@ pub struct Privacy {
 }
 
 impl Privacy {
+    pub(crate) fn hint(s: &str) -> Result<Self, AppError> {
+        Level::parse(s)
+            .map(|policy| Privacy {
+                policy,
+                ..Privacy::default()
+            })
+            .or_else(|_| serde_json::from_str(s))
+            .map_err(|_| AppError::new(400, "INVALID_POLICY", "无效的隐私设置"))
+    }
+
     fn permits(&self, event: &Value) -> bool {
         let within = |field: &str, cap: Option<usize>| {
             event[field]
@@ -223,13 +233,30 @@ pub(crate) struct HistoricalPolicy {
 
 impl HistoricalPolicy {
     pub fn new(health: &Value, project: Option<&str>, local: Option<&Privacy>) -> Result<Self> {
-        let mut registry: Registry = serde_json::from_value(health["privacy"].clone())?;
+        let registry: Registry = serde_json::from_value(health["privacy"].clone())?;
         ensure!(
             registry.metadata() == health["privacy"]
                 && health["privacy_policy"] == registry.floor()
                 && registry.projects.keys().all(|p| valid_project(p))
                 && project.is_none_or(valid_project)
         );
+        Self::strict(registry, project, local)
+    }
+
+    pub fn from_registry(
+        registry: &Registry,
+        project: &str,
+        local: Option<&Privacy>,
+    ) -> Result<Self> {
+        ensure!(valid_project(project));
+        Self::strict(registry.clone(), Some(project), local)
+    }
+
+    fn strict(
+        mut registry: Registry,
+        project: Option<&str>,
+        local: Option<&Privacy>,
+    ) -> Result<Self> {
         registry.floor = Level::Strict;
         Ok(Self {
             registry,
@@ -257,6 +284,13 @@ impl HistoricalPolicy {
 }
 
 impl Registry {
+    pub(crate) fn current(&self) -> bool {
+        let Ok(Some(bytes)) = super::auth::read_bounded(&self.path, 1024 * 1024) else {
+            return false;
+        };
+        serde_json::from_slice::<Self>(&bytes).is_ok_and(|disk| disk.metadata() == self.metadata())
+    }
+
     // Use only the registry returned by authenticated full health. An
     // out-of-date or unparseable local copy cannot authorize persistence.
     pub(crate) fn evaluate(
@@ -374,17 +408,7 @@ impl Registry {
             return Err(AppError::new(400, "SECRET_DETECTED", kind));
         }
         let mut level = self.floor;
-        let hint: Option<Privacy> = hint
-            .map(|s| {
-                Level::parse(s)
-                    .map(|policy| Privacy {
-                        policy,
-                        ..Privacy::default()
-                    })
-                    .or_else(|_| serde_json::from_str(s))
-                    .map_err(|_| AppError::new(400, "INVALID_POLICY", "无效的隐私设置"))
-            })
-            .transpose()?;
+        let hint = hint.map(Privacy::hint).transpose()?;
         let registered = project.and_then(|p| self.projects.get(p));
         let blocked = || AppError::new(400, "PRIVACY_BLOCKED", "简报超出隐私策略允许的范围");
         // Conjunction implements AND on allowances and MIN on each cap.

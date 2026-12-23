@@ -7,6 +7,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavio
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, path::Path, time::Duration};
 
+mod reminders;
+
 const SCHEMA: &str = "
           CREATE TABLE tasks (
             task_id TEXT PRIMARY KEY,
@@ -40,6 +42,8 @@ pub struct Store {
     db: Connection,
     cache: HashMap<String, Recovery>,
     pub privacy: Registry,
+    pub policy_revision: u64,
+    order: reminders::CommitOrder,
 }
 
 pub(crate) struct CommittedEvent {
@@ -82,6 +86,8 @@ impl Store {
             db,
             cache: HashMap::new(),
             privacy: Registry::default(),
+            policy_revision: 0,
+            order: Default::default(),
         })
     }
 
@@ -151,6 +157,7 @@ impl Store {
         )?
         .execute(params![state.task_id, now, serialized])?;
         tx.commit()?;
+        self.order.record(&state.task_id, seq);
         self.cache.insert(
             state.task_id,
             Recovery::Phase(state.version, state.subtopic.flatten()),
