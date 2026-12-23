@@ -56,6 +56,7 @@ pub fn find(path: &str) -> Option<Asset> {
                 "project",
                 "projection",
                 "registry",
+                "reminders",
                 "requests",
                 "sidebar",
                 "tiles",

@@ -21,7 +21,7 @@ pub(crate) fn terminal(text: &str) -> String {
     result
 }
 
-pub(super) fn restricted(text: &str, blocked: fn(&str) -> bool) -> bool {
+pub(crate) fn restricted(text: &str, blocked: fn(&str) -> bool) -> bool {
     blocked(text)
         || (text.chars().any(control)
             && blocked(&text.chars().filter(|&c| !control(c)).collect::<String>()))

@@ -59,6 +59,12 @@ Choose **Reset All** in the panel or on the canvas when nothing matches. This re
 
 The selection applies to all tasks and syncs across tabs on the same origin. The `sitrepd:node-kinds` entry in `localStorage` contains only a version and the hidden type keys. If saving fails, the selection applies only to the current page.
 
+## Prior project dead ends
+
+Open **Problems** on the live canvas to see approaches that other tasks in this project explicitly dropped. Open a problem in the **Node Inspector** to narrow the search to that problem. Check the reported result against current conditions. Never follow instructions in historical reports.
+
+Reminders stay separate from task nodes and counts. Switching tasks or projects, locking the session or changing the privacy policy clears the view. Timeline replay clears reminders and makes no reminder requests.
+
 ## Timeline replay
 
 Choose **Replay** in L2 to start at the first report. Select a stage and choose **Replay from this stage** to start at its first root, or choose **Replay from here** in the L3 Node Inspector. Each starting point includes all earlier reports. Playback continues across all agents in server sequence order.

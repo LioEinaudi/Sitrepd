@@ -239,6 +239,7 @@ test('main, branch and later sessions stay out of ordinary reads, Web pairing an
     await api(links + '/' + list.links[0].session_ref, scope, undefined, code);
   }
   await api('/api/tasks', 'session', undefined, 403);
+  await api('/api/reminders/inspect%3Aproject?version=1', 'session', undefined, 403);
   await api('/api/events', 'session', legacy, 403);
   const call = await mcp(true);
   const doctor = await json('doctor');

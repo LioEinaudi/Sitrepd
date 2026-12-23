@@ -58,6 +58,7 @@ Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and
 - **[Read-only timeline replay](docs/canvas.md#timeline-replay)** — Step through agent reports in server sequence order or play them back using recorded receipt times.
 - **Decision & dead-end tracking** — Branch competing approaches from a `problem` node. Discarded paths remain visible as `dropped`; verified fixes close the issue with `resolve` and re-test `evidence`.
 - **Cross-session handoff** — `sitrepd resume --compact` and MCP `get_handoff` prioritize blockers, decisions, verified fixes and next steps within 14,000 UTF-16 code units.
+- **[Project reminders](docs/tui.md)** — Check up to three approaches dropped in other tasks in the same project before retrying them. Look in compact handoffs, the live canvas or `sitrepd tui`.
 - **Detailed reports and a compact view** — Record meaningful choices, change batches, diagnostic findings and test results separately. L2 opens in **Compact**. Expand **+N details** in place or filter the live canvas and replay by [node type](docs/canvas.md#node-types). Choose **Full** and **Reset All** to see every report.
 - **Parallel agents** — Pin the task with `--task` and pair `--subagent` with `--parent` to link each branch to the dispatch. The main agent summarizes the adopted results.
 - **Strictly agent-reported events** — Records only explicit structured events under a strict v1 schema over CLI or MCP stdio. No hidden background watchers or inferred status.

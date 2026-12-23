@@ -129,6 +129,10 @@ fn initialize_dir(dir: &Path) -> Result<()> {
 }
 
 pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
+    read_bounded(path, u64::MAX)
+}
+
+pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let dir = path.parent().context("missing parent")?;
     super::config_guard::directories(dir)?;
     let Some(meta) = workspace::entry(path)? else {
@@ -136,11 +140,12 @@ pub fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
     };
     verify_dir(dir)?;
     ensure!(meta.is_file());
-    let Some(mut file) = open_regular(path)? else {
+    let Some(file) = open_regular(path)? else {
         return Ok(None);
     };
     let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    file.take(limit.saturating_add(1)).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= limit);
     Ok(Some(data))
 }
 

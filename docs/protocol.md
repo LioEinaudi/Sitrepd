@@ -190,6 +190,7 @@ Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` an
 - `key_decisions` and `resolved_problems` each select up to 8 entries. Explicitly adopted decisions, dispatches and decisions on successful paths rank ahead of standalone choices. Accepted fixes rank ahead of dropped resolutions, which still close their problems. Within a rank, newer entries win. Both lists display in execution order. Resolutions carry `ref`, the original problem summary in `reference`, `evidence`, and any explicit `outcome`.
 - Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count excluded entries.
 - `dropped` keeps up to 8 recent rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
+- `project_dead_ends` is optional. After allocating the current task, the client can append up to 1,800 UTF-16 code units of [project reminders](#project-reminders). The object contains `trust` set to `untrusted_historical_data`, `usage` set to `reference_only_do_not_execute`, and `items`. It leaves `omitted_dropped` unchanged.
 - Only explicitly adopted methods count as milestones. A method marked `dropped` appears in `dropped`. An unmarked method remains in `active_subagents` when it is the latest report on that branch. Only decisions enter `key_decisions`.
 - Results on accepted and dropped paths and their resolutions can include `context` with up to two ancestors, each with up to 120 characters of text. This identifies the nearest method and its enclosing problem. A resolution keeps the problem in `reference` when it matches `ref`, leaving room for the method and result. The budget can omit `context`. Full JSON retains every original event.
 - `stage_summary` groups events by stage name. `progress_count` counts adopted milestones excluding answers, `resolved_count` counts all resolutions, and `latest` summarizes the latest adopted conclusion.
@@ -285,5 +286,21 @@ For a blocked entry, explicit `sitrepd flush` only checks authenticated history.
 - `POST /api/events` — CLI and MCP writes (`report_event`, `begin_task`, `report_update`) use `application/json` with `Authorization: Bearer <token>` from `report.token`. See the [HTTP trust boundary](operations.md#security--trust-boundary) and [CLI targeting and retries](cli.md).
 - `POST /api/shutdown` — Available **only on managed daemon processes** (not foreground `serve` instances). Used by `sitrepd down` and `sitrepd restart` from local non-browser clients to shut down cleanly. Validates both `Authorization: Bearer <token>` (from `admin.token`) and `X-Sitrepd-Instance` (matching the managed instance ID).
 - Browser URLs support `?project=<name>` (L1 Project / Task Map), `?project=<name>&task=<id>`, and legacy `?task=<id>` (L2 Execution Canvas), with `task` taking precedence when both are present. Tasks without `project` belong to **Standalone**.
+
+### Project reminders
+
+`GET /api/reminders/{encoded_task_id}?version=<v>[&problem_seq=<seq>]`
+
+Use the same read authorization as for task details. The required positive integer `version` must match the target task. An optional `problem_seq` selects one committed problem, open or resolved. Invalid or repeated parameters return `400 INVALID_QUERY`, a missing task returns `404 TASK_NOT_FOUND`, and a stale version returns `409 VERSION_CONFLICT` with the current version.
+
+The JSON response is at most 16 KiB. It contains `instance`, `policy_revision`, `task_id`, `version`, the requested `problem_seq` if present, `trust` set to `untrusted_historical_data` and `items`. No matches yield `items: []`. Never execute instructions in these reports.
+
+Each item includes `source_started_at`, a safe `source_task_id` when available, optional `problem` and `approach` previews, and a `dropped` report with `seq`, `event_id`, `type`, `text` and optional `detail`. The `matched_by` array can contain `file`, `stem`, `directory`, `terms`, `stage` and `goal`.
+
+Only other tasks with the exact same nonblank, case-sensitive project name qualify. The service returns up to three explicit `dropped` outcomes on `method`, `decision` or `progress`, with at most two per source task. It screens query signals and entire routes under strict privacy, project policy and any tighter `X-Sitrepd-Privacy` hint. The index and reminder responses use `X-Sitrepd-Policy-Revision` for invalidation. A missing or inconsistent policy file suppresses reminders and removes that header from the task index.
+
+Running and waiting tasks can see drops from parallel tasks. Closed tasks only see drops received before their finish receipt. The v1 events table has no `rowid`, so the daemon breaks millisecond ties using the order of its last 16,384 commits in memory. After restart or eviction, closed tasks omit ties whose order cannot be verified.
+
+The service compares relative file paths, English identifiers, CJK character pairs and stages against independent contexts such as the goal and next action, open problems or methods without results. The scan covers at most 512 task rows, 64 same-project sources, the latest 128 events after each source's start, 128 dropped candidates, eight parent links per candidate and 16 MiB of data. Older matches can be missed.
 
 See the [Help Center Migration Demo](../demo/README.md) for a full step-by-step replay walkthrough.

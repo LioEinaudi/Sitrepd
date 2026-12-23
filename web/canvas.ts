@@ -3,6 +3,7 @@ import { Camera } from './camera.js';
 import { createReplayPlan, curve, layoutTree, type Box } from './layout.js';
 import { Minimap } from './minimap.js';
 import { seen } from './preferences.js';
+import type { Reminders } from './reminders.js';
 import { layoutProject, projectEdge, projectTile } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
@@ -167,6 +168,7 @@ export class TreeCanvas {
   }
 
   startReplay?: (cursor: number) => void;
+  reminders?: Reminders;
   showCategory?: (kind: NodeKind) => void;
 
   beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void, reproject: () => void) {
@@ -632,6 +634,7 @@ export class TreeCanvas {
 
   closeInspector() {
     if (this.inspector.hidden) return false;
+    this.reminders?.clear();
     this.elements.get(this.inspector.dataset.eventId!)?.classList.remove('selected');
     this.inspector.hidden = true;
     delete this.inspector.dataset.eventId;
@@ -676,7 +679,8 @@ export class TreeCanvas {
       this.inspect(id);
     } : undefined;
     this.inspector.replaceChildren(archive(node, this.tree, this.inspect, () => this.closeInspector(),
-      this.events, this.replay ? undefined : this.startReplay, showKind));
+      this.events, this.replay ? undefined : this.startReplay, showKind,
+      !this.replay && node.event.type === 'problem' ? this.reminders?.show(node.event.seq) : undefined));
     this.inspector.dataset.eventId = id;
     this.inspector.dataset.tone = tone(node);
     this.inspector.hidden = false;

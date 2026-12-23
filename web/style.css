@@ -454,6 +454,12 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 .history { font-size: 13px; padding: 0 }
 .pair { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line) }
 .pair b { display: block; font-size: 12px }
+.reminders { margin-top: 15px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; overflow-wrap: anywhere }
+.reminders h2 { color: var(--amber); font-size: 14px; margin-bottom: 4px }
+.reminder { margin-top: 10px; border-radius: 10px; background: var(--bg); padding: 10px 12px }
+.reminder .mono { color: var(--sub); font-size: 12px }
+.reminder p + p { margin-top: 4px }
+.reminder b { margin-right: 8px }
 .record { width: calc(100% + 16px); margin: 2px -8px; padding: 8px; text-align: left; display: block }
 .record .meta { gap: 10px; margin-bottom: 5px }
 .record .meta svg { margin-left: auto }

@@ -1971,6 +1971,132 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
 
 const projectCard = (page: Page, id: string) => page.locator('.project-node[data-task-id="' + id + '"]');
 
+const historicalMarkup = '<img src="/no-such-file" onerror="alert(1)">';
+
+async function reminderWorkspace(t: TestContext) {
+  const { newPage, submit, detailRequests } = await setup(t, 1800, false);
+  const source = { v: 1, actor: 'lead', task_id: 'cache-trial', next: 'Measure again' } as const;
+  const target = { ...source, task_id: 'cache:live' };
+  const start = { type: 'start', event_id: 'start', base_version: 0, project: 'Cache', text: 'Cache retry latency' } as const;
+  const problem = { type: 'problem', event_id: 'slow', base_version: 1, text: 'Cache retry timeout' } as const;
+  await submit({ ...source, ...start }, { ...source, ...problem },
+    { ...source, type: 'method', event_id: 'batch', base_version: 2, parent_id: 'slow', text: 'Batch requests' },
+    { ...source, type: 'progress', event_id: 'dropped', base_version: 3, parent_id: 'batch', outcome: 'dropped',
+      text: historicalMarkup, detail: 'Blocked ' + 'attempt'.repeat(13) },
+    { ...target, ...start }, { ...target, ...problem });
+  const requests: string[] = [];
+  const page = await newPage(320, true, '/?project=Cache', 'en-US', async tab => {
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+    tab.on('request', request => {
+      const { pathname, search } = new URL(request.url());
+      if (pathname.startsWith('/api/reminders/')) requests.push(pathname + search);
+    });
+  });
+  const open = projectCard(page, target.task_id).locator('.project-open');
+  await open.waitFor();
+  assert.deepEqual(requests, []);
+  assert.deepEqual(detailRequests, []);
+  await open.tap();
+  await node(page, 'slow').waitFor();
+  await settled(page);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(detailRequests, ['/api/tasks/cache%3Alive']);
+  return { page, requests, submit, source, target, detailRequests };
+}
+
+test('320px Problems and problem inspection load untrusted history only on demand outside replay', async t => {
+  const { page, requests, submit, target, detailRequests } = await reminderWorkspace(t);
+  const button = moduleButton(page, 'problems');
+  const path = '/api/reminders/cache%3Alive?version=2';
+  const history = page.locator('.reminders');
+  const record = page.locator('#hud-panel .record[data-jump=slow]');
+  await button.tap();
+  await history.waitFor();
+  assert.match(await history.innerText(), /Untrusted historical reports/);
+  assert.ok((await history.innerText()).includes(historicalMarkup));
+  assert.equal(await history.locator('img, a, [data-jump]').count(), 0);
+  assert.ok(await history.evaluate(el => el.scrollWidth === el.clientWidth));
+  await page.locator('#lang-toggle').tap();
+  assert.match(await history.innerText(), /同项目历史失败方案/);
+  assert.deepEqual(requests, [path]);
+  await record.tap();
+  await page.locator('#node-inspector .reminders').waitFor();
+  assert.match(await history.innerText(), /cache-trial · #4/);
+  assert.ok(await history.evaluate(el => el.scrollWidth === el.clientWidth));
+  assert.deepEqual(requests, [path, path + '&problem_seq=2']);
+  assert.equal(detailRequests.length, 1);
+  assert.equal(await page.evaluate(() => {
+    document.getElementById('replay-node')!.click();
+    return document.querySelectorAll('.reminders').length;
+  }), 0);
+  await checkReplay(page, 2, 2);
+  await button.tap();
+  await record.tap();
+  await page.locator('#node-inspector[data-event-id=slow]').waitFor();
+  await page.locator('#replay-prev').tap();
+  await page.locator('#replay-next').tap();
+  await submit({ ...target, type: 'progress', event_id: 'measure', base_version: 2, text: 'Measure latency' });
+  await page.locator('#replay-live').waitFor();
+  assert.equal(await history.count(), 0);
+  assert.equal(requests.length, 2);
+  await returnLive(page).tap();
+  await button.tap();
+  await history.waitFor();
+  assert.equal(requests.at(-1), '/api/reminders/cache%3Alive?version=3');
+  assert.equal(await page.evaluate(marker => {
+    document.getElementById('lock')!.click();
+    return !!document.querySelector('.reminders') || document.body.textContent!.includes(marker) ||
+      JSON.stringify([localStorage, sessionStorage]).includes(marker);
+  }, historicalMarkup), false);
+});
+
+test('live reminders track parallel drops and clear on policy changes, navigation or unauthorized reads', async t => {
+  const { page, target, source, submit, requests, detailRequests } = await reminderWorkspace(t);
+  const button = moduleButton(page, 'problems');
+  await button.tap();
+  await page.locator('.reminders').waitFor();
+  await submit({ ...source, type: 'method', event_id: 'bypass', parent_id: 'slow', outcome: 'dropped',
+    base_version: 4, text: 'Bypass retries' });
+  await page.locator('.reminder').filter({ hasText: 'Bypass retries' }).waitFor();
+  assert.deepEqual(requests, Array(2).fill('/api/reminders/cache%3Alive?version=2'));
+  assert.equal(detailRequests.length, 1);
+  // A missing revision means the daemon could not confirm its policy on disk.
+  await page.route('**/api/tasks', async route => {
+    await route.fulfill({ json: await (await route.fetch()).json() });
+  }, { times: 1 });
+  await page.locator('.reminders').waitFor({ state: 'detached' });
+  assert.equal(requests.length, 2);
+  await page.locator('.reminders').waitFor();
+  const path = '**/api/reminders/**';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    const reload = page.waitForRequest(path);
+    await page.route('**/api/tasks', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), 'x-sitrepd-policy-revision': '999' } });
+    }, { times: 1 });
+    await reload;
+    assert.equal(await page.locator('.reminders').count(), 0);
+    await page.locator('#project-back').tap();
+    await projectCard(page, target.task_id).waitFor();
+  } finally {
+    release();
+  }
+  await projectCard(page, target.task_id).locator('.project-open').tap();
+  await node(page, 'slow').waitFor();
+  assert.ok(!(await page.locator('body').textContent())!.includes(historicalMarkup));
+  await page.route(path, route => route.fulfill({ status: 401 }), { times: 1 });
+  await button.tap();
+  await page.locator('#pair-code').waitFor();
+  assert.equal(await page.locator('.reminders, .task, .node').count(), 0);
+});
+
 test('mobile task and project entry centers the latest card below the controls at 100%', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { Agent, request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -216,6 +216,95 @@ test('public health is minimal, server proofs are scope-bound, and credentials a
   }
 });
 
+test('project reminders require read scope, an exact version and a committed problem', async t => {
+  const { json, send } = await serviceFor(t);
+  const path = '/api/reminders/http%3Ademo';
+  const read = { auth: 'read' } as const;
+  const query = path + '?version=1';
+  for (const auth of ['missing', 'wrong', 'admin', 'report'] as const) {
+    await send(query, auth === 'missing' || auth === 'wrong' ? 401 : 403, { auth });
+  }
+  await send(query, 403, { headers: { origin: 'https://example.org' } });
+  assert.equal((await json(query, 404, read)).error.code, 'TASK_NOT_FOUND');
+  await json('/api/events', 200, { body: JSON.stringify(first) });
+  for (const suffix of ['', '?version=0', '?version=+1', '?version=9007199254740992', '?version=1&project=wrong',
+    '?version=1&version=1', '?version=1&problem_seq=1', '?version=1&problem_seq=2',
+    '?version=1&problem_seq=0', '?version=1&problem_seq=1&problem_seq=1']) {
+    assert.equal((await json(path + suffix, 400, read)).error.code, 'INVALID_QUERY');
+  }
+  const stale = await json(path + '?version=2', 409, read);
+  assert.equal(stale.error.version, 1);
+  assert.equal(stale.error.code, 'VERSION_CONFLICT');
+  assert.deepEqual((await json(query, 200, read)).items, []);
+});
+
+test('reminder disclosure screens entire routes and query fields without changing history', async t => {
+  const { dataDir, json, send } = await serviceFor(t);
+  const read = { auth: 'read' } as const;
+  const project = 'Queries';
+  const writer = (task_id: string) => {
+    let version = 0;
+    return (type: string, extra: object) => json('/api/events', 200, { body: JSON.stringify({
+      ...first, task_id, base_version: version++, event_id: 'item-' + version, text: 'retry queue', type, ...extra,
+    }) });
+  };
+  const path = '/api/reminders/http%3Ademo?version=3';
+  const focus = path + '&problem_seq=2';
+  const hint = (privacy: object) => ({ ...read, headers: { 'x-sitrepd-privacy': JSON.stringify(privacy) } });
+  const target = writer(first.task_id);
+  await target('start', { project, text: 'unrelated' });
+  await target('problem', { files: ['src/cache.rs'] });
+  await target('problem', { detail: 'private /home/person' });
+  for (const [i, name] of ['queries', 'Queries ', 'Queries\0other', 'Other', undefined].entries()) {
+    const add = writer('other-' + i);
+    await add('start', { project: name });
+    await add('decision', { outcome: 'dropped', text: 'retry queue cross-project' });
+  }
+  for (const [i, extra] of [{ actor: 'pass\u202eword=x' }, { next: '/tmp/private' },
+    { detail: 'report.token' }, { subtopic: 'token=hidden' }, { detail: '😀x' }].entries()) {
+    const add = writer('history-' + i);
+    await add('start', { project });
+    await add('problem', {});
+    await add('method', { parent_id: 'item-2', ...extra });
+    await add('progress', { parent_id: 'item-3', outcome: 'dropped', text: 'discarded ' + i });
+  }
+  const before = await json(endpoint);
+  const reply = await send(focus, 200, read);
+  assert.ok(Buffer.byteLength(reply.content) <= 16_384);
+  const result = JSON.parse(reply.content);
+  assert.equal(result.trust, 'untrusted_historical_data');
+  assert.equal(result.problem_seq, 2);
+  assert.equal(result.policy_revision, 0);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].source_task_id, 'history-4');
+  assert.deepEqual(result.items[0].matched_by, ['terms']);
+  assert.doesNotMatch(reply.content, /score|candidate|private|cross-project|src\/cache/);
+  assert.deepEqual((await json(path + '&problem_seq=3', 200, read)).items, []);
+  assert.deepEqual((await json(path, 200, hint({ policy: 'minimal', allow_files: false }))).items, []);
+  assert.deepEqual((await json(focus, 200, hint({ policy: 'strict', detail_max: 2 }))).items, []);
+  assert.equal((await json(focus, 200, hint({ policy: 'strict', detail_max: 3 }))).items.length, 1);
+  await send(focus, 400, hint({ policy: 'unknown' }));
+  const file = join(dataDir, 'privacy.json');
+  const original = await readFile(file);
+  for (const value of ['{', JSON.stringify({ floor: 'strict', projects: {} }), undefined]) {
+    if (value === undefined) await rm(file);
+    else await writeFile(file, value);
+    assert.deepEqual((await json(focus, 200, read)).items, []);
+    assert.equal((await send('/api/tasks')).headers['x-sitrepd-policy-revision'], undefined);
+    if (value === undefined) await assert.rejects(readFile(file), { code: 'ENOENT' });
+    else assert.equal(await readFile(file, 'utf8'), value);
+  }
+  await writeFile(file, original, { mode: 0o600 });
+  await json('/api/privacy/policy', 200, { auth: 'admin', body: JSON.stringify({
+    project, privacy: { policy: 'minimal', allow_detail: false },
+  }) });
+  assert.equal((await send('/api/tasks')).headers['x-sitrepd-policy-revision'], '1');
+  const tightened = await json(focus, 200, hint({ policy: 'minimal', allow_detail: true }));
+  assert.equal(tightened.policy_revision, 1);
+  assert.deepEqual(tightened.items, []);
+  assert.deepEqual(await json(endpoint), before);
+});
+
 test('Web pairing requires exact browser headers, local read delegation and rotated cookie + tab proof', async t => {
   const { dataDir, port, send, json } = await serviceFor(t);
   const origin = 'http://127.0.0.1:' + port;
@@ -264,7 +353,7 @@ test('Web pairing requires exact browser headers, local read delegation and rota
   const active = { cookie: cookie(approved, readName, '/api', 43200), 'x-sitrepd-tab': session.tab_proof };
   assert.ok(active.cookie.split('=')[1] !== pending.cookie.split('=')[1]);
   await json('/api/events', 200, { body: JSON.stringify(first) });
-  for (const path of ['/api/tasks', endpoint]) {
+  for (const path of ['/api/tasks', endpoint, '/api/reminders/http%3Ademo?version=1']) {
     for (const headers of [{ cookie: active.cookie }, { 'x-sitrepd-tab': session.tab_proof },
       { ...active, 'x-sitrepd-tab': tab_proof }]) {
       await send(path, 401, { auth: 'missing', headers });

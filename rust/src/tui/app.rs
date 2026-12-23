@@ -3,6 +3,7 @@ use super::publish::{Form, Intent};
 use super::{
     actions::{Reply, Work},
     input::Input,
+    reminders,
 };
 use crate::{
     daemon::{ServiceAction, ServiceState},
@@ -256,6 +257,8 @@ pub struct App {
     pub service: Option<ServiceState>,
     pub tree: Tree,
     pub browser: Option<Browser>,
+    pub reminders: reminders::State,
+    pub(super) policy_revision: Option<u64>,
     pub report: Vec<TerminalText>,
     pub managing: bool,
     pub refreshing: bool,
@@ -276,6 +279,7 @@ impl App {
     fn changed_task(&mut self) {
         self.ticket += 1;
         self.browser = None;
+        self.reset_reminders();
         self.want_load = true;
         self.scroll = 0;
         if matches!(self.modal, Modal::Form(_)) {
@@ -354,7 +358,8 @@ impl App {
                     }
                 }
             }
-            Reply::Index(epoch, state, tasks, invalid) => {
+            Reply::Reminders(request, lines) => self.receive_reminders(request, lines),
+            Reply::Index(epoch, state, tasks, policy_revision, invalid) => {
                 self.refreshing = false;
                 if self.epoch != epoch {
                     return;
@@ -368,7 +373,21 @@ impl App {
                     self.tree = Tree::default();
                 }
                 let before = self.tree.current().cloned();
+                let mut refresh_history = policy_revision != self.policy_revision;
+                self.policy_revision = policy_revision;
                 if self.tree.tasks != tasks {
+                    if let Some(t) = &before
+                        && t.project.is_some()
+                        && matches!(t.status.as_str(), "running" | "waiting")
+                    {
+                        let peer = |other: &&Task| other.project == t.project && other.id != t.id;
+                        refresh_history |= self
+                            .tree
+                            .tasks
+                            .iter()
+                            .filter(peer)
+                            .ne(tasks.iter().filter(peer));
+                    }
                     self.tree.tasks = tasks;
                     self.tree.rebuild();
                 }
@@ -383,6 +402,8 @@ impl App {
                     self.changed_task();
                 } else if self.browser.is_none() && !self.loading {
                     self.want_load = true;
+                } else if refresh_history {
+                    self.reset_reminders();
                 }
             }
             Reply::Loaded(ticket, id, instance, browser) => {
@@ -404,6 +425,7 @@ impl App {
                     self.tree.failed.insert(id, version);
                 }
                 self.browser = browser.ok();
+                self.reset_reminders();
                 if self.browser.is_none() {
                     self.message =
                         "Task unavailable or blocked by privacy policy. [r] Retry".into();
@@ -529,6 +551,20 @@ impl App {
     }
 
     pub fn update(&mut self, input: Input) -> Option<Work> {
+        let before = self.inspected_node();
+        let work = self.handle_input(input);
+        if self.browser.is_some() && before != self.inspected_node() {
+            self.reset_reminders();
+        }
+        work
+    }
+
+    fn inspected_node(&self) -> Option<usize> {
+        let browser = self.browser.as_ref()?;
+        browser.visible.get(browser.cursor).copied()
+    }
+
+    fn handle_input(&mut self, input: Input) -> Option<Work> {
         if matches!(input, Input::Resize) {
             self.presented = false;
             return None;
@@ -641,6 +677,7 @@ impl App {
             }
             Char('r') => {
                 self.tree.failed.clear();
+                self.reset_reminders();
                 self.refresh();
             }
             Char('o') if self.online() && !self.web_busy => {

@@ -4,6 +4,7 @@ import { t } from './i18n.js';
 import { setupPairing } from './pairing.js';
 import { MAX_PINS, MAX_TREES, seen, setupFeaturedTrees, setupLanguage, type FeaturedTrees } from './preferences.js';
 import { projectSidebar, type SidebarTree, type SidebarView } from './sidebar.js';
+import { setupReminders, type ReminderResponse } from './reminders.js';
 import { el, icon, button, time, statuses, type Detail, type Summary } from './ui.js';
 
 type Index = { tasks: Summary[]; stale_seconds: number; server_time: number; demo: boolean; instance: string };
@@ -27,6 +28,7 @@ let selected = new URLSearchParams(location.search).get('task') ?? '';
 let project = new URLSearchParams(location.search).get('project') ?? '';
 let current: Detail | undefined;
 let instance = '';
+let policyRevision: string | null = null;
 let staleMs = Infinity;
 let clockOffset = 0;
 let requestId = 0;
@@ -197,6 +199,7 @@ function returnLive() {
 
 function startReplay(cursor: number) {
   if (!current?.events.length || replay) return;
+  reminders.clear();
   replay = createSession(current, cursor);
 }
 
@@ -229,6 +232,7 @@ function openTask(id: string) {
   if (selected === id && current) return;
   const task = tasks.find(row => row.task_id === id);
   if (!task) return;
+  reminders.clear();
   disposeReplay();
   if (current) showEmpty(true);
   current = undefined;
@@ -239,6 +243,7 @@ function openTask(id: string) {
 
 function openProject(name: string) {
   if (!name) return;
+  reminders.clear();
   dismiss();
   disposeReplay();
   // Ignore a detail response already in flight when returning to the map.
@@ -401,15 +406,34 @@ function render() {
   checkSilence();
 }
 
-async function read<T>(path: string): Promise<T> {
+async function read<T>(path: string, signal?: AbortSignal) {
   const response = await fetch(path, {
-    signal: AbortSignal.any([reads.signal, AbortSignal.timeout(4500)]), cache: 'no-store',
+    signal: AbortSignal.any([reads.signal, AbortSignal.timeout(4500), ...(signal ? [signal] : [])]), cache: 'no-store',
     headers: pairing.headers(), mode: 'same-origin', redirect: 'error',
   });
   if (response.status === 401) throw response;
   if (!response.ok) throw new Error(t('无法读取简报', 'Could not load reports'));
-  return response.json();
+  return { data: await response.json() as T, revision: response.headers.get('X-Sitrepd-Policy-Revision') };
 }
+
+const reminders = setupReminders(async (seq, signal) => {
+  if (!current?.project || replay || pairing.locked() || policyRevision === null) return [];
+  const task = current;
+  const query = new URLSearchParams({ version: String(task.version) });
+  if (seq !== undefined) query.set('problem_seq', String(seq));
+  try {
+    const { data, revision } = await read<ReminderResponse>(
+      '/api/reminders/' + encodeURIComponent(task.task_id) + '?' + query, signal);
+    if (signal.aborted || task !== current || replay || data.instance !== task.instance ||
+        data.task_id !== task.task_id || data.version !== task.version || data.problem_seq !== seq ||
+        data.trust !== 'untrusted_historical_data' || String(data.policy_revision) !== policyRevision ||
+        revision !== policyRevision || !Array.isArray(data.items) || data.items.length > 3) return [];
+    return data.items;
+  } catch (error) {
+    if (!signal.aborted && error instanceof Response && error.status === 401) pairing.lock();
+    return [];
+  }
+});
 
 function connected(ok: boolean) {
   offline.hidden = ok;
@@ -423,15 +447,19 @@ async function poll() {
   window.clearTimeout(timer);
   const id = ++requestId;
   try {
-    const index = await read<Index>('/api/tasks');
+    const { data: index, revision } = await read<Index>('/api/tasks');
     if (id !== requestId) return;
+    const policyChanged = revision !== policyRevision;
+    policyRevision = revision;
     staleMs = index.stale_seconds * 1000;
     clockOffset = index.server_time - Date.now();
     document.getElementById('demo')!.hidden = !index.demo;
     let changed = JSON.stringify(tasks) !== JSON.stringify(index.tasks);
+    const previousTasks = tasks;
     tasks = index.tasks;
     if (!tasks.length) {
       if (changed || !instance) {
+        reminders.clear();
         disposeReplay();
         instance = index.instance;
         current = undefined;
@@ -457,6 +485,7 @@ async function poll() {
     // Invalidate synchronously, even if fetching the replacement history fails.
     if (current && (!summary || instance !== index.instance || current.started_at !== summary.started_at ||
         current.version > summary.version || current.version === summary.version && current.updated_at !== summary.updated_at)) {
+      reminders.clear();
       disposeReplay();
       current = undefined;
       showEmpty(true);
@@ -466,11 +495,20 @@ async function poll() {
       current = undefined;
     }
     if (selected !== summary.task_id || project !== (summary.project ?? '')) select(summary.project, summary.task_id);
+    if (current?.project && !replay && reminders.isOpen()) {
+      if (current.version !== summary.version || !offline.hidden) reminders.clear();
+      else {
+        // Parallel tasks may have dropped an approach without changing this task's version.
+        const peers = (rows: readonly Summary[]) => rows.filter(row => row.project === project);
+        if (policyChanged || changed && (current.status === 'running' || current.status === 'waiting') &&
+            JSON.stringify(peers(previousTasks)) !== JSON.stringify(peers(tasks))) reminders.refresh();
+      }
+    }
     if (!current || instance !== index.instance || current.version !== summary.version || current.started_at !== summary.started_at ||
         current.updated_at !== summary.updated_at || !offline.hidden) {
       const previous = current;
       const cursor = previous?.version ?? 0;
-      const data = await read<Omit<Detail, 'instance'>>(`/api/tasks/${encodeURIComponent(selected)}?after_seq=${cursor}`);
+      const { data } = await read<Omit<Detail, 'instance'>>(`/api/tasks/${encodeURIComponent(selected)}?after_seq=${cursor}`);
       if (id !== requestId) return;
       // A restore can race the index read. An empty delta is safe to append
       // only if the server still identifies the same last receipt.
@@ -486,6 +524,8 @@ async function poll() {
           data.events.some((event, i) => event.seq !== cursor + i + 1)) {
         throw new Error(t('简报序号不连续', 'Report sequence is not contiguous'));
       }
+      // A reader could have opened a panel on the old snapshot while the delta was in flight.
+      reminders.clear();
       instance = index.instance;
       current = { ...data, instance, events: [...(previous?.events ?? []), ...data.events] };
       // A report can arrive between the list and detail reads.
@@ -509,6 +549,8 @@ async function poll() {
 }
 
 const pairing = setupPairing(() => {
+  reminders.clear();
+  policyRevision = null;
   disposeReplay();
   // Invalidate both the index and detail requests before dropping the snapshot.
   requestId++;
@@ -548,7 +590,7 @@ showCurrent.onclick = () => {
   row?.scrollIntoView({ block: 'nearest' });
 };
 
-const relocalize = setupBoard(render, () => openProject(project), startReplay);
+const relocalize = setupBoard(render, () => openProject(project), startReplay, reminders);
 setupLanguage(() => {
   pairing.translate();
   query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');

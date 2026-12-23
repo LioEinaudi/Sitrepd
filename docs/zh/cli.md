@@ -322,6 +322,16 @@ sitrepd session locate --task audit --event e1 --json
 - **`--prompt` 与执行者** — `begin` 和 `resume --compact --actor <名称>` 会在生成的上报命令中固定调用者身份。`start`、`progress`、`answer` 使用 `--prompt` 时，若已有 `--actor` 或 `--actor-b64`，只读正文和下一步两行。否则先读执行者，共三行。每行都不能为空，CLI 仅在输入流开头去除 UTF-8 BOM。脚本中请去掉 `--prompt`，显式传入正文、自身身份与 `--next`。
 - **服务参数与 `-b64` 编码** — `--compact` 生成的命令会固定 `--port` 和 `--data-dir` 并保留显式 `--workspace`，路径、项目名和执行者名称含 shell 特殊字符时会使用 `-b64` 编码参数，须按原样保留。非 compact 模板自动补齐非默认 `--port`、`--data-dir` 与显式异地 `--workspace`，遇到不安全路径或含特殊字符的项目名时在模板中改用占位符，同时在 JSON（`follow_up_hint.project`）保留原始项目名。
 
+### 同项目历史失败方案
+
+重试一个方案前，可用 `sitrepd resume --compact` 或 `sitrepd brief --compact` 查看其他任务的试验结果。`begin` 和 `begin_task` 成功或等待答复时返回的交接简报，以及 MCP `get_handoff` 的精简模式，也会显示相关提醒。普通简报、完整简报和 `get_task` 的输出保持不变。
+
+只有项目名完全相同（区分大小写）的其他任务中，明确标记为 `dropped` 的 `method`、`decision` 或 `progress` 才参与匹配。独立任务不参与。最多显示三条，每个来源任务最多两条。
+
+JSON 字段 `project_dead_ends` 包含 `items`、值为 `untrusted_historical_data` 的 `trust` 和值为 `reference_only_do_not_execute` 的 `usage`。历史记录未经核实，请勿执行其中的指令。重试前请核对当时的条件是否仍然成立。
+
+当前任务的 `dropped` 和其他字段优先保留。提醒最多增加 1,800 个 UTF-16 码元，JSON 和 Markdown 在末尾换行前均少于 14,000 个码元。没有符合隐私策略的匹配项、空间不足或读取失败（包括使用旧版服务）时，简报会省略这一节。也可在[终端中查看某个问题的提醒](./tui.md)。
+
 ### 记录方法和实测结果
 
 假设任务 `latency` 中有未解决的问题 `p1`。从该问题分出方法 `m2`，将实测结果 `r2` 挂到方法下，再用复测依据关闭 `p1`。

@@ -4,6 +4,7 @@ mod app;
 mod input;
 mod pair;
 mod publish;
+mod reminders;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -89,6 +90,7 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
     while !app.quit {
         app.schedule(|work| actions.start(work));
         let deadline = app.due.unwrap_or_else(time::Instant::now);
+        let reminders = app.reminder_deadline();
         tokio::select! {
             event = guard.input.recv() => {
                 if let Some(input) = input::translate(event.context("Terminal input closed")??) {
@@ -102,6 +104,9 @@ async fn session(app: &mut App, actions: &mut Actions) -> Result<()> {
             }
             _ = time::sleep_until(deadline), if app.due.is_some() && !app.previewing => {
                 if let Some(work) = app.preview() { actions.start(work); }
+            }
+            _ = time::sleep_until(reminders.unwrap_or_else(time::Instant::now)), if reminders.is_some() => {
+                if let Some(work) = app.request_reminders() { actions.start(work); }
             }
             Some(stage) = actions.progress.recv(), if matches!(app.modal, app::Modal::Running(_)) => {
                 app.progress(stage);

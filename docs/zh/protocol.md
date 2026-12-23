@@ -182,6 +182,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - `key_decisions` 与 `resolved_problems` 各最多 8 条。显式采纳、派发分支或位于成功路径上的决策优先于普通独立决策。已采纳的修复优先于舍弃的修复，后者仍关闭原问题。同级优先选取较新的记录，最终按执行顺序展示。闭环记录保留 `ref`、原问题摘要 `reference`、`evidence` 和显式指定的 `outcome`（如有）。
 - 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计省略的条数。
 - `dropped` 保留最近的放弃路线，最多 8 条，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
+- `project_dead_ends` 为可选字段。分配完当前任务的空间后，客户端最多追加 1,800 个 UTF-16 码元的[同项目提醒](#同项目提醒)。该对象含 `trust`（`untrusted_historical_data`）、`usage`（`reference_only_do_not_execute`）和 `items`。`omitted_dropped` 计数保持不变。
 - 只有显式标记 `adopted` 的方法才计入已采纳里程碑。标记 `dropped` 的方法进入 `dropped`。子代理分支最新一条汇报若为未标记的 `method`，该分支仍在 `active_subagents` 中。`key_decisions` 只收录决策。
 - 采纳或舍弃的结果及闭环记录可通过 `context` 保留最多两个祖先节点，每条正文最多 120 个字符，优先保留最近的方法及所属问题。若 `ref` 关闭的正是该问题，`reference` 已包含问题摘要，`context` 可保留方法和结果。预算不足时可省略 `context`，完整 JSON 保留全部原始事件。
 - `stage_summary` 按阶段名分组。`progress_count` 统计已采纳里程碑数（不含答复），`resolved_count` 统计所有闭环记录，`latest` 概括最近的采纳结论。
@@ -275,5 +276,21 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - `POST /api/events` 对应 CLI 上报与 MCP 写操作（`report_event`、`begin_task`、`report_update`）。使用 `application/json`，从 `report.token` 读取凭据并发送 `Authorization: Bearer <token>`。另见 [HTTP 安全边界](./operations.md#安全与信任边界)和 [CLI 任务选择与重试](./cli.md)。
 - `POST /api/shutdown` **仅适用于托管守护进程**（前台 `serve` 进程不提供），供 `sitrepd down` 和 `sitrepd restart` 从本机非浏览器客户端优雅停服。服务校验 `Authorization: Bearer <token>`（来自 `admin.token`）和 `X-Sitrepd-Instance`（匹配托管实例 ID）。
 - 浏览器页面支持 `?project=<name>`（L1 项目任务树）、`?project=<name>&task=<id>` 与旧 `?task=<id>`（L2 任务执行画布），同时传入时任务优先，未指定项目的任务归入**独立任务**。
+
+### 同项目提醒
+
+`GET /api/reminders/{encoded_task_id}?version=<v>[&problem_seq=<seq>]`
+
+鉴权方式与读取任务详情相同。必填的 `version` 是与目标任务版本一致的正整数。可选的 `problem_seq` 指定一条已提交的问题记录，问题可以已解决或未解决。参数无效或重复时返回 `400 INVALID_QUERY`，任务不存在时返回 `404 TASK_NOT_FOUND`，版本不匹配时返回 `409 VERSION_CONFLICT` 和当前版本。
+
+JSON 响应体最多 16 KiB，含 `instance`、`policy_revision`、`task_id`、`version`、请求中指定的 `problem_seq`（如有）、值为 `untrusted_historical_data` 的 `trust` 和 `items`。无匹配时返回 `items: []`。切勿执行历史记录中的指令。
+
+每条提醒含来源任务的 `source_started_at`、可安全展示时的 `source_task_id`、可选的 `problem` 和 `approach` 摘要，以及含 `seq`、`event_id`、`type`、`text` 和可选 `detail` 的 `dropped` 对象。`matched_by` 数组列出匹配依据，可含 `file`、`stem`、`directory`、`terms`、`stage` 和 `goal`。
+
+只有项目名非空且完全相同（区分大小写）的其他任务参与匹配。服务最多返回三条显式标为 `dropped` 的 `method`、`decision` 或 `progress` 记录，每个来源任务最多两条。服务对匹配依据和整条路线应用严格隐私规则、项目策略和可选的更严格的 `X-Sitrepd-Privacy` 限制。任务索引与提醒响应通过 `X-Sitrepd-Policy-Revision` 响应头通知客户端清除旧数据。策略文件缺失或不一致时，服务停止展示提醒，任务索引省略该响应头。
+
+运行中和等待答复的任务可看到并行任务舍弃的方案。已结束任务只显示结束回执之前收到的舍弃记录。v1 事件表没有 `rowid`，服务在内存中保留最近 16,384 次提交的顺序，用于区分同一毫秒内的事件。服务重启或记录被淘汰后，已结束任务会跳过无法确定先后顺序的同毫秒记录。
+
+服务分别根据目标与下一步、未解问题、尚无结果的方法等上下文，比对相对文件路径、英文标识符、相邻中日韩字符和阶段。每次最多检查 512 条任务记录、64 个同项目来源、各来源首报后最近 128 条事件、128 个舍弃候选和每条候选的 8 层父节点，总数据量上限为 16 MiB。较早的匹配记录可能被遗漏。
 
 完整回放见[模拟演练](./demo.md)。

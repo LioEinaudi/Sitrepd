@@ -4,6 +4,7 @@ import { TreeCanvas } from './canvas.js';
 import { t } from './i18n.js';
 import { markRead, modules, seen, setupNodeKinds, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
 import { NODE_KINDS } from './projection.js';
+import type { Reminders } from './reminders.js';
 import { kindLabel } from './tiles.js';
 import { el, icon, button, statuses, time, type Detail, type Summary } from './ui.js';
 
@@ -21,6 +22,7 @@ const canvas = new TreeCanvas(dismiss);
 let loading = true;
 
 function closePopups() {
+  if (modulePanel.dataset.active) canvas.reminders?.clear();
   document.getElementById('replay-more')?.setAttribute('aria-expanded', 'false');
   for (const panel of [taskInfo, guide, modulePanel, typePanel]) {
     panel.hidden = true;
@@ -123,7 +125,7 @@ function dock(snapshot: () => Detail, read: () => number, counters?: Record<stri
       modulePanel.replaceChildren(
         el('div', 'panel-title line', icon(mod.icon), el('h2', '', title), content.actions,
           button('dismiss', t('收起', 'Close ') + title, closePopups, icon('close'))),
-        content.summary, ...(content.history ? [content.history()] : []));
+        content.summary, ...(content.history ? [content.history(counters ? undefined : canvas.reminders?.show)] : []));
     }
     if (mod.id === active) populate();
     return trigger;
@@ -413,8 +415,9 @@ export function renderBoard(task: Detail, update: () => void, reset = false) {
   liveLabels(task, read);
 }
 
-export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void) {
+export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void, reminders: Reminders) {
   canvas.startReplay = start;
+  canvas.reminders = reminders;
   const nodeTypes = setupNodeTypes();
   entry.prepend(icon('start'));
   stageEntry.prepend(icon('branch'));

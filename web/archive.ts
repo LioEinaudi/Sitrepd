@@ -118,7 +118,7 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
 }
 
 export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () => void,
-    events: StoredEvent[], replay?: (cursor: number) => void, showKind?: () => void) {
+    events: StoredEvent[], replay?: (cursor: number) => void, showKind?: () => void, reminders?: HTMLElement) {
   const { event, closure } = node;
   const at = (index: number) => tree.nodes.get(events[index]?.event_id);
   const previous = at(event.seq - 2);
@@ -155,7 +155,7 @@ export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () =
     fix && el('section', 'resolution', el('b', '', t('最终修复方案', 'Resolution')), el('p', '', fix.text)),
     evidence && proof(evidence),
     'next' in event && el('p', 'next-step', el('b', '', closure ? t('当时的下一步', 'Next at the time') : t('下一步', 'Next')), event.next),
-    lineage(node, tree, jump), evolution(node, jump),
+    reminders, lineage(node, tree, jump), evolution(node, jump),
     el('div', 'line roam', back, forward), start, signature,
     el('p', 'muted', t('actor 和 subagent 均为自报标签。report.token 授予写入权限，无法验证作者身份。',
       'Agents declare actor and subagent labels. report.token authorizes writes without verifying author identity.')));

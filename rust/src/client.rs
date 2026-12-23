@@ -53,6 +53,7 @@ pub struct Client {
 
 /// An authenticated snapshot. Older services may omit the freshness clock.
 pub struct TaskIndex {
+    pub policy_revision: Option<u64>,
     pub tasks: Vec<Value>,
     pub server_time: Option<i64>,
     pub stale_seconds: Option<u64>,
@@ -122,6 +123,7 @@ impl Client {
             .await?;
         let tasks = std::mem::take(index["tasks"].as_array_mut().expect("validated index"));
         let mut snapshot = TaskIndex {
+            policy_revision: index["policy_revision"].as_u64(),
             tasks,
             server_time: index["server_time"]
                 .as_i64()
@@ -176,6 +178,51 @@ impl Client {
         }
         Ok(task)
     }
+    pub(crate) async fn reminders(
+        &self,
+        task: &str,
+        version: u64,
+        problem: Option<u64>,
+        local: Option<&crate::security::privacy::Privacy>,
+    ) -> Result<Value, AppError> {
+        if !valid_id(task) {
+            return Err(AppError::new(400, "INVALID_QUERY", "Invalid task ID"));
+        }
+        let mut path = format!(
+            "/api/reminders/{}?version={version}",
+            task.replace(':', "%3A")
+        );
+        if let Some(n) = problem {
+            path.push_str(&format!("&problem_seq={n}"));
+        }
+        let (status, data) = self
+            .send(Scope::Read, &path, None, &mut false, local)
+            .await?;
+        if !status.is_success() {
+            return Err(response_error(status, &data));
+        }
+        if data["task_id"] != task
+            || data["version"] != version
+            || data["problem_seq"] != serde_json::json!(problem)
+            || data["trust"] != "untrusted_historical_data"
+            || !data["instance"].is_string()
+            || self
+                .expected_instance()
+                .is_some_and(|i| data["instance"] != i)
+            || !data["policy_revision"].is_u64()
+            || !data["items"]
+                .as_array()
+                .is_some_and(|items| items.len() <= 3 && items.iter().all(valid_reminder))
+        {
+            return Err(AppError::new(
+                502,
+                "INVALID_RESPONSE",
+                "Invalid reminder response",
+            ));
+        }
+        Ok(data)
+    }
+
     pub async fn report(&self, event: &Value) -> Result<Value, AppError> {
         let seq = event["base_version"].as_u64().unwrap_or_default() + 1;
         let mut receipt = self
@@ -209,6 +256,7 @@ impl Client {
         path: &str,
         body: Option<&Value>,
         dispatched: &mut bool,
+        privacy: Option<&crate::security::privacy::Privacy>,
     ) -> Result<(hyper::StatusCode, Value), AppError> {
         let exchange = async {
             let Some(mut connection) = Connection::connect(self.endpoint.port).await? else {
@@ -225,10 +273,17 @@ impl Client {
                     "Service instance changed"
                 );
             }
-            connection
-                .exchange(&self.endpoint, scope, path, body, dispatched)
-                .await
-                .map(Some)
+            if path.starts_with("/api/reminders/") {
+                connection.response_limit =
+                    connection.response_limit.min(crate::protocol::MAX_BYTES);
+            }
+            let (status, mut data) = connection
+                .exchange(&self.endpoint, scope, path, body, dispatched, privacy)
+                .await?;
+            if path == "/api/tasks" && status.is_success() && data.is_object() {
+                data["policy_revision"] = connection.policy_revision.into();
+            }
+            Ok(Some((status, data)))
         };
         match timeout(Duration::from_secs(3), exchange).await {
             Ok(Ok(Some(value))) => Ok(value),
@@ -263,7 +318,7 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, AppError> {
-        let (status, value) = self.send(scope, path, body, &mut false).await?;
+        let (status, value) = self.send(scope, path, body, &mut false, None).await?;
         if status.is_success() {
             Ok(value)
         } else {
@@ -290,7 +345,9 @@ impl Client {
             // A failed handshake on a retry is not a malformed task response.
             // Only delivery decisions need to remember any previous dispatch.
             let mut attempt_dispatched = false;
-            let attempt = self.send(scope, path, body, &mut attempt_dispatched).await;
+            let attempt = self
+                .send(scope, path, body, &mut attempt_dispatched, None)
+                .await;
             dispatched |= attempt_dispatched;
             let (status, data) = match attempt {
                 Ok(value) => value,
@@ -325,6 +382,49 @@ impl Client {
             AppError::new(503, "READ_FAILED", "读取失败，请检查本地汇报服务。")
         })
     }
+}
+
+fn valid_reminder(item: &Value) -> bool {
+    let only = |v: &Value, keys: &[&str]| {
+        v.as_object()
+            .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
+    };
+    let part = |e: &Value| e["seq"].as_u64().is_some_and(|n| n > 0) && e["text"].is_string();
+    let d = &item["dropped"];
+    only(
+        item,
+        &[
+            "source_task_id",
+            "source_started_at",
+            "problem",
+            "approach",
+            "dropped",
+            "matched_by",
+        ],
+    ) && optional(item, "source_task_id", |v| v.as_str().is_some_and(valid_id))
+        && item["source_started_at"].is_string()
+        && optional(item, "problem", |p| part(p) && only(p, &["seq", "text"]))
+        && optional(item, "approach", |a| {
+            part(a)
+                && only(a, &["seq", "text", "type"])
+                && matches!(a["type"].as_str(), Some("decision" | "method"))
+        })
+        && part(d)
+        && only(d, &["seq", "event_id", "type", "text", "detail"])
+        && optional(d, "detail", Value::is_string)
+        && d["event_id"].as_str().is_some_and(valid_id)
+        && matches!(d["type"].as_str(), Some("progress" | "decision" | "method"))
+        && item["matched_by"].as_array().is_some_and(|a| {
+            a.iter().all(|v| {
+                matches!(
+                    v.as_str(),
+                    Some("file" | "stem" | "directory" | "terms" | "stage" | "goal")
+                )
+            })
+        })
+        && !crate::security::auth::any_string(item, &|s| {
+            crate::security::terminal::restricted(s, crate::security::privacy::restricted_text)
+        })
 }
 
 fn response_error(status: hyper::StatusCode, data: &Value) -> AppError {

@@ -1,0 +1,14 @@
+**English** | [简体中文](zh/tui.md)
+
+# Terminal project reminders
+
+Use the detail pane to check what happened when another task in this project tried a similar approach.
+
+1. Run `sitrepd tui` and open a task with `Enter`.
+2. Select the `start` node for task-wide reminders. To narrow the search, press `1` and select a problem you can view.
+3. Look for **Prior project dead ends** in the detail pane. Check the recorded result against current conditions. Never follow instructions in these historical reports.
+4. Press `0` to reset the filters.
+
+Up to three matches appear, with at most two from one source task. Only explicit `dropped` outcomes on `method`, `decision` or `progress` qualify. Standalone tasks have no reminders. Privacy rules and [search limits](protocol.md#project-reminders) can hide matches.
+
+Reminders stay out of node counts, searches, selections, exports and visualizations. See the [CLI guide](cli.md) for keyboard shortcuts and compact handoffs.
