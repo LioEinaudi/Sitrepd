@@ -130,7 +130,7 @@ fn handoff_mode(args: &Value) -> Result<Mode, AppError> {
 async fn handoff(client: &Client, args: &Value) -> Result<Value> {
     let mode = handoff_mode(args)?;
     let target = Target::resolve(client, args, invalid_query)?;
-    client.require_online().await?;
+    let health = client.require_online().await?;
     let task = client.get(&target.id, None).await?;
     let mut brief = commands::handoff_value(
         client,
@@ -140,7 +140,7 @@ async fn handoff(client: &Client, args: &Value) -> Result<Value> {
         mode,
         args["actor"].as_str(),
     )?;
-    commands::enrich_handoff(client, &mut brief, target.root.as_deref()).await;
+    commands::enrich_handoff(client, &mut brief, target.root.as_deref(), &health).await;
     Ok(brief)
 }
 

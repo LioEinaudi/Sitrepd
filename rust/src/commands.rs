@@ -101,12 +101,10 @@ fn connect(options: &Args, pointer: Option<&Pointer>) -> Result<Client> {
     Ok(Client::new(endpoint, false))
 }
 
-async fn online(client: &Client) -> Result<()> {
-    ensure!(
-        daemon::get_health(&client.endpoint).await?.is_some(),
-        "服务离线，请先执行 sitrepd up。"
-    );
-    Ok(())
+async fn online(client: &Client) -> Result<Value> {
+    daemon::get_health(&client.endpoint)
+        .await?
+        .context("服务离线，请先执行 sitrepd up。")
 }
 
 pub(crate) fn pinned(explicit: Option<&str>, start: bool) -> Result<Option<String>> {
@@ -793,7 +791,12 @@ pub(crate) fn handoff_value(
 
 /// History from a different task is optional, even after a successful start.
 /// Keep the finalized brief if the service or workspace policy changes.
-pub(crate) async fn enrich_handoff(client: &Client, brief: &mut Value, root: Option<&Path>) {
+pub(crate) async fn enrich_handoff(
+    client: &Client,
+    brief: &mut Value,
+    root: Option<&Path>,
+    health: &Value,
+) {
     if brief["mode"] != "compact" || !brief["project"].is_string() {
         return;
     }
@@ -810,6 +813,7 @@ pub(crate) async fn enrich_handoff(client: &Client, brief: &mut Value, root: Opt
         return;
     };
     if let Ok(response) = client.reminders(id, version, None, local.as_ref()).await
+        && response["instance"] == health["instance"]
         && let Some(items) = response["items"].as_array()
         && !items.is_empty()
         && privacy().is_ok_and(|current| current == local)
@@ -865,9 +869,11 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         },
     )?;
     let binding = pointer.filter(|p| p.matches(&client.endpoint));
-    if compact || rebind || binding.is_some() || opts.has("data-dir") {
-        online(&client).await?;
-    }
+    let health = if compact || rebind || binding.is_some() || opts.has("data-dir") {
+        online(&client).await?
+    } else {
+        Value::Null
+    };
     let id = match target.or_else(|| binding.as_ref().map(|p| p.task_id.clone())) {
         Some(id) => id,
         None => match select_active(&client, as_json).await? {
@@ -908,7 +914,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         mode,
         opts.get("actor"),
     )?;
-    enrich_handoff(&client, &mut brief, Some(&root)).await;
+    enrich_handoff(&client, &mut brief, Some(&root), &health).await;
     if as_json {
         println!("{brief}");
     } else {

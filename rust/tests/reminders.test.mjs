@@ -153,12 +153,18 @@ test('optional reads run after unlocking and fail softly on unavailable or outda
     if (req.url.startsWith('/api/reminders/')) {
       assert.equal(existsSync(join(workspace, '.sitrepd/current.json.lock')), false);
       seen.add(status);
-      res.writeHead(status).end('{}');
-      return;
+      if (status !== 200) {
+        res.writeHead(status).end('{}');
+        return;
+      }
     }
     const reply = await forward(req, http, req.method === 'POST' ? await text(req) : undefined);
     const body = await reply.json();
     if (req.url === '/api/health/full') body.port = port;
+    if (req.url.startsWith('/api/reminders/')) {
+      assert.equal(body.items.length, 1);
+      body.instance = '00000000-0000-0000-0000-000000000001';
+    }
     res.writeHead(reply.status).end(JSON.stringify(body));
   }).listen(port, '127.0.0.1');
   await once(relay, 'listening');
@@ -171,10 +177,20 @@ test('optional reads run after unlocking and fail softly on unavailable or outda
   assert.deepEqual((await begin(...endpoint)).handoff, created.handoff);
   status = 503;
   assert.equal((await json('resume', '--compact', ...endpoint)).task_id, created.task_id);
+  const sibling = 'begin-' + 'b'.repeat(64);
+  const source = { v: 1, actor, next, task_id: sibling, text: goal };
+  await http.report({ ...source, type: 'start', project, event_id: 'start', base_version: 0 });
+  await http.report({ ...source, type: 'method', event_id: 'skip', base_version: 1, outcome: 'dropped' });
+  const actual = (await json('resume', created.task_id, '--compact')).project_dead_ends;
+  assert.equal(actual.items.length, 1);
+  assert.ok(!('source_task_id' in actual.items[0]));
+  status = 200;
+  assert.ok(!('project_dead_ends' in await json('resume', '--compact', ...endpoint)));
+  assert.deepEqual((await begin(...endpoint)).handoff, created.handoff);
   status = 400;
   assert.equal((await begin('--intent', 'follow-up', ...endpoint)).action, 'requires_terminal');
   await json('resume', ...endpoint);
   await json('resume', '--full', ...endpoint);
-  assert.deepEqual(seen, new Set([404, 409, 503]));
+  assert.deepEqual(seen, new Set([404, 409, 503, 200]));
   assert.equal((await http.get(created.task_id)).version, 1);
 });

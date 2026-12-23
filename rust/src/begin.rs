@@ -178,6 +178,7 @@ fn intent_commands(client: &Client, root: &Path, id: &str, intents: &[&str]) -> 
 async fn handoff(
     action: &str,
     client: &Client,
+    health: &Value,
     root: &Path,
     task: Value,
     bound: bool,
@@ -204,7 +205,7 @@ async fn handoff(
         action,
         "created" | "resumed" | "duplicate" | "parallel" | "follow-up" | "waiting"
     ) {
-        commands::enrich_handoff(client, &mut brief, Some(root)).await;
+        commands::enrich_handoff(client, &mut brief, Some(root), health).await;
     }
     if let Some(command) = brief["handoff_command"].as_str() {
         out["commands"] = json!([command]);
@@ -392,6 +393,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 return handoff(
                     action,
                     client,
+                    &health,
                     root,
                     current,
                     true,
@@ -511,6 +513,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
     let mut out = handoff(
         action,
         client,
+        &health,
         root,
         task,
         bind,
