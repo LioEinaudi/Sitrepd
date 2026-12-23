@@ -260,6 +260,18 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
 }
 #empty b { display: block; color: var(--ink); margin-block: 12px 4px; font-size: 17px }
 #empty svg { width: 27px; height: 27px }
+#no-matches {
+  position: absolute; inset: var(--panel-top) var(--edge) var(--above-transport, 110px);
+  margin: auto; height: fit-content; max-width: 360px; text-align: center; text-wrap: balance;
+}
+#no-matches p { margin-bottom: 12px; font-size: 16px; font-weight: 600 }
+/* Only check for the inspector when recovery is visible. Document-wide
+   :has() checks here make large histories expensive to render. */
+@media (width > 740px) {
+  #canvas-stage:has(~ #node-inspector:not([hidden])) > #no-matches:not([hidden]) {
+    right: calc(420px + var(--edge));
+  }
+}
 
 /* Corner docks */
 .dock, .notices, .floating { position: fixed }
@@ -328,6 +340,24 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 #topic-rail:has(#subtopics[hidden]) { display: none }
 #view-mode, #topic-rail, .zoom-controls { padding: 4px; gap: 1px }
 #view-mode { flex: none }
+#node-filter { display: flex; flex: none; position: relative }
+#node-types.filtered[aria-expanded=false] { color: var(--sky); border-color: currentColor }
+#node-types .mono { font-size: 12px }
+#node-types span:first-of-type::after { content: " ·" }
+#hud-bottom-right:has(#node-types[aria-expanded=true]) { z-index: 2 }
+#type-panel {
+  position: absolute; top: auto; bottom: calc(100% + 10px); left: 0;
+  width: 290px; padding: 10px 12px 12px; background: var(--paper);
+}
+#type-panel > .line { justify-content: space-between; padding: 0 4px 6px; border-bottom: 1px solid var(--line) }
+#reset-types:enabled { color: var(--sky); font-weight: 600 }
+#type-options { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-top: 6px }
+#type-options label { min-height: 36px; padding: 4px 6px; border-radius: 8px; cursor: pointer }
+#type-options label:hover, #type-options label:focus-within { background: var(--hover) }
+#type-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--sky); cursor: pointer }
+@media (max-height: 600px) {
+  #type-options label { min-height: 30px; padding-block: 2px }
+}
 #topic-rail { min-width: 0; max-width: min(32vw, 360px); gap: 0 }
 #topic-rail > button { flex: none; width: 22px; height: 100%; font-size: 20px; line-height: 1; color: var(--sub) }
 #topic-rail:has(#topic-prev:enabled:not([hidden])) { --fade-left: 14px }
@@ -530,10 +560,17 @@ button.primary { padding-inline: 18px }
   .dock { --tools: 368px }
   .module-name, #spotlight span { display: none }
   #spotlight { width: var(--row); padding: 0; flex: none }
+}
+@media (max-width: 1060px) {
   #stage-controls {
     position: absolute; bottom: calc(100% + 7px); right: 0; width: max-content; max-width: calc(100vw - 2 * var(--edge));
   }
   #topic-rail { max-width: 100% }
+  #type-panel {
+    position: fixed; left: auto; right: var(--edge);
+    bottom: calc(var(--edge) + 2 * var(--row) + 17px);
+    max-height: calc(100dvh - var(--panel-top) - var(--edge) - 2 * var(--row) - 17px);
+  }
   #minimap { bottom: calc(200% + 13px) }
   #node-inspector { max-height: calc(100dvh - var(--panel-top) - 2 * var(--row) - var(--edge) - 18px) }
 }
@@ -560,6 +597,10 @@ button.primary { padding-inline: 18px }
   #node-inspector {
     top: auto; bottom: calc(var(--edge) + 2 * var(--row) + 17px); max-height: 46dvh;
     width: min(100vw - 2 * var(--edge), 470px);
+  }
+  #canvas-stage:has(~ #node-inspector:not([hidden])) > #no-matches:not([hidden]) { margin-top: 6px }
+  #canvas-stage:has(> #no-matches:not([hidden])) ~ #node-inspector:not([hidden]) {
+    max-height: min(46dvh, 100dvh - var(--panel-top) - var(--above-transport, 100px) - 116px);
   }
 }
 @media (max-width: 540px) {
@@ -630,6 +671,11 @@ button.primary { padding-inline: 18px }
   #zoom-value { min-width: 36px; font-size: 12px }
   #spotlight { width: 32px }
   #view-mode, #topic-rail, .zoom-controls { padding: 2px }
+  #stage-controls #node-types { padding-inline: 6px; gap: 3px }
+  #node-types svg { width: 13px }
+  #node-types:not(.filtered) .mono { display: none }
+  #node-types:not(.filtered) { width: var(--row) }
+  #topic-rail > button { width: 16px; padding: 0 }
 }
 
 /* Historical playback stays outside the gesture surface and above the docks. */
@@ -671,13 +717,22 @@ button.primary { padding-inline: 18px }
   max-height: calc(100dvh - var(--panel-top) - var(--above-transport));
 }
 .replaying #guide { bottom: var(--above-transport) }
-@media (max-width: 1200px) {
-  #replay-stage span, #replay span { display: none }
-  #stage-controls :is(#replay-stage, #replay) { width: var(--row); padding: 0 }
+.replaying #type-panel {
+  bottom: calc(100% + 112px);
+  max-height: calc(100dvh - var(--panel-top) - var(--above-transport));
 }
-@media (max-width: 930px) {
+@media (max-width: 1380px) {
+  #replay-stage span { display: none }
+  #stage-controls #replay-stage { width: var(--row); padding: 0 }
+}
+@media (max-width: 1200px) {
+  #replay span, #node-types span:first-of-type { display: none }
+  #stage-controls #replay { width: var(--row); padding: 0 }
+}
+@media (max-width: 1060px) {
   .replaying { --transport-bottom: calc(var(--edge) + 2 * var(--row) + 17px) }
   .replaying #minimap { bottom: calc(200% + 122px) }
+  .replaying #type-panel { bottom: var(--above-transport) }
 }
 @media (max-width: 740px) {
   #transport { padding: 6px 9px }
@@ -702,7 +757,8 @@ button.primary { padding-inline: 18px }
   #replay-return { padding: 4px; font-size: 12px }
   .transport-controls { gap: 2px }
   #replay-range { margin-inline: 4px }
-  .transport-info:has(#replay-live:not([hidden])) #replay-time { display: none }
+  .transport-info:has(:is(#replay-live, #replay-hidden):not([hidden])) #replay-time { display: none }
+  .transport-info:has(#replay-hidden:not([hidden])) #replay-label { overflow: hidden; text-overflow: ellipsis }
   #hud-top-right:has(#modules > :nth-child(3)) { gap: 3px }
   #hud-top-right #modules { min-width: 0; overflow-x: auto; scrollbar-width: none }
   #hud-top-right .square { flex: none }

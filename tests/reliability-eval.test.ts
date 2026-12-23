@@ -839,7 +839,7 @@ async function capacity(t: TestContext) {
   await history('overflow', ['dispatch', 'full']);
 }
 
-test('Step 8 reporting reliability with isolated authenticated fault injection', async t => {
+test('reporting reliability with isolated authenticated fault injection', async t => {
   let coverage: Awaited<ReturnType<typeof checkpoints>> | undefined;
   await t.test('checkpoint manifest, intentional omission, compact handoff and Generic session switch',
     async t => { coverage = await checkpoints(t); });

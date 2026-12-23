@@ -29,6 +29,10 @@
       <div id="tiles"></div>
     </div>
     <p id="empty" role="status">Loading agent reports…</p>
+    <div id="no-matches" hidden>
+      <p role="status"></p>
+      <button class="primary" data-zh="恢复全显">Reset All</button>
+    </div>
   </main>
 
   <div id="hud-top-left" class="dock">
@@ -97,6 +101,7 @@
       <dt data-zh="缩放">Zoom</dt><dd data-zh="滚动滚轮或双指捏合">Scroll or pinch</dd>
       <dt data-zh="详情">Details</dt><dd data-zh="点击节点或模块记录">Click a node or record</dd>
       <dt data-zh="精简视图">Compact</dt><dd data-zh="点击细节卡片展开，点首条收起">Expand a group, collapse on its first node</dd>
+      <dt data-zh="节点类型">Node types</dt><dd data-zh="勾选要显示的类型，点「恢复全显」显示全部类型">Choose types to show or use Reset All</dd>
       <dt data-zh="前后漫游">Previous / next</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
       <dt data-zh="切换并行路径">Switch lanes</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
       <dt data-zh="标为已读">Mark as read</dt><dd data-zh="点击左上角新增数">Click the new count at top left</dd>
@@ -119,6 +124,18 @@
       <div id="view-mode" class="pill" role="group" aria-label="History view" data-label-zh="历史视图" hidden>
         <button data-mode="condensed" data-zh="精简" aria-pressed="true" aria-controls="tiles">Compact</button>
         <button data-mode="full" data-zh="完整" aria-pressed="false" aria-controls="tiles">Full</button>
+      </div>
+      <div id="node-filter" hidden>
+        <button id="node-types" class="pill" aria-controls="type-panel" aria-expanded="false">
+          <span data-zh="节点类型">Node types</span><span class="mono"></span>
+        </button>
+        <section id="type-panel" class="floating" aria-labelledby="type-heading" hidden>
+          <div class="line">
+            <h2 id="type-heading" data-zh="节点类型">Node types</h2>
+            <button id="reset-types" data-zh="恢复全显">Reset All</button>
+          </div>
+          <div id="type-options"></div>
+        </section>
       </div>
       <button id="replay" class="pill" aria-label="Replay" title="Replay" data-label-zh="回放" hidden><span data-zh="回放">Replay</span></button>
       <button id="replay-stage" class="pill" aria-label="Replay from this stage" title="Replay from this stage" data-label-zh="从此阶段回放" hidden><span data-zh="从此阶段回放">Replay from this stage</span></button>
