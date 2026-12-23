@@ -1,9 +1,10 @@
 import type { Icon, Detail } from './ui.js';
 import type { Reminders } from './reminders.js';
+import type { DecisionReviews } from './decision-reviews.js';
 
-export type ModuleContext = { task: Detail; seen: number };
+export type ModuleContext = { task: Detail; seen: number; reviews?: DecisionReviews };
 export type Card = {
-  badge?: string;
+  badge?: string | HTMLElement;
   actions?: HTMLElement;
   summary: HTMLElement;
   more?: string;

@@ -1,4 +1,5 @@
 import type { StoredEvent } from './types.js';
+import { explanation, reviewLabel, type DecisionReview } from './decision-reviews.js';
 import { elapsedLabel, preciseStamp } from './timing.js';
 import { agentTag, isMethodResult, kind as typeName, outcomeTag, tone, topicLabel } from './tiles.js';
 import { t } from './i18n.js';
@@ -117,8 +118,17 @@ function lineage(node: TreeNode, tree: EventTree, jump: Jump) {
   return links.hasChildNodes() ? links : undefined;
 }
 
+export function reviewCard(review: DecisionReview) {
+  return el('section', 'decision-review',
+    el('h2', 'line', icon('issue'), reviewLabel()),
+    el('p', '', explanation(review)),
+    el('p', 'muted', t('请根据当前情况复核历史自报。原决策及采纳状态保持不变。',
+      'Check whether the decision still applies. The original report and its outcome are unchanged.')));
+}
+
 export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () => void,
-    events: StoredEvent[], replay?: (cursor: number) => void, showKind?: () => void, reminders?: HTMLElement) {
+    events: StoredEvent[], replay?: (cursor: number) => void, showKind?: () => void, reminders?: HTMLElement,
+    review?: DecisionReview) {
   const { event, closure } = node;
   const at = (index: number) => tree.nodes.get(events[index]?.event_id);
   const previous = at(event.seq - 2);
@@ -150,6 +160,7 @@ export function archive(node: TreeNode, tree: EventTree, jump: Jump, close: () =
     (node.outcome || 'subagent' in event) && el('div', 'line attribution', agentTag(event), outcomeTag(node)),
     el('section', 'summary', el('h2', '', t('总结', 'Summary')), el('p', 'original', event.text)),
     event.detail && el('section', 'description', el('h2', '', t('详细描述', 'Description')), el('p', 'detail', event.detail)),
+    review && reviewCard(review),
     event.files?.length ? el('section', 'files', el('b', 'line', icon('file'), t('涉及文件', 'Files')),
       el('div', 'file-list', ...event.files.map(path => el('code', 'mono file-chip', path)))) : undefined,
     fix && el('section', 'resolution', el('b', '', t('最终修复方案', 'Resolution')), el('p', '', fix.text)),

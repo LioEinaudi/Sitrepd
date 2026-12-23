@@ -1,4 +1,5 @@
-import { archive } from './archive.js';
+import { archive, reviewCard } from './archive.js';
+import type { DecisionReviews, ReviewMap } from './decision-reviews.js';
 import { Camera } from './camera.js';
 import { createReplayPlan, curve, layoutTree, type Box } from './layout.js';
 import { Minimap } from './minimap.js';
@@ -169,6 +170,7 @@ export class TreeCanvas {
 
   startReplay?: (cursor: number) => void;
   reminders?: Reminders;
+  reviews?: DecisionReviews;
   showCategory?: (kind: NodeKind) => void;
 
   beginReplay(events: Detail['events'], read: number, cursor: number, pause: () => void, reproject: () => void) {
@@ -672,6 +674,25 @@ export class TreeCanvas {
     this.center(true);
   };
 
+  get inspectedDecision() {
+    const id = this.inspector.dataset.eventId;
+    const event = !this.replay && id ? this.tree.nodes.get(id)?.event : undefined;
+    return event?.type === 'decision' ? event.seq : undefined;
+  }
+
+  paintReview(items: ReviewMap) {
+    const seq = this.inspectedDecision;
+    if (!seq) return;
+    const scroll = this.inspector.scrollTop;
+    this.inspector.querySelector('.decision-review')?.remove();
+    const review = items.get(seq);
+    if (review) {
+      const anchor = this.inspector.querySelector('.description') ?? this.inspector.querySelector('.summary');
+      anchor?.after(reviewCard(review));
+    }
+    this.inspector.scrollTop = scroll;
+  }
+
   private renderInspector(id: string, scroll: number) {
     const node = this.tree.nodes.get(id)!;
     const showKind = this.projection?.states.get(id) === 'masked' ? () => {
@@ -680,7 +701,8 @@ export class TreeCanvas {
     } : undefined;
     this.inspector.replaceChildren(archive(node, this.tree, this.inspect, () => this.closeInspector(),
       this.events, this.replay ? undefined : this.startReplay, showKind,
-      !this.replay && node.event.type === 'problem' ? this.reminders?.show(node.event.seq) : undefined));
+      !this.replay && node.event.type === 'problem' ? this.reminders?.show(node.event.seq) : undefined,
+      !this.replay && node.event.type === 'decision' ? this.reviews?.show().get(node.event.seq) : undefined));
     this.inspector.dataset.eventId = id;
     this.inspector.dataset.tone = tone(node);
     this.inspector.hidden = false;

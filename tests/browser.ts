@@ -5,7 +5,7 @@ import { copyFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { chromium, type Locator, type Page } from 'playwright';
+import { chromium, type Locator, type Page, type Response } from 'playwright';
 import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 import { noiseEvents } from './noise.js';
@@ -2095,6 +2095,165 @@ test('live reminders track parallel drops and clear on policy changes, navigatio
   await button.tap();
   await page.locator('#pair-code').waitFor();
   assert.equal(await page.locator('.reminders, .task, .node').count(), 0);
+});
+
+const reviewPath = '**/api/decision-reviews/**';
+const reviewMarkers = '.review-count, .review-pill, .decision-review';
+
+for (const lang of ['en', 'zh']) {
+  test(`decision reviews leave all six ${lang} demo decisions unmarked`, async t => {
+    const { newPage, submit } = await setup(t);
+    if (lang === 'zh') await submit(...sample);
+    await submit(...fixture(`demo/project-${lang}.ndjson`));
+    let loaded!: Promise<Response>;
+    const page = await newPage(960, false, '/?task=docs-move', lang, async tab => {
+      loaded = tab.waitForResponse(reviewPath);
+    });
+    assert.deepEqual((await (await loaded).json()).items, []);
+    const button = moduleButton(page, 'decisions');
+    assert.equal(await button.locator('.mono').innerText(), '6');
+    await button.click();
+    assert.equal(await page.locator('#hud-panel .record').count(), 6);
+    assert.equal(await page.locator(reviewMarkers).count(), 0);
+  });
+}
+
+test('320px decision reviews follow later project work on a closed task and stay out of replay', async t => {
+  const { newPage, submit, detailRequests } = await setup(t, 1800, false);
+  const source = { v: 1, actor: 'lead', task_id: 'redirects', next: 'Verify' } as const;
+  const files = ['migration/redirects.ts'];
+  await submit(...fixture('demo/project-en.ndjson'),
+    { ...source, type: 'start', project: 'Help Center Migration', text: 'Revise routing', event_id: 'start', base_version: 0 });
+  const requests: string[] = [];
+  const page = await newPage(320, true, '/?project=Help+Center+Migration', 'en-US', async tab => {
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+    tab.on('request', request => {
+      const { pathname, search } = new URL(request.url());
+      if (pathname.startsWith('/api/decision-reviews/')) requests.push(pathname + search);
+    });
+  });
+  const open = projectCard(page, 'docs-move').locator('.project-open');
+  await open.waitFor();
+  assert.deepEqual([requests, detailRequests], [[], []]);
+  await Promise.all([page.waitForResponse(reviewPath), open.tap()]);
+  const button = moduleButton(page, 'decisions');
+  const record = page.locator('#hud-panel [data-jump=e06]');
+  const card = page.locator('#node-inspector[data-event-id=e06]');
+  const advice = card.locator('.decision-review');
+  await button.tap();
+  await record.tap();
+  await card.waitFor();
+  assert.equal(await advice.count(), 0);
+  const view = await camera(page);
+  const top = await card.evaluate(el => { el.scrollTop = 32; return el.scrollTop; });
+  await submit({ ...source, type: 'start', task_id: 'other', project: 'Other', text: 'Check reports', event_id: 'start', base_version: 0 });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.locator('nav [data-task-id=other]').waitFor({ state: 'attached' });
+  assert.equal(requests.length, 1);
+  await submit({ ...source, type: 'progress', event_id: 'changed', base_version: 1, text: 'New redirect mapping', files });
+  await advice.waitFor();
+  assert.match(await advice.innerText(), /later task in this project reported a change to an associated file/);
+  assert.equal(await card.evaluate(el => el.scrollTop), top);
+  assert.deepEqual(await camera(page), view);
+  assert.deepEqual(requests, Array(2).fill('/api/decision-reviews/docs-move?version=15'));
+  assert.deepEqual(detailRequests, ['/api/tasks/docs-move']);
+  assert.equal(await button.locator('.mono').textContent(), '6 · ⚠ 1');
+  assert.ok(await page.locator('#modules').evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(await card.locator('.original').innerText(), 'Match by article ID');
+  assert.ok(await card.evaluate(el => el.scrollWidth === el.clientWidth));
+  await checkViewport(page);
+  await button.tap();
+  assert.equal(await record.locator('.review-pill').innerText(), 'Needs review');
+  assert.equal(await page.locator('#hud-panel .record').count(), 6);
+  assert.ok(await page.locator('#hud-panel').evaluate(el => el.scrollWidth === el.clientWidth));
+  await page.locator('#lang-toggle').tap();
+  assert.equal(await record.locator('.review-pill').innerText(), '待复核');
+  await record.tap();
+  assert.match(await advice.innerText(), /待复核.*关联文件变更/s);
+  assert.equal(await page.evaluate(() => {
+    document.getElementById('replay-node')!.click();
+    return document.querySelectorAll('.review-pill, .decision-review, .review-count').length;
+  }), 0);
+  await replayRange(page).fill('8');
+  await button.tap();
+  await record.tap();
+  await card.waitFor();
+  await replayRange(page).fill('13');
+  await submit({ ...source, type: 'problem', event_id: 'broken', base_version: 2, text: 'Routing loop', files });
+  await page.locator('nav [data-task-id=redirects] .unread').filter({ hasText: '3' }).waitFor({ state: 'attached' });
+  assert.equal(await page.locator(reviewMarkers).count(), 0);
+  assert.equal(requests.length, 2);
+  await returnLive(page).tap();
+  await button.tap();
+  await record.locator('.review-pill').waitFor();
+  await record.tap();
+  assert.match(await advice.innerText(), /相关问题/);
+  assert.equal(requests.length, 3);
+  assert.equal(await page.evaluate(() => {
+    document.getElementById('lock')!.click();
+    return !!document.querySelector('.review-count, .review-pill, .decision-review') ||
+      /later_problem|file_change|待复核/.test(JSON.stringify([localStorage, sessionStorage]));
+  }), false);
+});
+
+test('decision reviews on demand reject malformed, obsolete and unauthorized batches', async t => {
+  const { newPage, submit } = await setup(t, 1800, false);
+  const task = { v: 1, actor: 'lead', task_id: 'cache:review', next: 'Check' } as const;
+  await submit({ ...task, type: 'start', text: 'Cache checks', project: 'Cache', base_version: 0, event_id: 'start' },
+    { ...task, type: 'decision', text: 'Use a cache', outcome: 'adopted', base_version: 1, event_id: 'cache' },
+    { ...task, type: 'problem', text: 'Cache overflow', parent_id: 'cache', base_version: 2, event_id: 'overflow' });
+  const requests: string[] = [];
+  const page = await newPage(1200, false, '/?task=cache%3Areview', 'en-US', async tab => {
+    await tab.addInitScript(() => localStorage.setItem('sitrepd:modules', JSON.stringify([{ id: 'decisions', visible: false }])));
+    tab.on('request', request => {
+      if (request.url().includes('/api/decision-reviews/')) requests.push(new URL(request.url()).search);
+    });
+  });
+  await node(page, 'cache').waitFor();
+  await fitOverview(page);
+  assert.deepEqual(requests, []);
+  await page.route(reviewPath, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.items[0].text = historicalMarkup;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  const inspect = node(page, 'cache').locator('.node-open');
+  const advice = page.locator('#node-inspector .decision-review');
+  await Promise.all([page.waitForResponse(reviewPath), inspect.click()]);
+  await settled(page);
+  assert.equal(await advice.count(), 0);
+  await submit({ ...task, type: 'progress', text: 'Measure impact', base_version: 3, event_id: 'impact' });
+  await advice.waitFor();
+  assert.deepEqual(requests, ['?version=3', '?version=4']);
+  assert.match(await advice.innerText(), /related problem/);
+  assert.equal(await node(page, 'cache').getAttribute('data-outcome'), 'adopted');
+  await page.route('**/api/tasks', async route => {
+    await route.fulfill({ json: await (await route.fetch()).json() });
+  }, { times: 1 });
+  await advice.waitFor({ state: 'detached' });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route(reviewPath, async route => {
+    const response = await route.fetch();
+    await pending;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await page.waitForRequest(reviewPath);
+    await page.locator('#project-back').click();
+    await projectCard(page, task.task_id).waitFor();
+  } finally {
+    release();
+  }
+  await projectCard(page, task.task_id).locator('.project-open').click();
+  await node(page, 'cache').waitFor();
+  await fitOverview(page);
+  assert.equal(await page.locator(reviewMarkers).count(), 0);
+  await page.route(reviewPath, route => route.fulfill({ status: 401 }), { times: 1 });
+  await inspect.click();
+  await page.locator('#pair-code').waitFor();
+  assert.equal(await page.locator(reviewMarkers + ', .task, .node').count(), 0);
 });
 
 test('mobile task and project entry centers the latest card below the controls at 100%', async t => {

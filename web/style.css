@@ -463,6 +463,16 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 .record { width: calc(100% + 16px); margin: 2px -8px; padding: 8px; text-align: left; display: block }
 .record .meta { gap: 10px; margin-bottom: 5px }
 .record .meta svg { margin-left: auto }
+.review-pill, .decision-review {
+  background: color-mix(in srgb, var(--amber) 9%, var(--paper));
+}
+.review-pill {
+  color: var(--amber); font-size: 12px; font-weight: 600; white-space: nowrap;
+  display: inline-block; margin-inline-start: 6px; padding: 0 7px; border-radius: 10px;
+}
+.decision-review { border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; font-size: 13px }
+.decision-review h2 { color: var(--amber); font-size: 14px; gap: 5px }
+.decision-review p { margin-top: 4px }
 #node-inspector { width: 400px; padding: 0 20px 17px }
 .archive-head { margin: 0 -20px; padding: 13px 18px; font-size: 13px; gap: 10px }
 .archive-head .elapsed { font-size: 12px; padding: 2px 7px; white-space: normal }
@@ -707,6 +717,8 @@ button.primary { padding-inline: 18px }
   .notices { width: 100% }
 }
 @media (max-width: 380px) {
+  #hud-top-right:has(.review-count), #modules:has(.review-count) { gap: 3px }
+  #modules:has(.review-count) .module { padding-inline: 4px; gap: 3px }
   .zoom-controls .divider { display: none }
   .zoom-controls button, .zoom-controls #camera-toggle { min-width: 22px; padding: 0 3px }
   #zoom-value { min-width: 36px; font-size: 12px }

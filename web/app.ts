@@ -1,5 +1,6 @@
 import { createTimeline, initialState, pause, play, seek, step, transitionAt, type ReplaySettings } from './timeline.js';
-import { dismiss, mountReplay, unmountReplay, renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
+import { dismiss, mountReplay, unmountReplay, paintReviews, refreshReviews, renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
+import { setupDecisionReviews, type ReviewResponse } from './decision-reviews.js';
 import { t } from './i18n.js';
 import { setupPairing } from './pairing.js';
 import { MAX_PINS, MAX_TREES, seen, setupFeaturedTrees, setupLanguage, type FeaturedTrees } from './preferences.js';
@@ -194,12 +195,14 @@ function disposeReplay() {
 
 function returnLive() {
   disposeReplay();
+  if (current && offline.hidden) reviews.bind(current, policyRevision);
   render();
 }
 
 function startReplay(cursor: number) {
   if (!current?.events.length || replay) return;
   reminders.clear();
+  reviews.clear();
   replay = createSession(current, cursor);
 }
 
@@ -233,6 +236,7 @@ function openTask(id: string) {
   const task = tasks.find(row => row.task_id === id);
   if (!task) return;
   reminders.clear();
+  reviews.clear();
   disposeReplay();
   if (current) showEmpty(true);
   current = undefined;
@@ -244,6 +248,7 @@ function openTask(id: string) {
 function openProject(name: string) {
   if (!name) return;
   reminders.clear();
+  reviews.clear();
   dismiss();
   disposeReplay();
   // Ignore a detail response already in flight when returning to the map.
@@ -406,15 +411,44 @@ function render() {
   checkSilence();
 }
 
-async function read<T>(path: string, signal?: AbortSignal) {
+async function read<T>(path: string, signal?: AbortSignal, limit?: number) {
   const response = await fetch(path, {
     signal: AbortSignal.any([reads.signal, AbortSignal.timeout(4500), ...(signal ? [signal] : [])]), cache: 'no-store',
     headers: pairing.headers(), mode: 'same-origin', redirect: 'error',
   });
   if (response.status === 401) throw response;
   if (!response.ok) throw new Error(t('无法读取简报', 'Could not load reports'));
-  return { data: await response.json() as T, revision: response.headers.get('X-Sitrepd-Policy-Revision') };
+  const revision = response.headers.get('X-Sitrepd-Policy-Revision');
+  if (!limit) return { data: await response.json() as T, revision };
+  const reader = response.body!.getReader();
+  const bytes = new Uint8Array(limit);
+  let offset = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (offset + value.length > limit) {
+      await reader.cancel();
+      throw new Error('Oversized advisory');
+    }
+    bytes.set(value, offset);
+    offset += value.length;
+  }
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
+  return { data: JSON.parse(text) as T, revision };
 }
+
+const reviews = setupDecisionReviews(async (task, signal) => {
+  try {
+    const result = await read<ReviewResponse>(
+      '/api/decision-reviews/' + encodeURIComponent(task.task_id) + '?version=' + task.version, signal, 16384);
+    if (task !== current || replay || pairing.locked() || result.revision !== policyRevision)
+      throw new Error('Outdated review');
+    return result;
+  } catch (error) {
+    if (!signal.aborted && error instanceof Response && error.status === 401) pairing.lock();
+    throw error;
+  }
+}, paintReviews);
 
 const reminders = setupReminders(async (seq, signal) => {
   if (!current?.project || replay || pairing.locked() || policyRevision === null) return [];
@@ -460,6 +494,7 @@ async function poll() {
     if (!tasks.length) {
       if (changed || !instance) {
         reminders.clear();
+        reviews.clear();
         disposeReplay();
         instance = index.instance;
         current = undefined;
@@ -486,6 +521,7 @@ async function poll() {
     if (current && (!summary || instance !== index.instance || current.started_at !== summary.started_at ||
         current.version > summary.version || current.version === summary.version && current.updated_at !== summary.updated_at)) {
       reminders.clear();
+      reviews.clear();
       disposeReplay();
       current = undefined;
       showEmpty(true);
@@ -495,13 +531,20 @@ async function poll() {
       current = undefined;
     }
     if (selected !== summary.task_id || project !== (summary.project ?? '')) select(summary.project, summary.task_id);
-    if (current?.project && !replay && reminders.isOpen()) {
-      if (current.version !== summary.version || !offline.hidden) reminders.clear();
-      else {
-        // Parallel tasks may have dropped an approach without changing this task's version.
-        const peers = (rows: readonly Summary[]) => rows.filter(row => row.project === project);
-        if (policyChanged || changed && (current.status === 'running' || current.status === 'waiting') &&
-            JSON.stringify(peers(previousTasks)) !== JSON.stringify(peers(tasks))) reminders.refresh();
+    if (current && !replay) {
+      if (current.version !== summary.version || !offline.hidden) {
+        reminders.clear();
+        reviews.clear();
+      } else {
+        // Later work can challenge a decision even after its task has ended.
+        const peers = (rows: readonly Summary[]) => rows.filter(row => row.project === project && row.task_id !== selected);
+        const siblingChanged = current.project && changed && JSON.stringify(peers(previousTasks)) !== JSON.stringify(peers(tasks));
+        if (policyChanged || siblingChanged) {
+          reviews.bind(current, revision);
+          refreshReviews();
+          if (current.project && reminders.isOpen() && (policyChanged || current.status === 'running' || current.status === 'waiting'))
+            reminders.refresh();
+        }
       }
     }
     if (!current || instance !== index.instance || current.version !== summary.version || current.started_at !== summary.started_at ||
@@ -515,6 +558,7 @@ async function poll() {
       if (previous && (data.started_at !== previous.started_at || data.version < cursor ||
           data.version === cursor && (data.updated_at !== previous.updated_at ||
             data.last_event.event_id !== previous.last_event.event_id))) {
+        reviews.clear();
         disposeReplay();
         current = undefined;
         showEmpty(true);
@@ -533,7 +577,10 @@ async function poll() {
         ...row, actor: data.actor, status: data.status, updated_at: data.updated_at, version: data.version,
       } : row);
       if (replay) replay.arrivals(current.version);
-      else renderBoard(current, render, !previous);
+      else {
+        reviews.bind(current, revision);
+        renderBoard(current, render, !previous);
+      }
       changed = true;
     }
     if (changed) renderNav();
@@ -542,7 +589,10 @@ async function poll() {
   } catch (error) {
     if (id !== requestId) return;
     if (error instanceof Response && error.status === 401) pairing.lock();
-    else connected(false);
+    else {
+      reviews.clear();
+      connected(false);
+    }
   } finally {
     if (id === requestId) timer = window.setTimeout(poll, 2000);
   }
@@ -550,6 +600,7 @@ async function poll() {
 
 const pairing = setupPairing(() => {
   reminders.clear();
+  reviews.clear();
   policyRevision = null;
   disposeReplay();
   // Invalidate both the index and detail requests before dropping the snapshot.
@@ -590,7 +641,7 @@ showCurrent.onclick = () => {
   row?.scrollIntoView({ block: 'nearest' });
 };
 
-const relocalize = setupBoard(render, () => openProject(project), startReplay, reminders);
+const relocalize = setupBoard(render, () => openProject(project), startReplay, reminders, reviews);
 setupLanguage(() => {
   pairing.translate();
   query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');

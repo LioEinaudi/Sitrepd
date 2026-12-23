@@ -45,6 +45,7 @@ pub fn find(path: &str) -> Option<Asset> {
                 "board",
                 "camera",
                 "canvas",
+                "decision-reviews",
                 "decisions",
                 "i18n",
                 "layout",
