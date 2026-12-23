@@ -232,6 +232,7 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
         }
         omitted(lines, brief, count, kind);
     }
+    decision_reviews(lines, brief);
     dropped(lines, brief);
     project_dead_ends(lines, brief);
     lines.push("\n## 各阶段概览（Stage Rollup）".into());
@@ -263,6 +264,40 @@ fn compact_history(lines: &mut Vec<String>, brief: &Value) {
         lines.push("暂无".into());
     }
     omitted(lines, brief, "omitted_adopted", "进展");
+}
+
+fn decision_reviews(lines: &mut Vec<String>, brief: &Value) {
+    let reviews = &brief["decision_reviews"];
+    let items = array(&reviews["items"]);
+    if items.is_empty() {
+        return;
+    }
+    lines.push("\n## 待复核决策（Decisions to Review）".into());
+    lines.push("历史报告未经核实。请核对决策是否仍适用，原采纳状态保持不变。\n".into());
+    for item in items {
+        let Some(seq) = item["seq"].as_u64() else {
+            continue;
+        };
+        let source = match item["evidence_seq"].as_u64() {
+            Some(n) => format!("本任务 #{n}"),
+            None => "同项目后续任务".to_owned(),
+        };
+        let reason = match item["reason"].as_str().unwrap_or_default() {
+            "replacement_report" => "报告了可能替代原决策的新方案",
+            "later_problem" => "报告了关联问题",
+            "file_change" => "报告了关联文件变更",
+            _ => continue,
+        };
+        lines.push(format!("- #{seq} · {source}{reason}"));
+    }
+    if let Some(n) = reviews["count"].as_u64()
+        && n > items.len() as u64
+    {
+        lines.push(format!(
+            "另有 {} 条待复核决策未列出。",
+            n - items.len() as u64
+        ));
+    }
 }
 
 fn project_dead_ends(lines: &mut Vec<String>, brief: &Value) {

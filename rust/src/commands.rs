@@ -789,7 +789,7 @@ pub(crate) fn handoff_value(
     Ok(brief)
 }
 
-/// History from a different task is optional, even after a successful start.
+/// Historical advisories are optional, even after a successful start.
 /// Keep the finalized brief if the service or workspace policy changes.
 pub(crate) async fn enrich_handoff(
     client: &Client,
@@ -797,7 +797,7 @@ pub(crate) async fn enrich_handoff(
     root: Option<&Path>,
     health: &Value,
 ) {
-    if brief["mode"] != "compact" || !brief["project"].is_string() {
+    if brief["mode"] != "compact" {
         return;
     }
     let privacy = || {
@@ -812,13 +812,31 @@ pub(crate) async fn enrich_handoff(
     ) else {
         return;
     };
-    if let Ok(response) = client.reminders(id, version, None, local.as_ref()).await
+    let reminders = if brief["project"].is_string() {
+        client
+            .reminders(id, version, None, local.as_ref())
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let reviews = client.decision_reviews(id, version, local.as_ref()).await;
+    if !privacy().is_ok_and(|current| current == local) {
+        return;
+    }
+    if let Some(response) = reminders
         && response["instance"] == health["instance"]
         && let Some(items) = response["items"].as_array()
         && !items.is_empty()
-        && privacy().is_ok_and(|current| current == local)
     {
         resume::append_project_dead_ends(brief, items);
+    }
+    if let Ok(response) = reviews
+        && response["instance"] == health["instance"]
+        && let Some(items) = response["items"].as_array()
+        && !items.is_empty()
+    {
+        resume::append_decision_reviews(brief, items);
     }
 }
 

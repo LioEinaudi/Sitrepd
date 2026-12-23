@@ -19,7 +19,7 @@ use crate::{
 
 mod budget;
 mod markdown;
-pub(crate) use budget::append_project_dead_ends;
+pub(crate) use budget::{append_decision_reviews, append_project_dead_ends};
 pub use markdown::markdown;
 
 const RECENT: usize = 5;
