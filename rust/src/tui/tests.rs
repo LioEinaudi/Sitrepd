@@ -138,6 +138,7 @@ async fn doctor_reopens_with_current_config_and_binding_but_never_switches_endpo
     app.receive(Reply::Index(0, ServiceState::Offline, vec![], None, None));
     let first = open_doctor(&mut app, &mut actions).await?;
     assert!(first.contains("Before") && first.contains("state missing"));
+    assert!(first.contains("Decision review · state not_applicable"));
     assert!(first.contains("Read-only") && key(&mut app, Char('s')).is_none());
 
     configure("After", "selected")?;
@@ -526,6 +527,192 @@ fn reminders_skip_standalone_and_restricted_inspections() {
     key(&mut app, Down);
     assert!(draw(&app, 120, 40).contains("[restricted]"));
     assert!(app.request_reminders().is_none());
+}
+
+fn decisions() -> String {
+    METHOD.replace(r#""type":"method""#, r#""type":"decision""#)
+}
+
+fn reviews_reply(app: &mut App) -> Reply {
+    let Some(Work::DecisionReviews(query, _)) = app.request_reviews() else {
+        panic!("expected a task-wide decision review");
+    };
+    let data = serde_json::json!({
+        "instance":"fixture","task_id":"method-latency","version":7,"policy_revision":3,
+        "trust":"untrusted_historical_data","bounded":true,
+        "items":[{"seq":3,"scope":"project","reason":"file_change","matched_by":["file"]}]
+    });
+    for key in ["instance", "task_id", "version", "policy_revision"] {
+        let mut changed = data.clone();
+        changed[key] = 99.into();
+        assert!(query.annotations(&changed).is_none());
+    }
+    let annotations = query.annotations(&data).unwrap();
+    Reply::DecisionReviews(query, annotations)
+}
+
+#[test]
+fn decision_markers_are_batched_and_separate_from_search_and_selection() {
+    let mut app = project_browser(&decisions());
+    assert!(app.request_reviews().is_none());
+    key(&mut app, Char('3'));
+    assert_eq!(app.browser.as_ref().unwrap().visible, [2, 4]);
+    let reply = reviews_reply(&mut app);
+    key(&mut app, Down);
+    app.receive(reply);
+    let screen = draw(&app, 160, 36);
+    assert!(screen.contains("⚠ review") && !screen.contains("Needs review"));
+    key(&mut app, Up);
+    assert!(app.request_reviews().is_none());
+    let screen = draw(&app, 210, 36);
+    assert!(screen.contains("Needs review"));
+    assert!(screen.contains("A later project task reported a change to an associated file."));
+    assert!(draw(&app, 32, 12).contains("⚠ review"));
+    key(&mut app, Char(' '));
+    for action in ['e', 'v'] {
+        key(&mut app, Char(action));
+        let Some(Work::Preview(_, _, snapshot, selected)) = app.preview() else {
+            panic!()
+        };
+        assert_eq!(selected, [3].into());
+        assert_eq!(
+            snapshot.nodes()[2].text.as_deref(),
+            Some("Index items by order and date")
+        );
+        key(&mut app, Esc);
+    }
+    key(&mut app, Char('4'));
+    assert_eq!(app.browser.as_ref().unwrap().visible, [3]);
+    key(&mut app, Char('0'));
+    assert!(draw(&app, 160, 36).contains("⚠ review"));
+    key(&mut app, Char('/'));
+    app.update(Input::Paste("review".into()));
+    assert!(app.browser.as_ref().unwrap().visible.is_empty());
+}
+
+#[test]
+fn decision_inspection_supports_standalone_and_never_marks_restricted_rows() {
+    let mut app = loaded(&decisions());
+    app.receive(Reply::Index(
+        0,
+        online(),
+        app.tree.tasks.clone(),
+        Some(3),
+        None,
+    ));
+    key(&mut app, Tab);
+    key(&mut app, Down);
+    assert!(app.request_reviews().is_none());
+    key(&mut app, Down);
+    assert!(matches!(
+        app.request_reviews(),
+        Some(Work::DecisionReviews(..))
+    ));
+
+    let mut app = project_browser(&decisions().replace("Index items", "token=CANARY"));
+    key(&mut app, Tab);
+    key(&mut app, Down);
+    key(&mut app, Down);
+    assert!(app.request_reviews().is_none());
+    key(&mut app, Char('3'));
+    assert_eq!(app.browser.as_ref().unwrap().visible, [4]);
+    let reply = reviews_reply(&mut app);
+    app.receive(reply);
+    key(&mut app, Char('0'));
+    key(&mut app, Down);
+    key(&mut app, Down);
+    let screen = draw(&app, 160, 36);
+    assert!(screen.contains("[restricted]"));
+    assert!(!screen.contains("review"));
+}
+
+#[test]
+fn closed_decisions_refresh_on_sibling_receipts_and_reject_old_generations() {
+    let mut app = project_browser(&decisions());
+    app.tree.tasks[0].status = "done".into();
+    key(&mut app, Char('3'));
+    let reply = reviews_reply(&mut app);
+    app.receive(reply);
+    let mut tasks = app.tree.tasks.clone();
+    tasks.push(task("unrelated", None));
+    app.receive(Reply::Index(0, online(), tasks.clone(), Some(3), None));
+    assert!(app.request_reviews().is_none());
+    assert!(draw(&app, 160, 36).contains("⚠ review"));
+    tasks[1].version += 1;
+    app.receive(Reply::Index(0, online(), tasks.clone(), Some(3), None));
+    assert!(!draw(&app, 160, 36).contains("⚠ review"));
+    let late = reviews_reply(&mut app);
+    key(&mut app, Char('r'));
+    app.receive(late);
+    assert!(!draw(&app, 160, 36).contains("⚠ review"));
+    let late = reviews_reply(&mut app);
+    app.receive(Reply::Index(0, online(), tasks.clone(), Some(4), None));
+    app.receive(late);
+    assert!(!draw(&app, 160, 36).contains("⚠ review"));
+    assert!(app.review_deadline().is_some());
+    app.receive(Reply::Index(0, online(), tasks, None, None));
+    assert!(app.request_reviews().is_none());
+}
+
+#[test]
+fn workspace_guard_failure_clears_cached_reviews_even_if_the_index_is_unchanged() {
+    let mut app = project_browser(&decisions());
+    key(&mut app, Char('3'));
+    let reply = reviews_reply(&mut app);
+    app.receive(reply);
+    assert!(draw(&app, 160, 36).contains("⚠ review"));
+    app.refresh();
+    let mut snapshot = None;
+    app.schedule(|work| {
+        if let Work::Refresh(_, displayed) = work {
+            snapshot = displayed;
+        }
+    });
+    assert!(snapshot.is_some());
+    app.receive(Reply::Index(
+        0,
+        online(),
+        app.tree.tasks.clone(),
+        Some(3),
+        snapshot,
+    ));
+    assert!(app.browser.is_none());
+    assert!(app.review_deadline().is_none());
+    assert!(!draw(&app, 160, 36).contains("⚠ review"));
+}
+
+#[test]
+fn late_reviews_cannot_restore_markers_after_task_or_guard_changes() {
+    for transition in ["switch", "restart", "offline", "version", "guard"] {
+        let mut app = project_browser(&decisions());
+        key(&mut app, Char('3'));
+        let late = reviews_reply(&mut app);
+        let mut tasks = app.tree.tasks.clone();
+        if transition == "switch" {
+            key(&mut app, Left);
+            key(&mut app, Down);
+        } else {
+            let mut state = online();
+            let mut invalid = None;
+            match transition {
+                "restart" => {
+                    state = ServiceState::Online {
+                        instance: "other".into(),
+                        read_auth: true,
+                    }
+                }
+                "offline" => state = ServiceState::Offline,
+                "version" => tasks[0].version += 1,
+                "guard" => invalid = Some(app.browser.as_ref().unwrap().snapshot.clone()),
+                _ => unreachable!(),
+            }
+            app.receive(Reply::Index(0, state, tasks, Some(3), invalid));
+        }
+        app.receive(late);
+        assert!(app.browser.is_none());
+        assert!(app.request_reviews().is_none());
+        assert!(!draw(&app, 160, 36).contains("⚠ review"));
+    }
 }
 
 #[test]

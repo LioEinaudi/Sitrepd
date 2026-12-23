@@ -173,6 +173,9 @@ fn nodes(frame: &mut Frame, area: Rect, app: &App) {
                 n.seq,
                 n.kind.as_deref().unwrap_or_default()
             );
+            if app.reviews.reason(n).is_some() {
+                text.push_str(" ⚠ review");
+            }
             if let Some(outcome) = &n.outcome {
                 text.push_str(&format!(" {outcome}"));
             }
@@ -205,11 +208,20 @@ fn details(app: &App) -> String {
     if n.restricted {
         return format!("#{} [restricted]", n.seq);
     }
+    let review = app.reviews.reason(&n);
     let mut lines = vec![
         format!("#{}  {}", n.seq, n.kind.as_deref().unwrap_or_default()),
         n.text.unwrap_or_default(),
         String::new(),
     ];
+    if let Some(reason) = review {
+        lines.extend([
+            "Needs review · 待复核".into(),
+            reason.into(),
+            "Original decision retained.".into(),
+            String::new(),
+        ]);
+    }
     for (label, text) in [
         ("Detail", d.detail),
         ("Evidence", d.evidence),

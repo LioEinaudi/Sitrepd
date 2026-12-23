@@ -258,6 +258,7 @@ pub(crate) struct InspectionTarget {
     config: Option<project::Config>,
     validity: &'static str,
     pointer: Option<workspace::Pointer>,
+    include_reviews: bool,
 }
 
 pub(crate) fn resolve(opts: &Args, mode: InspectionMode) -> Result<InspectionTarget> {
@@ -298,7 +299,64 @@ pub(crate) fn resolve(opts: &Args, mode: InspectionMode) -> Result<InspectionTar
         config,
         validity,
         pointer,
+        include_reviews: !matches!(mode, InspectionMode::Status),
     })
+}
+
+// Only the authenticated index can establish which task to inspect. Never
+// promote an optional read failure into a service or reporting failure.
+async fn decision_review(
+    target: &InspectionTarget,
+    binding: &str,
+    id: Option<&str>,
+    index: Option<&TaskIndex>,
+    bound: Option<&Value>,
+) -> Value {
+    let status = bound.and_then(|row| row["status"].as_str());
+    if target.state == "disabled"
+        || binding == "missing"
+        || matches!(status, Some("done" | "failed" | "cancelled"))
+    {
+        return json!({"state":"not_applicable", "count":null});
+    }
+    let read = async {
+        let task = id?;
+        let instance = index?.instance.as_deref()?;
+        let revision = index?
+            .policy_revision
+            .filter(|&n| n <= crate::protocol::MAX_SAFE)?;
+        let version = bound?["version"].as_u64()?;
+        if target.state == "invalid"
+            || binding != "valid"
+            || !matches!(status, Some("running" | "waiting"))
+            || target
+                .config
+                .as_ref()
+                .is_some_and(|c| !c.matches(&target.endpoint))
+        {
+            return None;
+        }
+        let local = target.config.as_ref().and_then(|c| c.privacy.as_ref());
+        let current = || {
+            project::export_privacy(&target.root).is_ok_and(|p| p.as_ref() == local)
+                && project::read(&target.root).is_ok_and(|c| c == target.config)
+        };
+        if !current() {
+            return None;
+        }
+        let response = Client::new(target.endpoint.clone(), false)
+            .with_response_limit(MAX_RESPONSE)
+            .for_instance(instance)
+            .decision_reviews(task, version, local)
+            .await
+            .ok()?;
+        (response["policy_revision"] == revision && current())
+            .then_some(response["items"].as_array()?.len())
+    };
+    match tokio::time::timeout(std::time::Duration::from_millis(500), read).await {
+        Ok(Some(count)) => json!({"state":"checked", "count":count}),
+        _ => json!({"state":"unavailable", "count":null}),
+    }
 }
 
 /// Both CLI formats and the interactive projection share the same checked
@@ -462,7 +520,7 @@ pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
         &hooks,
         crate::outbox::inspect(root, ep),
     );
-    let fields = json!({"v":1,"workspace":root,
+    let mut fields = json!({"v":1,"workspace":root,
             "config":{"state":state,"path":config_path,"project":project,"settings":config},
             "binding":{"state":validity,"path":pointer_path,"task_id":id,"status":status,
                 "port":pointer.as_ref().map(|p|p.port),"data_dir":pointer.as_ref().map(|p|&p.data_dir)},
@@ -473,6 +531,10 @@ pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
                 "version_matches":version,"build_matches":build},
             "instructions":instructions,"adapters":adapters,"hooks":hooks,"hook_checkpoints":hook_checkpoints,
             "diagnostics":tips,"commands":repairs,"reporting":reporting});
+    if target.include_reviews {
+        fields["decision_review"] =
+            decision_review(target, validity, id, index.as_ref(), bound).await;
+    }
 
     Ok(DoctorReport {
         fields,
@@ -491,6 +553,7 @@ impl DoctorReport {
         for (name, fields, keys) in [
             ("Tracking", &report["config"], "state project path"),
             ("Binding", &report["binding"], "state status port"),
+            ("Decision review", &report["decision_review"], "state count"),
             ("Service", &report["service"], "state port data_dir"),
             (
                 "Compatibility",
@@ -657,6 +720,14 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         TerminalText::resource(binding["path"].as_str().unwrap_or_default())
     );
     println!("Reporting {}", fields["reporting"]);
+    if command == "doctor" {
+        let review = &fields["decision_review"];
+        match review["state"].as_str() {
+            Some("checked") => println!("待复核决策 {} 条（本次扫描范围内）", review["count"]),
+            Some("not_applicable") => println!("决策复核 不适用"),
+            _ => println!("决策复核 暂不可用"),
+        }
+    }
     println!(
         "{instruction_line}\nHook {}\n{}",
         fields["hooks"], fields["hook_checkpoints"]

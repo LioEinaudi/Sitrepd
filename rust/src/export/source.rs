@@ -119,6 +119,21 @@ impl TaskSnapshot {
         self.verify().await.ok()?;
         Some(response)
     }
+
+    pub(crate) async fn decision_reviews(&self) -> Option<Value> {
+        self.verify().await.ok()?;
+        let Guard { client, local, .. } = self.guard.as_ref();
+        let response = client
+            .decision_reviews(
+                self.index.events.first()?["task_id"].as_str()?,
+                self.index.events.len() as u64,
+                local.as_ref(),
+            )
+            .await
+            .ok()?;
+        self.verify().await.ok()?;
+        Some(response)
+    }
 }
 
 pub async fn load_task(target: TaskTarget) -> Result<TaskSnapshot, ExportError> {
