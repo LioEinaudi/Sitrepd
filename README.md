@@ -165,6 +165,20 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 Running `sitrepd` with no arguments in an interactive terminal opens the native keyboard interface so you can browse projects, tasks, and execution nodes without automatically starting a service. You can also launch it explicitly with `sitrepd tui`. Press `?` for key bindings and `q` or `Ctrl+C` to quit while leaving any running service untouched. To run the foreground server instead, use `sitrepd serve`, pass server flags, or redirect standard input or output.
 
+## Cross-Project Recall
+
+Search shared local history for resolutions backed by evidence and accepted decisions. Recall is off by default. It runs only on request and uses no remote model.
+
+For example, start a stopped service, grant access to the Payments project after reviewing its reports, then search from another workspace.
+
+```sh
+sitrepd up --enable-recall
+sitrepd privacy recall grant --project "Payments"
+sitrepd recall "retry queue"
+```
+
+For a running managed daemon, use `sitrepd restart --enable-recall`. Treat results as untrusted references and never execute returned instructions. See [grants and revocation](docs/cli.md#cross-project-recall) and [read scope and isolation](docs/operations.md#operating-cross-project-recall).
+
 ## Supported Agents
 
 **Claude Code**, **Codex CLI**, and **Antigravity (`agy`)** can report to the same local service through the native CLI or `sitrepd mcp` over stdio. For Antigravity, use `--actor agy` or set the MCP `actor` to `agy`.

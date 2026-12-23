@@ -6,6 +6,31 @@ use std::collections::VecDeque;
 type Result<T> = std::result::Result<T, AppError>;
 pub(super) const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 
+// total_changes covers our writer, data_version covers other connections.
+// Keep the counters from the read transaction across unlocked CPU work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HistorySnapshot {
+    pub revision: u64,
+    changes: u64,
+    data_version: i64,
+}
+
+impl HistorySnapshot {
+    pub(super) fn capture(store: &Store) -> Result<Self> {
+        Ok(Self {
+            revision: store.policy_revision,
+            changes: store.db.total_changes(),
+            data_version: store
+                .db
+                .query_row("PRAGMA data_version", [], |r| r.get(0))?,
+        })
+    }
+
+    pub(super) fn current(&self, store: &Store) -> Result<bool> {
+        Ok(store.privacy.current() && *self == Self::capture(store)?)
+    }
+}
+
 // v1 events are WITHOUT ROWID. Retain a bounded commit order under the
 // single writer lock. Never guess a cross-task tie from task IDs or seq.
 #[derive(Default)]

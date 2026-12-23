@@ -271,6 +271,33 @@ test('incomplete hand-edited privacy preferences fail closed and enable can repa
   assert.equal(JSON.parse(await registry()).projects[updated.project].policy, 'strict');
 });
 
+test('workspace policy sync cannot grant access to recall', async t => {
+  const { dataDir, workspace, client, cli } = await fixture(t);
+  await cli('enable', '--agents', '--project', 'Local', '--privacy', 'standard');
+  const file = join(workspace, '.sitrepd/config.json');
+  const config = JSON.parse(await readFile(file, 'utf8'));
+  const registry = () => readFile(join(dataDir, 'privacy.json'), 'utf8');
+  const before = await registry();
+  for (const extra of [{ allow_cross_project_recall: true }, { recall: true }, { file_signals: true }]) {
+    const privacy = { ...config.privacy, ...extra };
+    await writeFile(file, JSON.stringify({ ...config, privacy }));
+    await assert.rejects(cli('privacy', 'apply'));
+    await assert.rejects(cli('recall', 'retry queue'));
+    await assert.rejects(cli('recall', 'retry queue', '--json'), (error: Error & { stderr: string }) => {
+      assert.equal(JSON.parse(error.stderr).error.code, 'INVALID_CONFIG');
+      return true;
+    });
+    const response = await fetch(client.url + 'api/privacy/policy', {
+      method: 'POST', headers: { ...bearer(dataDir, 'admin'), 'content-type': 'application/json' },
+      body: JSON.stringify({ project: 'Local', privacy }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, 'INVALID_POLICY');
+    assert.equal(await registry(), before);
+  }
+  assert.equal(JSON.parse(before).recall, undefined);
+});
+
 test('invalid privacy flags or environment fail before creating a data directory', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sitrepd-invalid-floor-'));
   t.after(() => rm(root, { recursive: true, maxRetries: 4 }));

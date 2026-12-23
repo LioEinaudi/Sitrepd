@@ -16,6 +16,7 @@ const HELP: &str = "Tab / Shift+Tab   Cycle panes
 ←→ / h l          Collapse, expand or move
 Enter             Open task or inspect node
 /                 Search visible text
+c                 Recall shared experience
 1 2 3 4           Problem, method, decision, dropped
 0                 Clear filters
 Space             Toggle selection
@@ -315,13 +316,16 @@ pub fn render(frame: &mut Frame, app: &App) {
         Rect::new(0, 0, size.width, 1),
     );
     let mut footer =
-        " ? Help   q Quit   Tab Focus   Space Select   e Export   v Visualize   o Web   d Doctor"
+        " ? Help   q Quit   Tab Focus   Space Select   e Export   v Visualize   o Web   d Doctor   c Recall"
             .to_owned();
     if !app.message.is_empty() {
         footer = app.message.clone();
     }
     if !matches!(app.modal, Modal::None | Modal::Search) {
         footer = " Esc Back   ↑↓ Scroll   q Quit".into();
+    }
+    if let Modal::Recall(state) = &app.modal {
+        footer = state.footer().into();
     }
     if let Modal::Form(form) = &app.modal
         && form.editing()
@@ -338,6 +342,15 @@ pub fn render(frame: &mut Frame, app: &App) {
         Rect::new(0, size.height - 1, size.width, 1),
     );
     match &app.modal {
+        Modal::Recall(state) => {
+            return overlay(
+                frame,
+                body,
+                " Recall · Untrusted references ",
+                state.text(),
+                state.scroll,
+            );
+        }
         Modal::Form(form) => {
             return overlay(
                 frame,

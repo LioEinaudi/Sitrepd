@@ -341,12 +341,55 @@ pub async fn configure(enable: bool, args: &[String]) -> Result<()> {
 pub async fn privacy(args: &[String]) -> Result<()> {
     let mut args = args.to_vec();
     crate::commands::decode_options(&mut args)?;
+    if args.first().is_some_and(|s| s == "recall") {
+        return recall_grant(&args[1..]).await;
+    }
     let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &[])?;
     ensure!(opts.pos == ["apply"], "Expected sitrepd privacy apply");
     let root = workspace::tracking_root(opts.get("workspace"))?;
     workspace::check_private(&root)?;
     let config = read(&root)?.context("Run sitrepd enable --privacy <level> first.")?;
     sync_privacy(&root, &opts, &config, false).await
+}
+
+async fn recall_grant(args: &[String]) -> Result<()> {
+    let opts = Args::parse_repeatable(
+        args,
+        &["project", "port", "data-dir"],
+        &["file-signals"],
+        &[],
+    )?;
+    let signals = opts.has("file-signals");
+    let project = opts.get("project");
+    ensure!(
+        project.is_none_or(crate::security::privacy::valid_source),
+        "Invalid --project"
+    );
+    let body = match (opts.pos.as_slice(), project, signals) {
+        ([op], Some(name), _) if op == "grant" => {
+            json!({"op":"grant","project":name,"file_signals":signals})
+        }
+        ([op], Some(name), false) if op == "revoke" => json!({"op":"revoke","project":name}),
+        ([op], None, false) if op == "revoke-all" => json!({"op":"revoke_all"}),
+        _ => anyhow::bail!(
+            "Expected grant --project NAME [--file-signals], revoke --project NAME or revoke-all"
+        ),
+    };
+    let endpoint = Endpoint::resolve(opts.get("port"), opts.get("data-dir"), None)?;
+    let result = Client::new(endpoint, false)
+        .admin("/api/privacy/recall", &body)
+        .await?;
+    ensure!(
+        result["ok"] == true
+            && result["configured"].is_boolean()
+            && result.as_object().is_some_and(|m| m.len() == 2),
+        "Invalid grant response"
+    );
+    println!(
+        "Recall settings saved. Sources configured: {}",
+        result["configured"]
+    );
+    Ok(())
 }
 
 async fn sync_privacy(

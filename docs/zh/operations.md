@@ -237,6 +237,32 @@ sitrepd pair CODE --port 5400 --data-dir "$HOME/sitrepd-data"
 
 在 `.sitrepd/config.json` 的 `privacy` 对象中设置 `policy`，可选 `allow_files`、`allow_detail`、`detail_max`、`evidence_max` 和 `retention_days`。编辑后运行 `sitrepd privacy apply`。项目由任务首次 `start` 确定。服务端、已登记项目和可选 `X-Sitrepd-Privacy` 请求头中最严格的规则生效。任一规则禁用字段即禁用，长度上限按 UTF-16 码元取最小值。`retention_days` 仅供 `doctor` 展示，不删除历史。服务拒绝违规事件，不改写原文。策略收紧后，原样重试已提交事件仍返回 `duplicate: true`。
 
+## 跨项目检索运维指南
+
+### 守护进程读取作用域与隔离
+
+`read.token` 具有守护进程级作用域，即使项目未共享也能访问 `/api/tasks`。检索过滤仅控制 `/api/recall`。对于互不信任的读取方，请在受保护的账号下运行独立的 `--data-dir` 实例并使用不同端口。
+
+### 授权、撤销与重启
+
+检索默认关闭，自动启动时保持关闭。停止状态使用 `sitrepd up --enable-recall`，运行中的托管守护进程使用 `sitrepd restart --enable-recall`，前台模式使用 `sitrepd serve --enable-recall`。不要将 `--enable-recall` 与 `--seed` 或 `--demo` 组合使用。不带 `--enable-recall` 重启会关闭检索并保留现有授权。
+
+私有授权保存在数据目录的 `privacy.json` 中，并与数据库身份绑定。工作区设置从不保存授权。替换数据库或修改已注册项目的隐私策略后需要重新授权，重复应用相同策略则会保留授权。未共享项目、独立任务和指定的调用方项目都不会出现在检索结果中。服务会检查整条事件，包括未展示的字段，同时遵守严格隐私下限、来源项目限制、调用方工作区限制及已注册调用方限制。
+
+使用 `sitrepd privacy recall grant --project "Payments"` 授权已审阅的来源项目。使用 `sitrepd privacy recall revoke --project "<name>"` 或 `sitrepd privacy recall revoke-all` 撤销授权，检索关闭时同样生效。管理非默认服务时请显式传入 `--port` 和 `--data-dir`。
+
+请仅共享经过审阅的内容。尽管元数据已被省略，普通文本仍可能暴露项目信息或包含恶意指令，请将输出视为不可信参考数据，切勿执行。
+
+### 使用 Doctor 状态排查故障
+
+执行 `sitrepd doctor --recall-only`（可附加 `--json`）查看 `state`、`server_enabled`、`sources_configured` 和 `mcp_env_opt_in`。其中 `mcp_env_opt_in` 仅描述当前本地环境。
+
+- `off` 表示守护进程启动时未传入 `--enable-recall`。
+- `unconfigured` 表示守护进程已启用检索，但尚未授权任何符合条件的来源项目。
+- `available` 表示检索已启用且至少存在一个有效授权。
+- `unavailable` 表示当前无法提供检索，例如无法访问服务或核实其状态。
+- `unsupported` 表示目标守护进程不支持检索状态检查。
+
 ## 导出与可视化运维
 
 ### 输出保护与安全发布

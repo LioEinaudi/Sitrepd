@@ -1,7 +1,7 @@
 //! Synchronous validation, file access and snapshot work run off the UI task.
 use super::{
     app::{Browser, Task},
-    decision_reviews, publish, reminders,
+    decision_reviews, publish, recall, reminders,
 };
 use crate::{
     args::Args,
@@ -22,6 +22,8 @@ pub enum Work {
     Load(u64, String, String),
     Reminders(reminders::Request, Arc<TaskSnapshot>),
     DecisionReviews(decision_reviews::Request, Arc<TaskSnapshot>),
+    Recall(recall::Request),
+    CheckCaller(u64, Arc<crate::recall::commands::Caller>),
     Inspect,
     Preview(u64, Box<publish::Form>, Arc<TaskSnapshot>, BTreeSet<u64>),
     Publish(u64),
@@ -41,6 +43,8 @@ pub enum Reply {
     Loaded(u64, String, String, Result<Browser, export::ExportError>),
     Reminders(reminders::Request, Vec<String>),
     DecisionReviews(decision_reviews::Request, decision_reviews::Reviews),
+    Recall(u64, Result<recall::Results, &'static str>),
+    CallerChecked(u64, bool),
     Report(Vec<TerminalText>),
     Managed(bool),
     Preview(
@@ -206,6 +210,12 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
                 .unwrap_or_default();
             Reply::DecisionReviews(request, reviews)
         }
+        Work::Recall(request) => Reply::Recall(request.id, request.run(target).await),
+        Work::CheckCaller(id, expected) => Reply::CallerChecked(
+            id,
+            crate::recall::commands::Caller::read(&target.root, endpoint)
+                .is_ok_and(|caller| caller == *expected),
+        ),
         Work::Load(ticket, id, instance) => {
             let snapshot = export::TaskTarget {
                 task: Some(id.clone()),

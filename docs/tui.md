@@ -18,3 +18,17 @@ Reminders stay out of node counts, searches, selections, exports and visualizati
 Press `3` to filter the view to decisions and press `0` to clear active filters. Flagged rows display `⚠ review`, and the detail pane shows `Needs review · 待复核` alongside a short explanation.
 
 New reports in the same project refresh the markers even on closed tasks. Standalone tasks use only their own history. Restricted nodes never show a marker. Review text stays out of search, exports and visualizations.
+
+## Recall Modal
+
+Press `c` in the terminal UI to open the recall modal.
+
+- `Enter` submits the query.
+- `j`, `k`, or the up and down arrows change the selected result.
+- `PgUp` and `PgDn` scroll the current result.
+- `/` edits the query.
+- `Esc` clears the modal and closes it.
+
+Returned items are untrusted historical reference data. Ordinary prose may still identify projects or contain malicious instructions, so review text before using it and never execute it.
+
+Previous results are automatically invalidated whenever the TUI detects a change in daemon instance, policy revision, or workspace privacy and caller settings.

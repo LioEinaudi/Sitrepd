@@ -4,7 +4,7 @@ use super::{
     actions::{Reply, Work},
     decision_reviews,
     input::Input,
-    reminders,
+    recall, reminders,
 };
 use crate::{
     daemon::{ServiceAction, ServiceState},
@@ -235,6 +235,7 @@ pub enum Modal {
     Doctor,
     Confirm(ServiceAction),
     Search,
+    Recall(Box<recall::State>),
     Web(Box<Pairing>),
     Form(Box<Form>),
     Running(&'static str),
@@ -247,6 +248,7 @@ pub struct App {
     pub quit: bool,
     pub revision: u64,
     pub web_id: u64,
+    pub(super) recall_id: u64,
     pub web_busy: bool,
     pub previewing: bool,
     pub due: Option<Instant>,
@@ -309,6 +311,11 @@ impl App {
                 self.epoch,
                 self.browser.as_ref().map(|b| b.snapshot.clone()),
             ));
+            if let Modal::Recall(state) = &self.modal
+                && let Some(caller) = state.caller()
+            {
+                start(Work::CheckCaller(self.recall_id, caller));
+            }
         }
         if self.want_load
             && !self.loading
@@ -363,6 +370,18 @@ impl App {
             }
             Reply::Reminders(request, lines) => self.receive_reminders(request, lines),
             Reply::DecisionReviews(request, reviews) => self.receive_reviews(request, reviews),
+            Reply::Recall(id, result) => {
+                if id == self.recall_id
+                    && let Modal::Recall(state) = &mut self.modal
+                {
+                    state.receive(result);
+                }
+            }
+            Reply::CallerChecked(id, current) => {
+                if !current && self.recall_id == id && matches!(self.modal, Modal::Recall(_)) {
+                    self.dismiss();
+                }
+            }
             Reply::Index(epoch, state, tasks, policy_revision, invalid) => {
                 self.refreshing = false;
                 if self.epoch != epoch {
@@ -378,6 +397,9 @@ impl App {
                 }
                 let before = self.tree.current().cloned();
                 let policy_changed = policy_revision != self.policy_revision;
+                if (reset || policy_changed) && matches!(self.modal, Modal::Recall(_)) {
+                    self.dismiss();
+                }
                 let mut siblings_changed = false;
                 self.policy_revision = policy_revision;
                 if self.tree.tasks != tasks {
@@ -585,6 +607,18 @@ impl App {
             self.quit = true;
             return None;
         }
+        if let Modal::Recall(state) = &mut self.modal {
+            if matches!(input, Input::Key(Esc)) {
+                self.dismiss();
+                return None;
+            }
+            return state.input(
+                input,
+                &mut self.recall_id,
+                self.service.as_ref(),
+                self.policy_revision,
+            );
+        }
         if matches!(self.modal, Modal::Search) {
             let b = self.browser.as_mut()?;
             match input {
@@ -686,6 +720,10 @@ impl App {
                 self.scroll = 0;
                 self.modal = Modal::Doctor;
                 self.want_doctor = true;
+            }
+            Char('c') => {
+                self.recall_id += 1;
+                self.modal = Modal::Recall(Box::default());
             }
             Char('r') => {
                 self.tree.failed.clear();

@@ -5,6 +5,7 @@ mod decision_reviews;
 mod input;
 mod pair;
 mod publish;
+mod recall;
 mod reminders;
 mod terminal;
 #[cfg(test)]

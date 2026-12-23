@@ -1,5 +1,9 @@
 //! Load physical windows first. Only permitted rows enter the decision graph.
-use super::{AppError, Store, Value, history::Budget, params};
+use super::{
+    AppError, Store, Value,
+    history::{Budget, HistorySnapshot},
+    params,
+};
 use crate::{
     decision_reviews::{Targets, later},
     protocol::{valid_id, validate_stored_event},
@@ -23,37 +27,18 @@ fn unavailable() -> AppError {
     AppError::new(503, "REVIEW_UNAVAILABLE", "Decision review unavailable")
 }
 
-// A single writer owns this connection. Together these counters also catch
-// roster and sibling changes between reading the target and returning results.
-#[derive(Clone, Copy)]
-pub(crate) struct Snapshot {
-    pub revision: u64,
-    changes: u64,
-    data_version: i64,
-}
-
-impl Snapshot {
+impl HistorySnapshot {
     pub fn check(&self, store: &Store, task: &str, version: u64) -> Result<()> {
         store.history_version(task, version)?;
-        if self.revision != store.policy_revision
-            || !store.privacy.current()
-            || self.changes != store.db.total_changes()
-            || self.data_version != data_version(store)?
-        {
+        if !self.current(store)? {
             return Err(unavailable());
         }
         Ok(())
     }
 }
 
-fn data_version(store: &Store) -> Result<i64> {
-    Ok(store
-        .db
-        .query_row("PRAGMA data_version", [], |r| r.get(0))?)
-}
-
 pub(crate) struct Scan {
-    pub snapshot: Snapshot,
+    pub snapshot: HistorySnapshot,
     policy: HistoricalPolicy,
     project: Option<String>,
     budget: Budget,
@@ -106,11 +91,7 @@ impl Store {
         if !self.privacy.current() {
             return Err(unavailable());
         }
-        let snapshot = Snapshot {
-            revision: self.policy_revision,
-            changes: tx.total_changes(),
-            data_version: data_version(self)?,
-        };
+        let snapshot = HistorySnapshot::capture(self)?;
         let mut budget = Budget::default();
         let start = budget
             .at(&tx, task, 1)?

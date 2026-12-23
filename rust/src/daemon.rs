@@ -246,7 +246,13 @@ pub(crate) fn detach_pipes() {
     }
 }
 
-fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>, trace: Trace) -> Result<Child> {
+fn launch(
+    endpoint: &Endpoint,
+    stale: u64,
+    privacy: Option<&str>,
+    trace: Trace,
+    recall: bool,
+) -> Result<Child> {
     let mut log = fs::OpenOptions::new();
     let mut command = Command::new(env::current_exe()?);
     #[cfg(unix)]
@@ -294,6 +300,7 @@ fn launch(endpoint: &Endpoint, stale: u64, privacy: Option<&str>, trace: Trace) 
         ])
         .arg(&endpoint.data_dir)
         .args(["--stale-seconds", &stale.to_string()])
+        .args(recall.then_some("--enable-recall"))
         .stdin(Stdio::null())
         .stdout(fd.try_clone()?)
         .stderr(fd)
@@ -305,7 +312,7 @@ pub async fn ensure_daemon(endpoint: &Endpoint) -> Result<Value> {
 }
 
 pub async fn ensure_tracing(endpoint: &Endpoint, trace: Option<Trace>) -> Result<Value> {
-    ensure_with_stale(endpoint, 1800, None, trace).await
+    ensure_with_stale(endpoint, 1800, None, trace, false).await
 }
 
 // Only the launcher holds this non-inheritable File. Never unlink the guard:
@@ -362,8 +369,15 @@ async fn ensure_with_stale(
     stale: u64,
     privacy: Option<&str>,
     trace: Option<Trace>,
+    recall: bool,
 ) -> Result<Value> {
     let reuse = |info: Value| -> Result<Value> {
+        ensure!(
+            !recall || info["recall"]["enabled"] == true,
+            "Recall is off. Run sitrepd restart --enable-recall --port {} --data-dir \"{}\"",
+            endpoint.port,
+            crate::security::terminal::TerminalText::path(&endpoint.data_dir)
+        );
         ensure!(
             privacy.is_none_or(|p| info["privacy_policy"] == p),
             "请使用 sitrepd restart --privacy 更改在线服务的隐私策略。"
@@ -384,7 +398,7 @@ async fn ensure_with_stale(
         Some(policy) => policy,
         None => Trace::server(&Args::default())?,
     };
-    let mut child = launch(endpoint, stale, privacy, trace)?;
+    let mut child = launch(endpoint, stale, privacy, trace, recall)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         // Observe exit first. A refusal seen before a rival binds can be stale
@@ -400,11 +414,7 @@ async fn ensure_with_stale(
         if let Some(info) = info
             && (info["pid"] == child.id() || exited)
         {
-            ensure!(
-                privacy.is_none_or(|p| info["privacy_policy"] == p),
-                "隐私策略与启动参数不一致。"
-            );
-            return Ok(info);
+            return reuse(info);
         }
         if exited {
             break;
@@ -821,7 +831,13 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         args,
         &strings,
         if start {
-            &["open", "no-open", "session-trace", "allow-session-query"]
+            &[
+                "open",
+                "no-open",
+                "session-trace",
+                "allow-session-query",
+                "enable-recall",
+            ]
         } else {
             &[]
         },
@@ -852,7 +868,14 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         if command == "restart" {
             stop(&endpoint, true, expected).await?;
         }
-        let info = ensure_with_stale(&endpoint, stale, policy, Some(trace)).await?;
+        let info = ensure_with_stale(
+            &endpoint,
+            stale,
+            policy,
+            Some(trace),
+            options.has("enable-recall"),
+        )
+        .await?;
         ensure!(
             !trace.enabled || Trace::health(&info) == trace,
             "Session policy differs. Use sitrepd restart with the intended flags."

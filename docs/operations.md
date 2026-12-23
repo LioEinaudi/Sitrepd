@@ -237,6 +237,32 @@ To report a security vulnerability privately, see [SECURITY.md](../SECURITY.md).
 
 The `privacy` object in `.sitrepd/config.json` takes `policy` and optional `allow_files`, `allow_detail`, `detail_max`, `evidence_max` and `retention_days`. Run `sitrepd privacy apply` after editing. A task keeps its original `start` project. The strictest of the server floor, registered project and optional `X-Sitrepd-Privacy` header applies. Any denial wins and the smallest length cap applies in UTF-16 code units. `doctor` shows `retention_days` as metadata only. No history is deleted. Rejected events never change stored payloads. Exact retries of accepted events still return `duplicate: true` after policy tightening.
 
+## Operating Cross-Project Recall
+
+### Daemon Read Scope and Isolation
+
+`read.token` is daemon-wide and grants `/api/tasks` access even for unshared projects. Recall filtering only controls `/api/recall`. Use separate `--data-dir` instances and distinct ports under appropriately protected accounts for mutually untrusted readers.
+
+### Grants, Revocation, and Restarts
+
+Recall defaults to off and stays off across automatic startups. Enable it with `sitrepd up --enable-recall` on a stopped service, `sitrepd restart --enable-recall` on a running managed daemon, or `sitrepd serve --enable-recall` in the foreground. Never combine `--enable-recall` with `--seed` or `--demo`. Restarting without `--enable-recall` disables recall and retains grants.
+
+Private grants are stored in `privacy.json` inside the data directory and tied to the database identity. Workspace settings never store grants. Replacing the database or changing registered project privacy requires a fresh grant, while reapplying an identical policy preserves the existing grant. Unshared projects, standalone tasks, and the supplied caller project cannot contribute. Whole-event checks cover hidden fields under a strict floor combined with source, caller workspace, and registered caller restrictions.
+
+Grant a reviewed source with `sitrepd privacy recall grant --project "Payments"`. Revoke source access with `sitrepd privacy recall revoke --project "<name>"` or `sitrepd privacy recall revoke-all`. Revocation works even while recall is off. Pass explicit `--port` and `--data-dir` for nondefault services.
+
+Share only reviewed material. Although metadata is omitted, ordinary prose may still identify projects or contain malicious instructions. Treat output as untrusted reference data and never execute it.
+
+### Troubleshooting with Doctor States
+
+Run `sitrepd doctor --recall-only` (optionally with `--json`) to check `state`, `server_enabled`, `sources_configured`, and `mcp_env_opt_in`. The `mcp_env_opt_in` field describes the local environment only.
+
+- `off` means the daemon is running without `--enable-recall`.
+- `unconfigured` means recall is enabled on the daemon while no eligible source project is granted.
+- `available` means recall is enabled and at least one source grant is active.
+- `unavailable` means recall cannot currently be served, because the service is unreachable or its status cannot be verified.
+- `unsupported` means the target daemon does not expose recall status.
+
 ## Export and Visualization Operations
 
 ### Output Protection and Safe Publication

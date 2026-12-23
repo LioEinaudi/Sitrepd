@@ -2,7 +2,7 @@ use std::{convert::Infallible, io, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use crate::security::{
     auth::{self, Keys, Scope},
-    privacy::{Level, Privacy, Registry},
+    privacy::{self, Level, Privacy, Registry},
     web::Sessions,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -34,7 +34,7 @@ use crate::{
     config::{self, Endpoint},
     daemon::{Registration, stale_seconds},
     protocol::{AppError, MAX_BYTES, MAX_SAFE, valid_id},
-    replay, session,
+    recall, replay, session,
     store::Store,
 };
 
@@ -49,13 +49,23 @@ struct Server {
     dir: std::path::PathBuf,
     public: Value,
     seeded: bool,
+    recall_enabled: bool,
+    database_id: Option<String>,
     sessions: Mutex<Sessions>,
     health: Value,
     stale: u64,
     demo: bool,
     stop: Option<Arc<Notify>>,
     store: Arc<Mutex<Store>>,
-    advisories: tokio::sync::Semaphore,
+    advisories: Arc<tokio::sync::Semaphore>,
+}
+
+fn recall_configured(registry: &Registry, dir: &std::path::Path, startup: Option<&str>) -> bool {
+    startup.is_some_and(|id| {
+        registry.recall_configured(id)
+            && crate::outbox::database_id(dir).ok().as_deref() == Some(id)
+            && registry.current()
+    })
 }
 
 fn browser_route(path: &str) -> bool {
@@ -82,6 +92,27 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
         || (host != format!("127.0.0.1{suffix}") && host != format!("localhost{suffix}"))
     {
         return Err(AppError::new(403, "BAD_HOST", "仅允许本机访问"));
+    }
+    if req.uri().path() == "/api/recall" {
+        if req.uri().query().is_some() {
+            return Err(recall::invalid_query());
+        }
+        if [
+            "cookie",
+            "x-sitrepd-tab",
+            "x-sitrepd-web-auth",
+            "origin",
+            "sec-fetch-site",
+        ]
+        .iter()
+        .any(|key| headers.contains_key(*key))
+        {
+            return Err(AppError::new(
+                403,
+                "RECALL_BROWSER_FORBIDDEN",
+                "Recall requires a native client.",
+            ));
+        }
     }
     let origin = headers.get(header::ORIGIN);
     let site = headers.get("sec-fetch-site");
@@ -143,7 +174,7 @@ async fn bounded_body(request: Request) -> Result<axum::body::Bytes, AppError> {
         .map_err(|_| too_large())
 }
 
-async fn json_body(request: Request) -> Result<Value, AppError> {
+async fn json_bytes_body(request: Request) -> Result<axum::body::Bytes, AppError> {
     let media_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -157,7 +188,11 @@ async fn json_body(request: Request) -> Result<Value, AppError> {
             "仅接受 application/json",
         ));
     }
-    let bytes = bounded_body(request).await?;
+    bounded_body(request).await
+}
+
+async fn json_body(request: Request) -> Result<Value, AppError> {
+    let bytes = json_bytes_body(request).await?;
     // TextDecoder('utf-8', { fatal: true }) accepts a leading BOM.
     let value: Value =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
@@ -384,6 +419,57 @@ impl Server {
         Ok(revision_response(&body, Some(current)))
     }
 
+    async fn recall(&self, req: Request) -> Result<Response, AppError> {
+        self.require(req.headers(), &[Scope::Read])?;
+        if !self.recall_enabled || self.seeded {
+            return Err(privacy::recall_disabled());
+        }
+        let local = req
+            .headers()
+            .get("x-sitrepd-privacy")
+            .map(|h| Privacy::hint(h.to_str().map_err(|_| recall::invalid_query())?))
+            .transpose()?;
+        let body =
+            recall::decode(&json_bytes_body(req).await?).ok_or_else(recall::invalid_query)?;
+        self.keys.reject_credentials(&body)?;
+        let query = recall::Query::parse(&body)?;
+        let instance = self.health["instance"].clone();
+        let dir = self.dir.clone();
+        let startup = self
+            .database_id
+            .clone()
+            .ok_or_else(privacy::recall_unavailable)?;
+        let body = if !query.signals.viable() {
+            self.query(move |s| {
+                crate::store::recall::verify_binding(s, &dir, &startup)?;
+                Ok(recall::response(&instance, s.policy_revision, vec![]))
+            })
+            .await?
+        } else {
+            let permit = self
+                .advisories
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| AppError::new(503, "STORE_BUSY", "Busy"))?;
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || {
+                // Keep the permit even if the requester disconnects.
+                let _permit = permit;
+                crate::store::recall::search(
+                    &store,
+                    &dir,
+                    &startup,
+                    &query,
+                    local.as_ref(),
+                    &instance,
+                )
+            })
+            .await
+            .map_err(|_| privacy::recall_unavailable())??
+        };
+        Ok(revision_response(&body, body["policy_revision"].as_u64()))
+    }
+
     fn proof(&self, url: &Url) -> Result<Response, AppError> {
         let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid proof request");
         let mut scope = None;
@@ -475,7 +561,35 @@ impl Server {
                         .await?,
                 ));
             }
+            if raw == "/api/recall" {
+                return self.recall(req).await;
+            }
             self.require(req.headers(), &[Scope::Admin])?;
+            if raw == "/api/privacy/recall" {
+                if self.seeded {
+                    return Err(AppError::new(403, "READ_ONLY", "演示数据只读。"));
+                }
+                let body = privacy::decode_object(&json_bytes_body(req).await?)
+                    .ok_or_else(|| AppError::new(400, "INVALID_POLICY", "Invalid recall grant"))?;
+                self.keys.reject_credentials(&body)?;
+                let dir = self.dir.clone();
+                let startup = self.database_id.clone();
+                let enabled = self.recall_enabled;
+                let configured = self
+                    .query(move |s| {
+                        let id = crate::outbox::database_id(&dir)
+                            .map_err(|_| privacy::recall_unavailable())?;
+                        if startup.as_ref() != Some(&id) && body["op"] == "grant" {
+                            return Err(privacy::recall_unavailable());
+                        }
+                        if s.privacy.apply_recall(body, &id, enabled)? {
+                            s.policy_revision += 1;
+                        }
+                        Ok(recall_configured(&s.privacy, &dir, startup.as_deref()))
+                    })
+                    .await?;
+                return Ok(json_response(&json!({"ok":true,"configured":configured})));
+            }
             if raw == "/api/privacy/policy" {
                 let body = json_body(req).await?;
                 self.keys.reject_credentials(&body)?;
@@ -542,7 +656,12 @@ impl Server {
             "/api/health/full" => {
                 self.require(req.headers(), &[Scope::Read, Scope::Admin])?;
                 let mut full = self.health.clone();
-                full["privacy"] = self.store.lock().await.privacy.metadata();
+                let store = self.store.lock().await;
+                full["privacy"] = store.privacy.metadata();
+                let configured =
+                    recall_configured(&store.privacy, &self.dir, self.database_id.as_deref());
+                full["recall"] =
+                    json!({"v":1,"enabled":self.recall_enabled,"configured":configured});
                 return Ok(json_response(&full));
             }
             "/api/tasks" => {
@@ -650,6 +769,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
             "seed",
             "demo",
             "daemon",
+            "enable-recall",
             "session-trace",
             "allow-session-query",
         ],
@@ -658,6 +778,11 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let temp = opts.has("temp");
     let seed = opts.has("seed");
     let demo = opts.has("demo");
+    let recall_enabled = opts.has("enable-recall");
+    ensure!(
+        !recall_enabled || !(seed || demo),
+        "--enable-recall cannot be used with --seed or --demo"
+    );
     let daemon = opts.has("daemon");
     let trace = if seed {
         session::Trace::default()
@@ -711,12 +836,27 @@ pub async fn serve(args: &[String]) -> Result<()> {
             ensure!(crate::workspace::single_file(&path, &meta)?, START_ERROR);
         }
     }
-    let mut store = match Store::open(&endpoint.data_dir.join("sitrepd.sqlite"), true) {
+    // Establish identity on both sides of opening SQLite. On a fresh
+    // service, close the creation handle before SQLite takes its locks.
+    let database = endpoint.data_dir.join("sitrepd.sqlite");
+    if recall_enabled && crate::workspace::entry(&database)?.is_none() {
+        crate::workspace::guard_options()
+            .create_new(true)
+            .open(&database)
+            .context(START_ERROR)?;
+    }
+    let before = recall_enabled
+        .then(|| crate::outbox::database_id(&endpoint.data_dir))
+        .transpose()
+        .context(START_ERROR)?;
+    let mut store = match Store::open(&database, true) {
         Err(e) if e.code == "STORE_BUSY" => {
             bail!("数据目录已被其他服务占用，请复用已有服务或指定其他 --data-dir。")
         }
         result => result.context(START_ERROR)?,
     };
+    let database_id = crate::outbox::database_id(&endpoint.data_dir).ok();
+    ensure!(!recall_enabled || before == database_id, START_ERROR);
     let keys = Keys::init(&endpoint.data_dir, trace.enabled).context(START_ERROR)?;
     store.privacy = Registry::load(&endpoint.data_dir, floor).context(START_ERROR)?;
     let english = lang == Some("en");
@@ -729,9 +869,13 @@ pub async fn serve(args: &[String]) -> Result<()> {
         .transpose()
         .context(START_ERROR)?;
     let public = json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"build":config::BUILD,"demo":demo,"auth_v":2,"read_auth":!seed});
+    ensure!(
+        !recall_enabled || database_id == crate::outbox::database_id(&endpoint.data_dir).ok(),
+        START_ERROR
+    );
     let mut health = json!({
         "privacy_policy":store.privacy.floor(),
-        "database_id":crate::outbox::database_id(&endpoint.data_dir).ok().map(|id|id[..32].to_owned()),
+        "database_id":database_id.as_ref().map(|id|&id[..32]),
         "pid": std::process::id(), "port": port, "data_dir": endpoint.data_dir,
         "instance": Uuid::new_v4().to_string(), "started_at": started_at,
     });
@@ -750,13 +894,15 @@ pub async fn serve(args: &[String]) -> Result<()> {
         dir: endpoint.data_dir.clone(),
         public,
         seeded: seed,
+        recall_enabled,
+        database_id,
         sessions: Mutex::default(),
         health,
         stale,
         demo,
         stop: daemon.then(|| stop.clone()),
         store: Arc::new(Mutex::new(store)),
-        advisories: tokio::sync::Semaphore::new(2),
+        advisories: Arc::new(tokio::sync::Semaphore::new(2)),
     });
     let task = tokio::spawn(listen(listener, server, stop.clone()));
     println!(
@@ -780,6 +926,140 @@ pub async fn serve(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recall_fixture() -> Result<(tempfile::TempDir, Server)> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("service");
+        auth::prepare_dir(&dir)?;
+        let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
+        store.privacy = Registry::load(&dir, None)?;
+        let keys = Keys::init(&dir, false)?;
+        let server = Server {
+            port: 0,
+            keys,
+            trace: session::Trace::default(),
+            database_id: Some(crate::outbox::database_id(&dir)?),
+            dir,
+            public: Value::Null,
+            seeded: false,
+            recall_enabled: false,
+            sessions: Mutex::default(),
+            health: json!({"instance":Uuid::new_v4().to_string()}),
+            stale: 0,
+            demo: false,
+            stop: None,
+            store: Arc::new(Mutex::new(store)),
+            advisories: Arc::new(tokio::sync::Semaphore::new(0)),
+        };
+        Ok((temp, server))
+    }
+
+    #[tokio::test]
+    async fn recall_rejects_an_open_store_with_a_different_database_on_disk() -> Result<()> {
+        let (_original, mut server) = recall_fixture()?;
+        let (_replacement, other) = recall_fixture()?;
+        server.recall_enabled = true;
+        server.advisories.add_permits(1);
+        // Model a path swap during startup without renaming a locked file.
+        // The open connection still belongs to the first database.
+        server.dir = other.dir;
+        let id = crate::outbox::database_id(&server.dir)?;
+        let mut registry = Registry::load(&server.dir, None)?;
+        for project in ["Orders", "Billing"] {
+            registry.apply_recall(json!({"op":"grant","project":project}), &id, true)?;
+        }
+        server.store.lock().await.privacy = registry;
+        let request = |path: &str, scope: Scope, body: Option<Value>| {
+            let builder = if body.is_some() {
+                Request::post(path)
+            } else {
+                Request::get(path)
+            };
+            builder
+                .header(header::HOST, "127.0.0.1:0")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", server.keys.key(scope).unwrap()),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+                .unwrap()
+        };
+        let admin = |op| {
+            request(
+                "/api/privacy/recall",
+                Scope::Admin,
+                Some(json!({"op":op,"project":"Orders"})),
+            )
+        };
+        let health = server
+            .route(request("/api/health/full", Scope::Read, None))
+            .await?;
+        let full: Value = serde_json::from_slice(&to_bytes(health.into_body(), MAX_BYTES).await?)?;
+        assert_eq!(full["recall"]["configured"], false);
+        assert_eq!(
+            server.route(admin("grant")).await.unwrap_err().code,
+            "RECALL_UNAVAILABLE"
+        );
+        let revoke = server.route(admin("revoke")).await?;
+        let result: Value =
+            serde_json::from_slice(&to_bytes(revoke.into_body(), MAX_BYTES).await?)?;
+        assert_eq!(result, json!({"ok":true,"configured":false}));
+        assert_eq!(
+            server
+                .store
+                .lock()
+                .await
+                .privacy
+                .recall_sources(&id)
+                .unwrap()
+                .len(),
+            1
+        );
+        for query in ["retry queue", "fix tests"] {
+            let search = request("/api/recall", Scope::Read, Some(json!({"query":query})));
+            assert_eq!(
+                server.route(search).await.unwrap_err().code,
+                "RECALL_UNAVAILABLE"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabled_recall_never_locks_history_and_noise_bypasses_advisories() -> Result<()> {
+        let (_temp, mut server) = recall_fixture()?;
+        let read = format!("Bearer {}", server.keys.key(Scope::Read).unwrap());
+        let request = |query: &str| {
+            Request::post("/api/recall")
+                .header(header::AUTHORIZATION, &read)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"query":query}).to_string()))
+                .unwrap()
+        };
+        let lock = server.store.lock().await;
+        let denied = timeout(
+            Duration::from_secs(1),
+            server.recall(request("retry queue")),
+        )
+        .await?;
+        assert_eq!(denied.unwrap_err().code, "RECALL_DISABLED");
+        drop(lock);
+        server.recall_enabled = true;
+        let response = server.recall(request("fix tests")).await?;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), MAX_BYTES).await?)?;
+        assert_eq!(body["items"], json!([]));
+        assert_eq!(
+            server
+                .recall(request("retry queue"))
+                .await
+                .unwrap_err()
+                .code,
+            "STORE_BUSY"
+        );
+        Ok(())
+    }
 
     #[test]
     fn guard_checks_authority_origin_and_browser_write_boundary() {

@@ -19,6 +19,7 @@ mod pinned_admin;
 mod project;
 mod protocol;
 mod purge;
+mod recall;
 mod reminders;
 mod replay;
 mod resume;
@@ -69,6 +70,7 @@ async fn run() -> anyhow::Result<()> {
         "uninstall" => lifecycle::uninstall(args).await,
         "rollback" => lifecycle::rollback(args),
         "privacy" => project::privacy(args).await,
+        "recall" => recall::commands::run(args).await,
         "open" | "pair" => daemon::pair(command, args).await,
         "serve" => server::serve(args).await,
         "session" => session::run(args).await,

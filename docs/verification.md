@@ -73,6 +73,22 @@ All 8 screenshots across English and Chinese (4 per language) were captured in C
 - **CLI & MCP Integration ([`tests/cli.test.ts`](../tests/cli.test.ts), [`tests/integration.test.ts`](../tests/integration.test.ts))** — Verifies full default replay and ranged incremental replay, receipts, extended v1 fields, restart resilience, version/ID conflicts, idempotency, and final QA state. [`tests/fixtures/legacy.ndjson`](../tests/fixtures/legacy.ndjson) validates backward compatibility with legacy `ask`/`answer` events omitting extended fields.
 - **Load, HTTP & Storage ([`tests/load.test.ts`](../tests/load.test.ts), [`tests/http.test.ts`](../tests/http.test.ts), [`tests/store.test.ts`](../tests/store.test.ts))** — Two clients interleave writes across 10 tasks × 100 events with **1,000 successes, 0 failures, 0 extra POSTs**. Read-back verifies contiguous sequences per task. Additional tests cover strict schema validation, `start` `project`/`parent_task` validation (`409 INVALID_PARENT_TASK` for cross-project or missing parent tasks), unmigrated `user_version=1` legacy snapshots, invalid `parent_id`, `failed`/`cancelled` closures, dropped HTTP receipts, bounded retries, transaction rollback, SQLite lock wait, and cold backup restore.
 
+## Recall Verification
+
+Focused checks cover Rust recall queries, auth scopes, paired browser rejection, workspace and policy changes, database replacement, staleness suppression, malicious responses, MCP tool combinations, and concurrency.
+
+Build the project and run the focused recall suites.
+
+```sh
+npm run build
+node --test rust/tests/recall*.test.mjs dist/tests/privacy.test.js
+cargo test --manifest-path rust/Cargo.toml --locked --release --bin sitrepd store::recall -- --nocapture
+```
+
+The 50,000-receipt fixture exercises the bounded read window and checks 5,761 physical event rows.
+
+Full verification commands are `npm test` and `npm run test:browser`.
+
 ## Scope of the Local Runs
 
 Linux and macOS runtimes, live SSH connections and tunnels, Microsoft Edge, and actual standalone-window installation were not tested in these local runs. Live autonomous model execution, real human replies, and 30-second human comprehension studies were also not tested. See [Host Integration Verification Scope](hosts.md#development-verification-scope) for host CLI configuration and connection checks.

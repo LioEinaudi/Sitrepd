@@ -359,6 +359,38 @@ async fn decision_review(
     }
 }
 
+fn recall_status(health: Option<&Value>) -> Value {
+    let capability = health.and_then(|h| h.get("recall"));
+    let flags = capability
+        .filter(|r| r["v"] == 1)
+        .and_then(|r| Some((r["enabled"].as_bool()?, r["configured"].as_bool()?)));
+    let state = match flags {
+        Some((false, _)) => "off",
+        Some((true, false)) => "unconfigured",
+        Some((true, true)) => "available",
+        None if health.is_some()
+            && capability.is_none_or(|r| r["v"].as_u64().is_some_and(|n| n != 1)) =>
+        {
+            "unsupported"
+        }
+        None => "unavailable",
+    };
+    json!({
+        "state":state, "server_enabled":flags.map(|f| f.0),
+        "sources_configured":flags.map(|f| f.1), "mcp_env_opt_in":crate::mcp::recall_env()
+    })
+}
+
+fn print_recall(report: &Value) {
+    println!(
+        "Recall {} · server_enabled {} · sources_configured {} · mcp_env_opt_in {}",
+        report["state"].as_str().unwrap_or_default(),
+        report["server_enabled"],
+        report["sources_configured"],
+        report["mcp_env_opt_in"]
+    );
+}
+
 /// Both CLI formats and the interactive projection share the same checked
 /// report. Keep raw health and legacy task rows private to the CLI formatter.
 pub(crate) struct DoctorReport {
@@ -532,6 +564,7 @@ pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
             "instructions":instructions,"adapters":adapters,"hooks":hooks,"hook_checkpoints":hook_checkpoints,
             "diagnostics":tips,"commands":repairs,"reporting":reporting});
     if target.include_reviews {
+        fields["recall"] = recall_status(health);
         fields["decision_review"] =
             decision_review(target, validity, id, index.as_ref(), bound).await;
     }
@@ -554,6 +587,11 @@ impl DoctorReport {
             ("Tracking", &report["config"], "state project path"),
             ("Binding", &report["binding"], "state status port"),
             ("Decision review", &report["decision_review"], "state count"),
+            (
+                "Recall",
+                &report["recall"],
+                "state server_enabled sources_configured mcp_env_opt_in",
+            ),
             ("Service", &report["service"], "state port data_dir"),
             (
                 "Compatibility",
@@ -628,7 +666,12 @@ impl DoctorReport {
 pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut args = args.to_vec();
     commands::decode_options(&mut args).context("Invalid encoded option")?;
-    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], &["json"])
+    let flags: &[&str] = if command == "doctor" {
+        &["json", "recall-only"]
+    } else {
+        &["json"]
+    };
+    let opts = Args::parse(&args, &["workspace", "port", "data-dir"], flags)
         .context("Invalid diagnostic options")?;
     ensure!(opts.pos.is_empty(), "Unexpected positional argument");
 
@@ -638,6 +681,16 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         InspectionMode::Doctor
     };
     let target = resolve(&opts, mode)?;
+    if opts.has("recall-only") {
+        let info = daemon::bounded_health(&target.endpoint, MAX_RESPONSE).await;
+        let report = recall_status(info.as_ref().ok().and_then(|i| i.as_ref()));
+        if opts.has("json") {
+            println!("{report}");
+        } else {
+            print_recall(&report);
+        }
+        return Ok(());
+    }
     let DoctorReport {
         fields,
         info,
@@ -721,6 +774,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     );
     println!("Reporting {}", fields["reporting"]);
     if command == "doctor" {
+        print_recall(&fields["recall"]);
         let review = &fields["decision_review"];
         match review["state"].as_str() {
             Some("checked") => println!("待复核决策 {} 条（本次扫描范围内）", review["count"]),
@@ -782,6 +836,33 @@ mod tests {
     use crate::adapter::{
         Capabilities, HookCapability, HookDriver, HostAdapter, HostId, McpSupport, Selection,
     };
+
+    #[test]
+    fn recall_reports_only_verified_scalars() {
+        assert_eq!(recall_status(None)["state"], "unavailable");
+        for (capability, state) in [
+            (json!({}), "unsupported"),
+            (json!({"recall":{"v":9}}), "unsupported"),
+            (json!({"recall":{"v":1,"enabled":true}}), "unavailable"),
+            (
+                json!({"recall":{"v":1,"enabled":false,"configured":true}}),
+                "off",
+            ),
+            (
+                json!({"recall":{"v":1,"enabled":true,"configured":false}}),
+                "unconfigured",
+            ),
+            (
+                json!({"recall":{"v":1,"enabled":true,"configured":true,"sources":["CANARY"]}}),
+                "available",
+            ),
+        ] {
+            let report = recall_status(Some(&capability));
+            assert_eq!(report["state"], state);
+            assert_eq!(report.as_object().unwrap().len(), 4);
+            assert!(!report.to_string().contains("CANARY"));
+        }
+    }
 
     #[tokio::test]
     async fn workspace_selects_browsing_only_and_projection_omits_untrusted_fields() -> Result<()> {

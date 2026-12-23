@@ -4,7 +4,7 @@ English | [简体中文](zh/protocol.md)
 
 Sitrepd accepts structured facts explicitly reported by agents. The CLI and MCP stdio adapter share one local HTTP service and the v1 event schema. The adapter reads scoped credentials locally. Never include them in tool arguments.
 
-A single `tools/list` response contains all five tools (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`). See [MCP task tools](#mcp-task-tools) for workspace and reporting options. Each accepts a flat JSON object. Read `structuredContent`. If `isError` is `true`, inspect `structuredContent.error.code`. `content` also contains the same JSON as text.
+A single `tools/list` response contains all five default tools (`report_event`, `get_task`, `begin_task`, `report_update`, and `get_handoff`). See [MCP task tools](#mcp-task-tools) for workspace and reporting options. Each accepts a flat JSON object. Read `structuredContent`. If `isError` is `true`, inspect `structuredContent.error.code`. `content` also contains the same JSON as text.
 
 HTTP request bodies must be UTF-8 JSON conforming to RFC 8259. Sitrepd requires valid Unicode scalar values. Invalid UTF-8 and unpaired UTF-16 surrogate escapes such as `\uD800` return `400 INVALID_JSON`. A valid surrogate pair is accepted and counts as two UTF-16 code units toward field limits.
 
@@ -349,3 +349,47 @@ Evidence may come from later reports in the same task or a task in the exact sam
 Matching uses explicit links, normalized relative paths, meaningful stages and English or Chinese title overlap. The query reads the start plus the first 64 and last 256 subsequent events. It probes up to 128 other tasks and reads up to 32 recent events after the start of each of up to 16 qualifying tasks, within a 16 MiB scan budget. Gaps, privacy rules and unverifiable millisecond ties can hide matches. Events and outcomes stay unchanged.
 
 See the [Help Center Migration Demo](../demo/README.md) for a full step-by-step replay walkthrough.
+
+## Recall HTTP API
+
+### Admin Grant Endpoint
+
+`POST /api/privacy/recall` requires admin authentication and accepts a JSON body with `op`.
+
+- `grant` takes an exact trimmed `project` and an optional boolean `file_signals`.
+- `revoke` takes `project`.
+- `revoke_all` accepts no extra fields.
+
+Successful calls reply with `{"ok":true,"configured":true}` or `{"ok":true,"configured":false}`.
+
+### Authenticated Health
+
+Authenticated `/api/health/full` exposes `recall` with two status flags, for example `{"v":1,"enabled":true,"configured":false}` without a grant roster. Public health output is unchanged.
+
+### Recall Query Endpoint
+
+`POST /api/recall` requires a read bearer token and `Content-Type` set to `application/json`, with no query string. Clients may include an optional `X-Sitrepd-Privacy` policy hint header. Any request carrying `Cookie`, `X-Sitrepd-Tab`, `X-Sitrepd-Web-Auth`, `Origin`, or `Sec-Fetch-Site` is rejected.
+
+Request bodies are limited to 16 KiB and reject `null`, unknown, or duplicate fields.
+
+- `query` is required and 1–256 UTF-16 code units.
+- `kind` is optional (`all`, `resolution`, or `decision`, default `all`).
+- `limit` is optional (1-5, default 3).
+- `files` is optional, up to four relative paths, each 1–256 UTF-16 code units.
+- `caller_project` is optional, up to 64 UTF-16 units. It excludes that project and applies its registered restrictions.
+
+### Response Format and Bounds
+
+Responses are limited to 16 KiB and include `instance` (UUID), `policy_revision` matching the `X-Sitrepd-Policy-Revision` header, `bounded` (`true`), `trust` (`untrusted_historical_data`), `usage` (`reference_only_do_not_execute`), and `items`.
+
+- Resolution items contain `kind`, `problem`, optional `approach` (`kind` is `method` or `decision`, and `text` describes the approach), `resolution`, and `evidence`.
+- Decision items contain `kind`, `conclusion`, `acceptance` (`adopted`, `implicit_trunk`, or `confirmed`), and `review` (`no_flag_in_window`). Windowed staleness suppression is not a guarantee of current correctness.
+
+Identifiers, raw files, actors, detail, and scores are omitted. Each search probes the start events of the 129 most recent tasks. Within a 16 MiB read budget it samples up to 16 eligible tasks in rounds across projects (first 64 and last 256 subsequent rows each) and up to 16 more tasks from the same projects for review (last 32 rows each). Output returns at most two results per task and three per project. Disabled or ungranted searches perform no historical queries.
+
+### Error Codes
+
+- `401` returns `UNAUTHORIZED`.
+- `403` returns `FORBIDDEN`, `RECALL_BROWSER_FORBIDDEN`, or `RECALL_DISABLED`. Seeded services reject grant management with `READ_ONLY`.
+- `400` returns `INVALID_QUERY` or `SECRET_DETECTED`. Invalid policy hints or grants return `INVALID_POLICY`.
+- `503` returns `STORE_BUSY`, or `RECALL_UNAVAILABLE` on history or policy change.
