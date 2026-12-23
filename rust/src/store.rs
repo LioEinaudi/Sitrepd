@@ -9,6 +9,7 @@ use std::{collections::HashMap, path::Path, time::Duration};
 
 mod decision_reviews;
 mod history;
+pub(crate) mod recall;
 mod reminders;
 
 const SCHEMA: &str = "

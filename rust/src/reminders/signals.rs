@@ -113,7 +113,7 @@ pub(crate) fn tokens(field: &str) -> HashSet<String> {
     set
 }
 
-fn relative(path: &str) -> Option<String> {
+pub(crate) fn relative(path: &str) -> Option<String> {
     if unsafe_file(path)
         || path.contains(':')
         || path.chars().any(crate::security::terminal::control)
@@ -134,7 +134,7 @@ fn relative(path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-fn specific_stem(path: &str) -> Option<&str> {
+pub(crate) fn specific_stem(path: &str) -> Option<&str> {
     let name = path.rsplit('/').next()?;
     let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
     (!matches!(

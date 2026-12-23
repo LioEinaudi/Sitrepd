@@ -49,7 +49,7 @@ fn fast_loopback(socket: &tokio::net::TcpSocket) {
 pub(crate) struct InvalidResponse;
 
 // Distinguish a size violation (including chunked bodies) from an interrupted read.
-async fn bounded_json(mut body: Body, limit: usize) -> Result<Value> {
+async fn bounded_json(mut body: Body, limit: usize, recall: bool) -> Result<Value> {
     ensure!(body.size_hint().lower() <= limit as u64, InvalidResponse);
     let mut bytes = Vec::new();
     while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
@@ -58,7 +58,11 @@ async fn bounded_json(mut body: Body, limit: usize) -> Result<Value> {
             bytes.extend_from_slice(&chunk);
         }
     }
-    serde_json::from_slice(&bytes).context(InvalidResponse)
+    if recall {
+        crate::recall::decode(&bytes).context(InvalidResponse)
+    } else {
+        serde_json::from_slice(&bytes).context(InvalidResponse)
+    }
 }
 
 #[tokio::test]
@@ -67,13 +71,16 @@ async fn bounded_json_checks_declared_and_streamed_sizes() {
     assert_eq!(streamed.size_hint().lower(), 0);
     for body in [Body::from("[1]"), streamed] {
         assert!(
-            bounded_json(body, 2)
+            bounded_json(body, 2, false)
                 .await
                 .unwrap_err()
                 .is::<InvalidResponse>()
         );
     }
-    assert_eq!(bounded_json(Body::from("[1]"), 3).await.unwrap()[0], 1);
+    assert_eq!(
+        bounded_json(Body::from("[1]"), 3, false).await.unwrap()[0],
+        1
+    );
 }
 
 pub struct Connection {
@@ -116,15 +123,32 @@ impl Connection {
         // Reading a response can finish before Hyper's dispatcher grants
         // another send slot. Wait on this socket even after a valid proof.
         self.sender.ready().await?;
+        let recall = request.uri().path() == "/api/recall";
         let response = self.sender.send_request(request).await?;
         let status = response.status();
-        self.policy_revision = response
+        let mut revisions = response
             .headers()
-            .get("x-sitrepd-policy-revision")
-            .and_then(|h| h.to_str().ok()?.parse().ok());
+            .get_all("x-sitrepd-policy-revision")
+            .iter();
+        self.policy_revision = revisions.next().and_then(|h| {
+            let value = h.to_str().ok()?;
+            if recall && (revisions.next().is_some() || !value.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return None;
+            }
+            value.parse().ok()
+        });
         let body = Body::new(response.into_body());
-        if limit != usize::MAX && status.is_success() {
-            return Ok((status, bounded_json(body, limit).await?));
+        if recall || (limit != usize::MAX && status.is_success()) {
+            let data = bounded_json(body, limit, recall).await?;
+            if recall && status.is_success() {
+                ensure!(
+                    self.policy_revision.is_some()
+                        && data["policy_revision"].as_u64() == self.policy_revision,
+                    InvalidResponse
+                );
+            }
+            return Ok((status, data));
         }
         let bytes = to_bytes(body, limit).await?;
         Ok((status, serde_json::from_slice(&bytes)?))
@@ -195,6 +219,11 @@ impl Connection {
         let key = self.authenticate(endpoint, scope).await?;
         let request = if let Some(value) = body {
             let mut post = Request::post(path).header("content-type", "application/json");
+            if path == "/api/recall"
+                && let Some(p) = privacy
+            {
+                post = post.header("x-sitrepd-privacy", serde_json::to_string(p)?);
+            }
             if path == "/api/web-auth/approve" {
                 let read = Scope::Read.load(&endpoint.data_dir)?;
                 let code =

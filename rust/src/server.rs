@@ -34,7 +34,7 @@ use crate::{
     config::{self, Endpoint},
     daemon::{Registration, stale_seconds},
     protocol::{AppError, MAX_BYTES, MAX_SAFE, valid_id},
-    replay, session,
+    recall, replay, session,
     store::Store,
 };
 
@@ -57,7 +57,7 @@ struct Server {
     demo: bool,
     stop: Option<Arc<Notify>>,
     store: Arc<Mutex<Store>>,
-    advisories: tokio::sync::Semaphore,
+    advisories: Arc<tokio::sync::Semaphore>,
 }
 
 fn browser_route(path: &str) -> bool {
@@ -84,6 +84,27 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
         || (host != format!("127.0.0.1{suffix}") && host != format!("localhost{suffix}"))
     {
         return Err(AppError::new(403, "BAD_HOST", "仅允许本机访问"));
+    }
+    if req.uri().path() == "/api/recall" {
+        if req.uri().query().is_some() {
+            return Err(recall::invalid_query());
+        }
+        if [
+            "cookie",
+            "x-sitrepd-tab",
+            "x-sitrepd-web-auth",
+            "origin",
+            "sec-fetch-site",
+        ]
+        .iter()
+        .any(|key| headers.contains_key(*key))
+        {
+            return Err(AppError::new(
+                403,
+                "RECALL_BROWSER_FORBIDDEN",
+                "Recall requires a native client.",
+            ));
+        }
     }
     let origin = headers.get(header::ORIGIN);
     let site = headers.get("sec-fetch-site");
@@ -390,6 +411,48 @@ impl Server {
         Ok(revision_response(&body, Some(current)))
     }
 
+    async fn recall(&self, req: Request) -> Result<Response, AppError> {
+        self.require(req.headers(), &[Scope::Read])?;
+        if !self.recall_enabled || self.seeded {
+            return Err(privacy::recall_disabled());
+        }
+        let local = req
+            .headers()
+            .get("x-sitrepd-privacy")
+            .map(|h| Privacy::hint(h.to_str().map_err(|_| recall::invalid_query())?))
+            .transpose()?;
+        let body =
+            recall::decode(&json_bytes_body(req).await?).ok_or_else(recall::invalid_query)?;
+        self.keys.reject_credentials(&body)?;
+        let query = recall::Query::parse(&body)?;
+        let instance = self.health["instance"].clone();
+        let body = if !query.signals.viable() {
+            self.query(move |s| {
+                if !s.privacy.current() {
+                    return Err(privacy::recall_unavailable());
+                }
+                Ok(recall::response(&instance, s.policy_revision, vec![]))
+            })
+            .await?
+        } else {
+            let permit = self
+                .advisories
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| AppError::new(503, "STORE_BUSY", "Busy"))?;
+            let store = self.store.clone();
+            let dir = self.dir.clone();
+            tokio::task::spawn_blocking(move || {
+                // Keep the permit even if the requester disconnects.
+                let _permit = permit;
+                crate::store::recall::search(&store, &dir, &query, local.as_ref(), &instance)
+            })
+            .await
+            .map_err(|_| privacy::recall_unavailable())??
+        };
+        Ok(revision_response(&body, body["policy_revision"].as_u64()))
+    }
+
     fn proof(&self, url: &Url) -> Result<Response, AppError> {
         let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid proof request");
         let mut scope = None;
@@ -480,6 +543,9 @@ impl Server {
                         .query(move |s| s.report_with_policy(&body, hint.as_deref()))
                         .await?,
                 ));
+            }
+            if raw == "/api/recall" {
+                return self.recall(req).await;
             }
             self.require(req.headers(), &[Scope::Admin])?;
             if raw == "/api/privacy/recall" {
@@ -804,7 +870,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         demo,
         stop: daemon.then(|| stop.clone()),
         store: Arc::new(Mutex::new(store)),
-        advisories: tokio::sync::Semaphore::new(2),
+        advisories: Arc::new(tokio::sync::Semaphore::new(2)),
     });
     let task = tokio::spawn(listen(listener, server, stop.clone()));
     println!(

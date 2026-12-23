@@ -256,6 +256,35 @@ impl Client {
         Ok(data)
     }
 
+    /// Recall uses POST to keep the query out of URLs. It must never enter
+    /// the write retry, daemon bootstrap or outbox paths.
+    pub(crate) async fn recall(
+        &self,
+        body: &Value,
+        local: Option<&crate::security::privacy::Privacy>,
+    ) -> Result<Value, AppError> {
+        crate::recall::Query::parse(body)?;
+        let (status, data) = self
+            .send(Scope::Read, "/api/recall", Some(body), &mut false, local)
+            .await?;
+        if !status.is_success() {
+            return Err(recall_error(status, &data));
+        }
+        if status != hyper::StatusCode::OK
+            || self
+                .expected_instance()
+                .is_some_and(|i| data["instance"] != i)
+            || !crate::recall::valid_recall_response(&data, body)
+        {
+            return Err(AppError::new(
+                502,
+                "INVALID_RESPONSE",
+                "Invalid recall response",
+            ));
+        }
+        Ok(data)
+    }
+
     pub async fn report(&self, event: &Value) -> Result<Value, AppError> {
         let seq = event["base_version"].as_u64().unwrap_or_default() + 1;
         let mut receipt = self
@@ -307,7 +336,8 @@ impl Client {
                 );
             }
             let reviews = path.starts_with("/api/decision-reviews/");
-            if reviews || path.starts_with("/api/reminders/") {
+            let recall = path == "/api/recall";
+            if reviews || recall || path.starts_with("/api/reminders/") {
                 connection.response_limit =
                     connection.response_limit.min(crate::protocol::MAX_BYTES);
             }
@@ -334,8 +364,8 @@ impl Client {
             )),
             Ok(Err(e)) if e.is::<AppError>() => Err(e.downcast::<AppError>().unwrap()),
             Ok(Err(e))
-                if self.response_limit != usize::MAX
-                    && body.is_none()
+                if (path == "/api/recall"
+                    || (self.response_limit != usize::MAX && body.is_none()))
                     && *dispatched
                     && e.is::<crate::transport::InvalidResponse>() =>
             {
@@ -427,6 +457,33 @@ impl Client {
 fn only(v: &Value, keys: &[&str]) -> bool {
     v.as_object()
         .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
+}
+
+// An error is not an alternative channel for unreviewed historical prose.
+fn recall_error(status: hyper::StatusCode, data: &Value) -> AppError {
+    let invalid = || AppError::new(502, "INVALID_RESPONSE", "Invalid recall response");
+    let error = &data["error"];
+    if !only(data, &["error"])
+        || !only(error, &["code", "message"])
+        || !error["message"].is_string()
+    {
+        return invalid();
+    }
+    let code = error["code"].as_str().unwrap_or_default();
+    let message = match (status.as_u16(), code) {
+        (400, "INVALID_QUERY") => return crate::recall::invalid_query(),
+        (400, "SECRET_DETECTED") => "Recall input contains restricted material.",
+        (400, "INVALID_POLICY") => "Invalid workspace privacy policy.",
+        (401, "UNAUTHORIZED") | (403, "FORBIDDEN" | "RECALL_BROWSER_FORBIDDEN") => {
+            "Recall access denied."
+        }
+        (403, "RECALL_DISABLED") => return crate::security::privacy::recall_disabled(),
+        (503, "RECALL_UNAVAILABLE") => return crate::security::privacy::recall_unavailable(),
+        (503, "STORE_BUSY") => "Service busy. Retry later.",
+        (500, "INTERNAL_ERROR") => "Recall failed.",
+        _ => return invalid(),
+    };
+    AppError::new(status.as_u16(), code, message)
 }
 
 fn valid_reviews(data: &Value, task: &str, version: u64, expected: Option<&str>) -> bool {
@@ -661,6 +718,92 @@ fn server_errors_cannot_claim_local_delivery_phases() {
         assert_eq!(error.code, "INVALID_RESPONSE");
         assert_eq!(DeliveryOutcome::failure(&error), DeliveryOutcome::Rejected);
     }
+}
+
+#[tokio::test]
+async fn recall_forwards_policy_and_rejects_unbound_or_oversized_projections() -> anyhow::Result<()>
+{
+    use crate::security::{auth, privacy::Privacy};
+    use axum::{
+        Router,
+        extract::Query,
+        http::{HeaderMap, Method, Response, Uri},
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    let temp = tempfile::tempdir()?;
+    let data_dir = temp.path().join("data");
+    auth::prepare_dir(&data_dir)?;
+    let key = auth::random();
+    auth::write_private(&data_dir.join("read.token"), key.as_bytes())?;
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = socket.local_addr()?.port();
+    assert_ne!(port, 4317);
+    let app = Router::new().fallback(
+        move |method: Method,
+              uri: Uri,
+              headers: HeaderMap,
+              Query(params): Query<HashMap<String, String>>,
+              body: String| async move {
+            if uri.path() == "/api/auth/proof" {
+                assert_eq!(params["scope"], "read");
+                let proof = auth::proof(&key, Scope::Read, &params["nonce"], port);
+                return Response::new(json!({"proof": proof}).to_string());
+            }
+            assert_eq!(method, Method::POST);
+            assert_eq!(uri, "/api/recall");
+            assert_eq!(headers["authorization"], format!("Bearer {key}"));
+            assert_eq!(
+                headers["x-sitrepd-privacy"],
+                r#"{"policy":"strict","allow_files":false}"#
+            );
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let instance = json!(uuid::Uuid::new_v4().to_string());
+            let mut result = crate::recall::response(&instance, 2, vec![]).to_string();
+            let mut response = Response::builder();
+            if body["query"] != "header missing" {
+                response = response.header("x-sitrepd-policy-revision", "2");
+            }
+            match body["query"].as_str().unwrap() {
+                "header mismatch" => {
+                    result = crate::recall::response(&instance, 1, vec![]).to_string()
+                }
+                "header repeated" => response = response.header("x-sitrepd-policy-revision", "3"),
+                "duplicate field" => result.insert_str(1, r#""items":null,"#),
+                "unexpected field" => result.insert_str(1, r#""project":"private","#),
+                "size exceeded" => result.push_str(&" ".repeat(crate::protocol::MAX_BYTES)),
+                _ => {}
+            }
+            response.body(result).unwrap()
+        },
+    );
+    let peer = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let client = Client::new(Endpoint { port, data_dir }, true);
+    let privacy = Privacy::hint(r#"{"policy":"strict","allow_files":false}"#)?;
+    client
+        .recall(&json!({"query":"queue latency"}), Some(&privacy))
+        .await?;
+    for query in [
+        "header missing",
+        "header mismatch",
+        "header repeated",
+        "duplicate field",
+        "unexpected field",
+        "size exceeded",
+    ] {
+        let error = client
+            .recall(&json!({"query":query}), Some(&privacy))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (502, "INVALID_RESPONSE"),
+            "{query}"
+        );
+    }
+    peer.abort();
+    Ok(())
 }
 
 // Match the reference client's public projection. Never forward extra server

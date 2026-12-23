@@ -41,6 +41,97 @@ impl Targets {
             .collect()
     }
 
+    pub(crate) fn receipt(&self, index: usize) -> &Value {
+        &self.task[index].event
+    }
+
+    /// Only follow parent edges proved by the screened graph. Missing,
+    /// dropped and over-depth paths cannot identify a winning approach.
+    pub(crate) fn chain(&self, index: usize) -> Option<&[usize]> {
+        let node = &self.task[index];
+        (node.complete && node.event["outcome"] != "dropped").then_some(node.ancestors.as_slice())
+    }
+
+    pub(crate) fn closures(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.task
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| Some((i, n.closed?)))
+    }
+
+    pub(crate) fn choices(&self) -> impl Iterator<Item = usize> {
+        self.decisions.iter().map(|d| d.decision)
+    }
+
+    /// Recall needs the original choice and a verifiable acceptance basis.
+    /// A head-only choice cannot be reviewed through a physical gap.
+    pub(crate) fn acceptance(&self, index: usize) -> Option<&'static str> {
+        let d = self.decisions.iter().find(|d| d.decision == index)?;
+        let decision = &self.task[index];
+        let accepted = &self.task[d.accepted];
+        if decision.early || !decision.complete || !accepted.complete {
+            return None;
+        }
+        if accepted.kind() == "resolve"
+            && !self.task.iter().any(|p| {
+                p.complete && p.closed == Some(d.accepted) && p.event["outcome"] != "dropped"
+            })
+        {
+            return None;
+        }
+        Some(if decision.event["outcome"] == "adopted" {
+            "adopted"
+        } else if d.accepted == index {
+            "implicit_trunk"
+        } else {
+            "confirmed"
+        })
+    }
+
+    /// In recall, an already-running sibling can also contain later evidence.
+    /// The evidence matcher compares its receipts to the acceptance point.
+    pub(crate) fn unflagged<'a>(
+        &self,
+        index: usize,
+        siblings: impl Iterator<Item = &'a Self>,
+    ) -> bool {
+        let Some(d) = self.decisions.iter().find(|d| d.decision == index) else {
+            return false;
+        };
+        let accepted = self.receipt(d.accepted);
+        let incomplete = |node: &Node| {
+            !node.complete
+                && node.event["outcome"] != "dropped"
+                && matches!(node.kind(), "decision" | "problem" | "progress" | "resolve")
+        };
+        if self.task[d.accepted + 1..].iter().any(incomplete)
+            || evidence::find(&self.task, d, &self.task, false).is_some()
+        {
+            return false;
+        }
+        let start = self.receipt(0);
+        for source in siblings {
+            let other = source.receipt(0);
+            if other["project"] != start["project"] || other["task_id"] == start["task_id"] {
+                continue;
+            }
+            if source.task[0].early
+                && source
+                    .task
+                    .last()
+                    .is_some_and(|e| !later(accepted, &e.event))
+                || source
+                    .task
+                    .iter()
+                    .any(|e| incomplete(e) && later(&e.event, accepted))
+                || evidence::find(&self.task, d, &source.task, true).is_some()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn evaluate(self, sources: Vec<Vec<Value>>) -> Vec<Value> {
         let sources: Vec<_> = sources
             .into_iter()
