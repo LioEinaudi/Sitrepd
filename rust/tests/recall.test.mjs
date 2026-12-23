@@ -155,11 +155,16 @@ test('daemon opt-in is explicit and grants are private, idempotent and database-
   const stored = JSON.parse(await readFile(privateFile, 'utf8'));
   assert.deepEqual(stored.recall.sources[project], { file_signals: true });
   assert.equal(stored.recall.database_id.slice(0, 32), full.database_id);
+  await cli('privacy', 'recall', 'grant', '--project', 'Other');
   await cli('restart');
-  assert.equal((await doctor()).state, 'off');
+  assert.deepEqual(await doctor(), { state: 'off', server_enabled: false, sources_configured: true, mcp_env_opt_in: false });
   await cli('privacy', 'recall', 'revoke', '--project', project);
+  assert.deepEqual(JSON.parse(await readFile(privateFile, 'utf8')).recall.sources, { Other: { file_signals: false } });
   await cli('privacy', 'recall', 'revoke-all');
+  assert.equal(JSON.parse(await readFile(privateFile, 'utf8')).recall, undefined);
+  assert.equal((await doctor()).sources_configured, false);
   await cli('restart', '--enable-recall');
+  assert.deepEqual(await doctor(), { state: 'unconfigured', server_enabled: true, sources_configured: false, mcp_env_opt_in: false });
   await cli('privacy', 'recall', 'grant', '--project', project);
   await cli('down');
   await rename(join(data, 'sitrepd.sqlite'), join(data, 'previous.sqlite'));
@@ -170,6 +175,32 @@ test('daemon opt-in is explicit and grants are private, idempotent and database-
   for (const term of ['test', query]) {
     await error(api('recall', 'read', { query: term }), 503, 'RECALL_UNAVAILABLE');
   }
+});
+
+test('CLI revocation immediately removes only the requested sources and advances the policy revision', async t => {
+  const { cli, search, writer } = await fixture(t);
+  const first = 'Bound retry queue depth';
+  const second = 'Batch retry queue reads';
+  for (const [task, name, text] of [['one', project, first], ['two', 'Other', second]]) {
+    const write = await writer(task, name);
+    await write('decision', 'choice', { text });
+    await cli('privacy', 'recall', 'grant', '--project', name);
+  }
+  const before = await search();
+  assert.deepEqual(before.items.map(item => item.conclusion).sort(), [second, first]);
+  const revoke = () => cli('privacy', 'recall', 'revoke', '--project', project);
+  await revoke();
+  const after = await search();
+  assert.deepEqual(after.items.map(item => item.conclusion), [second]);
+  assert.equal(after.policy_revision, before.policy_revision + 1);
+  await revoke();
+  assert.deepEqual(await search(), after);
+  await cli('privacy', 'recall', 'revoke-all');
+  const cleared = await search();
+  assert.deepEqual(cleared.items, []);
+  assert.equal(cleared.policy_revision, after.policy_revision + 1);
+  await cli('privacy', 'recall', 'revoke-all');
+  assert.deepEqual(await search(), cleared);
 });
 
 test('seeded services cannot grant or search', async t => {
