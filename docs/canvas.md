@@ -23,6 +23,18 @@ Live updates follow the latest visible card until you navigate elsewhere. If you
 | **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight issues, methods and decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
 
+## Featured and All
+
+Press `Ctrl+B` or `⌘B` to open **Projects & tasks**. **Featured** initially shows up to five items. Each project counts once, including all its tasks. Each standalone task also counts once. Automatic selection gives priority to waiting tasks, then running tasks, then finished tasks. Recent updates break ties. A project takes the rank of its highest-priority task.
+
+In **All**, set **Featured limit** from 1 to 20. Pin a project or standalone task in **All** or in search results to switch to manual selection. Only pinned items appear in **Featured**, with the newest pins taking priority. Raising the limit brings back pins marked **Over limit**. Temporarily unavailable items keep their pins without taking up space.
+
+Unpin directly in **Featured**. Removing the last pin leaves the list empty. **Restore automatic selection** clears your pins and keeps your limit.
+
+Search covers all project names, task IDs, goals and actors. Clear the search to return to your view. If the open project or task is outside **Featured**, choose **Show current in All** to locate it without moving the canvas.
+
+The `sitrepd:featured-trees` entry in `localStorage` holds only the version, limit and SHA-256 fingerprints of pins. The browser includes each standalone task’s start time when computing its fingerprint so a reused ID won’t inherit a pin. Preferences sync across same-origin tabs. If saving fails, changes apply only to the current page.
+
 ## Compact and Full Views
 
 L2 opens in **Compact**. The canvas builds the full tree and resolves relationships before grouping details. Each group needs at least three consecutive eligible reports in the same stage from the same actor and sub-agent. Each of these patterns forms its own group.

@@ -2,16 +2,27 @@ import { createTimeline, initialState, pause, play, seek, step, transitionAt, ty
 import { dismiss, mountReplay, unmountReplay, renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
 import { t } from './i18n.js';
 import { setupPairing } from './pairing.js';
-import { seen, setupLanguage } from './preferences.js';
+import { MAX_PINS, MAX_TREES, seen, setupFeaturedTrees, setupLanguage, type FeaturedTrees } from './preferences.js';
+import { projectSidebar, type SidebarTree, type SidebarView } from './sidebar.js';
 import { el, icon, button, time, statuses, type Detail, type Summary } from './ui.js';
 
 type Index = { tasks: Summary[]; stale_seconds: number; server_time: number; demo: boolean; instance: string };
 const nav = document.querySelector('nav')!;
 const query = document.querySelector<HTMLInputElement>('#query')!;
+const viewFeatured = document.getElementById('view-featured')!;
+const viewAll = document.getElementById('view-all')!;
+const showCurrent = document.getElementById('show-current')!;
+const searchingAll = document.getElementById('searching-all')!;
+const settings = document.getElementById('featured-settings')!;
+const limit = document.querySelector<HTMLSelectElement>('#featured-limit')!;
+const selectionStatus = document.getElementById('featured-status')!;
+const automatic = document.getElementById('featured-auto')!;
 const offline = document.getElementById('offline')!;
 const connection = document.getElementById('connection')!;
 const collapsed = new Set<string>();
-let tasks: Summary[] = [];
+let view: SidebarView = 'featured';
+let featured: FeaturedTrees;
+let tasks: readonly Summary[] = [];
 let selected = new URLSearchParams(location.search).get('task') ?? '';
 let project = new URLSearchParams(location.search).get('project') ?? '';
 let current: Detail | undefined;
@@ -195,7 +206,7 @@ document.addEventListener('visibilitychange', () => {
 document.addEventListener('keydown', event => {
   if (!replay || event.isComposing || event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey ||
       event.altKey || event.shiftKey || document.querySelector('dialog[open]') ||
-      (event.target as Element).closest('input,textarea,select,[contenteditable]')) return;
+      (event.target as Element).closest('#sidebar,input,textarea,select,[contenteditable]')) return;
   if (event.key === ' ' && !(event.target as Element).closest('button')) replay.toggle();
   else if (event.key === ',' || event.key === '.') replay.advance(event.key === ',' ? -1 : 1);
   else return;
@@ -239,11 +250,11 @@ function openProject(name: string) {
   timer = window.setTimeout(poll, 2000);
 }
 
-function taskRow(row: Summary) {
+function taskRow(row: Summary, badge?: HTMLElement | false) {
   const count = row.version - seen(current?.task_id === row.task_id ? current : row);
   const status = row.status === 'waiting' ? t('待处理', 'Waiting') : statuses[row.status];
   const task = button('task', row.task_id + ' ' + row.goal, () => openTask(row.task_id),
-    el('span', 'goal', row.goal),
+    el('span', 'goal', badge, row.goal),
     el('span', 'line task-info', el('span', 'mono', row.task_id), el('span', row.status, status),
       time(row.updated_at), count > 0 && el('span', 'unread', String(count))));
   task.dataset.taskId = row.task_id;
@@ -252,44 +263,123 @@ function taskRow(row: Summary) {
   return task;
 }
 
-function renderNav() {
+function pinButton({ rows: [row], fingerprint, pinned }: SidebarTree) {
+  const target = row.project ? t('项目 ', 'project ') + row.project : t('独立任务 ', 'standalone task ') + row.task_id;
+  const label = (pinned ? t('取消固定', 'Unpin ') : t('固定', 'Pin ')) + target;
+  const pin = button('tree-pin', label, () => preferences.setPinned(fingerprint, !pinned), icon('pin'));
+  pin.dataset.pin = fingerprint;
+  pin.setAttribute('aria-pressed', String(pinned));
+  pin.disabled = !pinned && featured.pins?.length === MAX_PINS;
+  pin.title = pin.disabled ? t('已达到固定项上限', 'Pin capacity reached') : label;
+  return pin;
+}
+
+function featuredStatus(shown: number, overflow: number) {
+  if (featured.pins === null) return t('自动精选', 'Automatic selection');
+  if (!shown) return t('暂无固定项', 'No pinned items');
+  if (overflow) return t(`显示 ${shown} 项 · 另有 ${overflow} 项超出上限`, `${shown} shown · ${overflow} over limit`);
+  return t(`已固定 ${shown} 项`, `${shown} pinned`);
+}
+
+function switchView(next: SidebarView) {
+  view = next;
+  nav.scrollTop = 0;
+  document.getElementById('sidebar')!.scrollTop = 0;
+  renderNav();
+}
+
+function replaceRows(content: DocumentFragment, focus: Element | null) {
   const scroll = nav.scrollTop;
-  const term = query.value.toLowerCase().trim();
-  const groups = new Map<string, Summary[]>();
-  const standalone: Summary[] = [];
-  for (const row of tasks) {
-    const name = row.project ?? '';
-    if (![name, row.task_id, row.actor, row.goal].some(s => s.toLowerCase().includes(term))) continue;
-    if (!name) standalone.push(row);
-    else {
-      if (!groups.has(name)) groups.set(name, []);
-      groups.get(name)!.push(row);
-    }
+  const replacing = focus instanceof HTMLButtonElement && nav.contains(focus);
+  const pinIndex = replacing ? [...nav.querySelectorAll('.tree-pin')].indexOf(focus) : -1;
+  nav.replaceChildren(content);
+  nav.scrollTop = scroll;
+  if (!replacing) return;
+
+  // A quick unpin can remove the focused row. Continue at its neighbor.
+  const buttons = [...nav.querySelectorAll<HTMLButtonElement>('button:enabled')];
+  const same = buttons.find(b => b.className === focus.className &&
+    b.dataset.taskId === focus.dataset.taskId && b.dataset.project === focus.dataset.project &&
+    b.dataset.pin === focus.dataset.pin);
+  const pins = buttons.filter(b => b.classList.contains('tree-pin'));
+  const neighbor = pinIndex >= 0 ? pins[Math.min(pinIndex, pins.length - 1)] : undefined;
+  (same ?? neighbor ?? (view === 'all' ? viewAll : viewFeatured)).focus();
+}
+
+function renderNav() {
+  const locked = pairing.locked();
+  const all = view === 'all';
+  const focus = document.activeElement;
+  viewFeatured.setAttribute('aria-pressed', String(!all));
+  viewAll.setAttribute('aria-pressed', String(all));
+  settings.hidden = locked || !all;
+  if (locked) {
+    nav.replaceChildren();
+    viewFeatured.querySelector('.count')!.textContent = viewAll.querySelector('.count')!.textContent = '';
+    selectionStatus.textContent = showCurrent.textContent = limit.value = '';
+    searchingAll.hidden = showCurrent.hidden = automatic.hidden = true;
+    return;
   }
+
+  const { trees, featuredCount, totalCount, overflowCount, searchingAll: searching, activeOutside } =
+    projectSidebar(tasks, featured, view, query.value, selected, project);
+  viewFeatured.querySelector('.count')!.textContent = String(featuredCount);
+  viewAll.querySelector('.count')!.textContent = String(totalCount);
+  searchingAll.hidden = !searching;
+  showCurrent.hidden = !activeOutside;
+  showCurrent.textContent = activeOutside ? t('在全部中定位当前项', 'Show current in All') : '';
+  limit.value = String(featured.maxTrees);
+  automatic.hidden = featured.pins === null;
+  const message = featuredStatus(featuredCount, overflowCount);
+  if (selectionStatus.textContent !== message) selectionStatus.textContent = message;
+  if (focus === automatic && automatic.hidden) limit.focus();
+  else if (focus === showCurrent && showCurrent.hidden) viewFeatured.focus();
+
+  const filtering = !!query.value.trim();
+  const showPins = all || filtering || featured.pins !== null;
   const content = document.createDocumentFragment();
-  for (const [name, rows] of groups) {
-    const list = el('div', 'task-list', ...rows.map(taskRow));
-    list.hidden = collapsed.has(name) && !term;
+  const standalone: HTMLElement[] = [];
+  for (const tree of trees) {
+    const { rows, overLimit } = tree;
+    const name = rows[0].project;
+    const badge = overLimit && el('span', 'over-limit', t('超出上限', 'Over limit'));
+    const pin = showPins && pinButton(tree);
+    if (!name) {
+      standalone.push(el('div', 'line standalone-row', taskRow(rows[0], badge), pin));
+      continue;
+    }
+    const list = el('div', 'task-list', ...rows.map(row => taskRow(row)));
+    list.hidden = collapsed.has(name) && !filtering;
     const toggle = button('project-toggle', t('展开或收起 ', 'Expand or collapse ') + name, () => {
       list.hidden = !list.hidden;
-      if (list.hidden) collapsed.add(name);
-      else collapsed.delete(name);
+      if (!filtering) {
+        if (list.hidden) collapsed.add(name);
+        else collapsed.delete(name);
+      }
       toggle.setAttribute('aria-expanded', String(!list.hidden));
     }, icon('down'));
+    toggle.dataset.project = name;
     toggle.setAttribute('aria-expanded', String(!list.hidden));
     const title = button('project-title', name, () => openProject(name), icon('branch'),
       el('b', '', name), el('span', 'count', String(rows.length)));
     title.title = t('打开任务树 · ', 'Open task map · ') + name;
     title.dataset.project = name;
     title.setAttribute('aria-current', String(name === project && !selected));
-    content.append(el('section', 'group', el('div', 'line project-row', toggle, title), list));
+    content.append(el('section', 'group', el('div', 'line project-row', toggle, title, badge, pin), list));
   }
   if (standalone.length) content.append(el('section', 'group standalone',
     el('h2', 'line', t('独立任务', 'Standalone'), el('span', 'count', String(standalone.length))),
-    ...standalone.map(taskRow)));
-  if (!content.childNodes.length) content.append(el('p', 'empty-group', term ? t('没有匹配任务', 'No matching tasks') : t('暂无任务', 'No tasks')));
-  nav.replaceChildren(content);
-  nav.scrollTop = scroll;
+    ...standalone));
+  if (!trees.length) {
+    if (!filtering && !all && featured.pins !== null) {
+      const browse = t('浏览全部', 'Browse all');
+      const restore = automatic.textContent!;
+      content.append(el('div', 'empty-group', el('p', '', message),
+        button('browse-all', browse, () => switchView('all'), browse),
+        button('restore-auto', restore, () => preferences.restore(), restore)));
+    } else content.append(el('p', 'empty-group', filtering ? t('没有匹配任务', 'No matching tasks') : t('暂无任务', 'No tasks')));
+  }
+  replaceRows(content, focus);
 }
 
 function checkSilence() {
@@ -399,9 +489,9 @@ async function poll() {
       instance = index.instance;
       current = { ...data, instance, events: [...(previous?.events ?? []), ...data.events] };
       // A report can arrive between the list and detail reads.
-      Object.assign(summary, {
-        actor: data.actor, status: data.status, updated_at: data.updated_at, version: data.version,
-      });
+      tasks = tasks.map(row => row === summary ? {
+        ...row, actor: data.actor, status: data.status, updated_at: data.updated_at, version: data.version,
+      } : row);
       if (replay) replay.arrivals(current.version);
       else renderBoard(current, render, !previous);
       changed = true;
@@ -433,11 +523,30 @@ const pairing = setupPairing(() => {
   instance = '';
   collapsed.clear();
   query.value = '';
-  nav.replaceChildren();
+  view = 'featured';
+  renderNav();
   document.getElementById('demo')!.hidden = true;
   showEmpty(true);
   connected(true);
 }, poll);
+
+for (let n = 1; n <= MAX_TREES; n++) limit.add(new Option(String(n)));
+const preferences = setupFeaturedTrees(value => {
+  featured = value;
+  renderNav();
+});
+viewFeatured.onclick = () => switchView('featured');
+viewAll.onclick = () => switchView('all');
+limit.onchange = () => preferences.setLimit(Number(limit.value));
+automatic.onclick = preferences.restore;
+showCurrent.onclick = () => {
+  const active = tasks.find(row => row.task_id === selected);
+  collapsed.delete(active ? active.project ?? '' : project);
+  switchView('all');
+  const row = nav.querySelector<HTMLElement>('[aria-current=true]');
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: 'nearest' });
+};
 
 const relocalize = setupBoard(render, () => openProject(project), startReplay);
 setupLanguage(() => {
