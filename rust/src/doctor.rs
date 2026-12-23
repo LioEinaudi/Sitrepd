@@ -779,6 +779,7 @@ mod tests {
             server_time: Some(now),
             stale_seconds: Some(17),
             instance: None,
+            policy_revision: None,
         }
     }
 

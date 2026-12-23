@@ -175,7 +175,7 @@ fn intent_commands(client: &Client, root: &Path, id: &str, intents: &[&str]) -> 
         .collect()
 }
 
-fn handoff(
+async fn handoff(
     action: &str,
     client: &Client,
     root: &Path,
@@ -192,7 +192,7 @@ fn handoff(
         out["reporting_hint"] = resume::REPORTING_HINT.into();
     }
     let id = id.to_owned();
-    let brief = commands::handoff_value(
+    let mut brief = commands::handoff_value(
         client,
         task,
         false,
@@ -200,6 +200,12 @@ fn handoff(
         Mode::Compact(5),
         Some(actor),
     )?;
+    if matches!(
+        action,
+        "created" | "resumed" | "duplicate" | "parallel" | "follow-up" | "waiting"
+    ) {
+        commands::enrich_handoff(client, &mut brief, Some(root)).await;
+    }
     if let Some(command) = brief["handoff_command"].as_str() {
         out["commands"] = json!([command]);
     } else if bound {
@@ -382,6 +388,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                 return Ok(out);
             }
             Decision::Handoff(action) => {
+                drop(lock);
                 return handoff(
                     action,
                     client,
@@ -389,7 +396,8 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                     current,
                     true,
                     event["actor"].as_str().context("Missing actor")?,
-                );
+                )
+                .await;
             }
             Decision::Create => {}
         }
@@ -499,6 +507,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
             _ => "created",
         }
     };
+    drop(lock);
     let mut out = handoff(
         action,
         client,
@@ -506,7 +515,8 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
         task,
         bind,
         event["actor"].as_str().context("Missing actor")?,
-    )?;
+    )
+    .await?;
     if previous != Some(&id) {
         out["previous_task_id"] = json!(previous);
     }

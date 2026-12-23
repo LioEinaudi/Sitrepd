@@ -78,6 +78,7 @@ async fn bounded_json_checks_declared_and_streamed_sizes() {
 
 pub struct Connection {
     pub response_limit: usize,
+    pub policy_revision: Option<u64>,
     port: u16,
     host: String,
     sender: SendRequest<Body>,
@@ -108,6 +109,7 @@ impl Connection {
             host,
             sender,
             response_limit: usize::MAX,
+            policy_revision: None,
         }))
     }
     async fn send(&mut self, request: Request<Body>, limit: usize) -> Result<(StatusCode, Value)> {
@@ -116,6 +118,10 @@ impl Connection {
         self.sender.ready().await?;
         let response = self.sender.send_request(request).await?;
         let status = response.status();
+        self.policy_revision = response
+            .headers()
+            .get("x-sitrepd-policy-revision")
+            .and_then(|h| h.to_str().ok()?.parse().ok());
         let body = Body::new(response.into_body());
         if limit != usize::MAX && status.is_success() {
             return Ok((status, bounded_json(body, limit).await?));
@@ -171,7 +177,8 @@ impl Connection {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(StatusCode, Value)> {
-        self.exchange(endpoint, scope, path, body, &mut false).await
+        self.exchange(endpoint, scope, path, body, &mut false, None)
+            .await
     }
 
     // Keep the phase outside the timed future. Cancellation after dispatch
@@ -183,6 +190,7 @@ impl Connection {
         path: &str,
         body: Option<&Value>,
         dispatched: &mut bool,
+        privacy: Option<&crate::security::privacy::Privacy>,
     ) -> Result<(StatusCode, Value)> {
         let key = self.authenticate(endpoint, scope).await?;
         let request = if let Some(value) = body {
@@ -200,8 +208,11 @@ impl Connection {
                 .header("authorization", format!("Bearer {key}"))
                 .body(Body::from(value.to_string()))?
         } else {
-            Request::get(path)
-                .header("host", &self.host)
+            let mut get = Request::get(path);
+            if let Some(p) = privacy {
+                get = get.header("x-sitrepd-privacy", serde_json::to_string(p)?);
+            }
+            get.header("host", &self.host)
                 .header("authorization", format!("Bearer {key}"))
                 .body(Body::empty())?
         };
@@ -246,6 +257,7 @@ async fn next_request_waits_for_the_same_http1_dispatcher() -> Result<()> {
     let first = sender.send_request(Request::get("/first").body(Body::empty())?);
     let mut connection = Connection {
         response_limit: usize::MAX,
+        policy_revision: None,
         sender,
         host: "localhost".into(),
         port: 80,

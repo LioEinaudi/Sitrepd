@@ -15,7 +15,7 @@ use crate::{
     args::Args,
     client::{Client, DeliveryOutcome},
     config::{Endpoint, absolute},
-    daemon,
+    daemon, project,
     protocol::{AppError, MAX_SAFE, assert_main_control, parse_event, valid_id, valid_text},
     resume::{self, Mode},
     security::terminal::{control, terminal},
@@ -791,6 +791,33 @@ pub(crate) fn handoff_value(
     Ok(brief)
 }
 
+/// History from a different task is optional, even after a successful start.
+/// Keep the finalized brief if the service or workspace policy changes.
+pub(crate) async fn enrich_handoff(client: &Client, brief: &mut Value, root: Option<&Path>) {
+    if brief["mode"] != "compact" || !brief["project"].is_string() {
+        return;
+    }
+    let privacy = || {
+        root.map(project::export_privacy)
+            .transpose()
+            .map(Option::flatten)
+    };
+    let (Some(id), Some(version), Ok(local)) = (
+        brief["task_id"].as_str(),
+        brief["version"].as_u64(),
+        privacy(),
+    ) else {
+        return;
+    };
+    if let Ok(response) = client.reminders(id, version, None, local.as_ref()).await
+        && let Some(items) = response["items"].as_array()
+        && !items.is_empty()
+        && privacy().is_ok_and(|current| current == local)
+    {
+        resume::append_project_dead_ends(brief, items);
+    }
+}
+
 async fn handoff(command: &str, args: &[String]) -> Result<()> {
     let rebind = command == "use";
     let opts = Args::parse(
@@ -873,7 +900,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         .or_else(|| (compact && from_binding).then_some("."))
         .map(|p| absolute(Path::new(p)))
         .transpose()?;
-    let brief = handoff_value(
+    let mut brief = handoff_value(
         &client,
         task,
         from_binding,
@@ -881,6 +908,7 @@ async fn handoff(command: &str, args: &[String]) -> Result<()> {
         mode,
         opts.get("actor"),
     )?;
+    enrich_handoff(&client, &mut brief, Some(&root)).await;
     if as_json {
         println!("{brief}");
     } else {

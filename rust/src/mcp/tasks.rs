@@ -132,14 +132,16 @@ async fn handoff(client: &Client, args: &Value) -> Result<Value> {
     let target = Target::resolve(client, args, invalid_query)?;
     client.require_online().await?;
     let task = client.get(&target.id, None).await?;
-    commands::handoff_value(
+    let mut brief = commands::handoff_value(
         client,
         task,
         target.binding.is_some(),
         target.root.as_deref(),
         mode,
         args["actor"].as_str(),
-    )
+    )?;
+    commands::enrich_handoff(client, &mut brief, target.root.as_deref()).await;
+    Ok(brief)
 }
 
 // Validate with stand-ins before an opted-in write can start the service.

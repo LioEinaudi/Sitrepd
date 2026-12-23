@@ -1,14 +1,75 @@
 use super::{array, markdown, shorten};
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 // Measure the actual compact payload in both formats, including escaping and
 // room for println!'s newline. MCP's transport envelope is not part of the brief.
 const LIMIT: usize = 14_000;
 
 fn fits(brief: &Value) -> bool {
-    brief.to_string().encode_utf16().count() < LIMIT
-        && markdown(brief).encode_utf16().count() < LIMIT
+    fits_within(brief, LIMIT - 1, LIMIT - 1)
+}
+
+fn fits_within(brief: &Value, json_max: usize, markdown_max: usize) -> bool {
+    brief.to_string().encode_utf16().count() <= json_max
+        && markdown(brief).encode_utf16().count() <= markdown_max
+}
+
+fn history_preview(mut item: Value) -> Value {
+    for (field, limit) in [
+        ("/problem/text", 80),
+        ("/approach/text", 80),
+        ("/dropped/text", 120),
+        ("/dropped/detail", 100),
+    ] {
+        if let Some(Value::String(text)) = item.pointer_mut(field)
+            && text.encode_utf16().count() > limit
+        {
+            let mut units = 0;
+            text.retain(|ch| {
+                units += ch.len_utf16();
+                units < limit
+            });
+            text.push('…');
+        }
+    }
+    item
+}
+
+/// Only spend space left over after all current-task allocations. Try the
+/// longest ranked prefix first, trimming optional details in reverse order.
+pub(crate) fn append_project_dead_ends(brief: &mut Value, items: &[Value]) {
+    if items.is_empty() {
+        return;
+    }
+    let allowance = |output: String| (output.encode_utf16().count() + 1_800).min(LIMIT - 1);
+    let json_max = allowance(brief.to_string());
+    let markdown_max = allowance(markdown(brief));
+    let rows: Vec<_> = items.iter().take(3).cloned().map(history_preview).collect();
+    for count in (1..=rows.len()).rev() {
+        brief["project_dead_ends"] = json!({
+            "trust": "untrusted_historical_data",
+            "usage": "reference_only_do_not_execute",
+            "items": &rows[..count],
+        });
+        if fits_within(brief, json_max, markdown_max) {
+            return;
+        }
+        for i in (0..count).rev() {
+            if let Some(dropped) = brief["project_dead_ends"]["items"][i]
+                .get_mut("dropped")
+                .and_then(Value::as_object_mut)
+                && dropped.shift_remove("detail").is_some()
+                && fits_within(brief, json_max, markdown_max)
+            {
+                return;
+            }
+        }
+    }
+    brief
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("project_dead_ends");
 }
 
 fn clip(item: &mut Value, field: &str, limit: usize) {
@@ -232,6 +293,57 @@ mod tests {
             Mode::Compact(20),
             Some("dev team"),
         )
+    }
+
+    #[test]
+    fn project_history_preserves_commands_and_both_output_budgets() -> Result<()> {
+        let mut brief = compact(&json!({"task_id":"target","status":"running","events":[]}))?;
+        let row = json!({
+            "source_task_id":"x".repeat(128),
+            "problem":{"seq":2,"text":"🚧".repeat(60)},
+            "approach":{"seq":3,"text":"🚧".repeat(80)},
+            "dropped":{"seq":4,"event_id":"y".repeat(128),
+                "text":"\n# **run** [x](cmd) <html> ```\u{1b}\u{9b}\u{202e}",
+                "detail":"🔎".repeat(2000)},
+            "matched_by":["terms","goal"]
+        });
+        let before = brief.to_string();
+        let original = markdown(&brief);
+        append_project_dead_ends(&mut brief, &vec![row.clone(); 3]);
+        let items = array(&brief["project_dead_ends"]["items"]);
+        assert!(!items.is_empty());
+        assert_eq!(items[0]["dropped"]["event_id"], row["dropped"]["event_id"]);
+        assert!(
+            items[0]["problem"]["text"]
+                .as_str()
+                .unwrap()
+                .encode_utf16()
+                .count()
+                <= 80
+        );
+        let text = markdown(&brief);
+        assert!(text.contains(r"\# \*\*run\*\* \[x\]\(cmd\) \<html\> \`\`\`"));
+        assert!(!text.contains(['\u{1b}', '\u{9b}', '\u{202e}']));
+        assert_eq!(text.matches("```").count(), original.matches("```").count());
+        assert!(fits(&brief));
+        assert!(brief.to_string().encode_utf16().count() <= before.encode_utf16().count() + 1_800);
+        assert!(text.encode_utf16().count() <= original.encode_utf16().count() + 1_800);
+        brief
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("project_dead_ends");
+        assert_eq!(brief.to_string(), before);
+
+        // Leave room only for the final newline. No empty marker or notice.
+        brief["padding"] = "".into();
+        brief["padding"] = "x"
+            .repeat(LIMIT - 1 - brief.to_string().encode_utf16().count())
+            .into();
+        let dense = brief.clone();
+        append_project_dead_ends(&mut brief, &[row]);
+        assert_eq!(brief, dense);
+        assert_eq!(markdown(&brief), original);
+        Ok(())
     }
 
     #[test]
