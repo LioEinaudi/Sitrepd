@@ -12,3 +12,9 @@ Use the detail pane to check what happened when another task in this project tri
 Up to three matches appear, with at most two from one source task. Only explicit `dropped` outcomes on `method`, `decision` or `progress` qualify. Standalone tasks have no reminders. Privacy rules and [search limits](protocol.md#project-reminders) can hide matches.
 
 Reminders stay out of node counts, searches, selections, exports and visualizations. See the [CLI guide](cli.md) for keyboard shortcuts and compact handoffs.
+
+## Reviewing decisions
+
+Press `3` to filter the view to decisions and press `0` to clear active filters. Flagged rows display `⚠ review`, and the detail pane shows `Needs review · 待复核` alongside a short explanation.
+
+New reports in the same project refresh the markers even on closed tasks. Standalone tasks use only their own history. Restricted nodes never show a marker. Review text stays out of search, exports and visualizations.

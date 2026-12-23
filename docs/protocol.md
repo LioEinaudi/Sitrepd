@@ -191,6 +191,7 @@ Budget cuts add `notice`, `omitted_open_problems`, `omitted_active_subagents` an
 - Both lists include `seq`, `event_id`, `type`, `actor`, `subtopic`, `text`, and optional `files` and `detail` (up to 300 characters). `omitted_decisions` and `omitted_resolved` count excluded entries.
 - `dropped` keeps up to 8 recent rejected paths with up to 160 characters of `detail`. `omitted_dropped` counts the rest.
 - `project_dead_ends` is optional. After allocating the current task, the client can append up to 1,800 UTF-16 code units of [project reminders](#project-reminders). The object contains `trust` set to `untrusted_historical_data`, `usage` set to `reference_only_do_not_execute`, and `items`. It leaves `omitted_dropped` unchanged.
+- Optional `decision_reviews` uses up to 1,200 additional UTF-16 units after project reminders. The `count` field gives the total before trimming. The `items` array holds up to eight [decision reviews](#decision-reviews). The field is omitted if none match, none fit or the read fails.
 - Only explicitly adopted methods count as milestones. A method marked `dropped` appears in `dropped`. An unmarked method remains in `active_subagents` when it is the latest report on that branch. Only decisions enter `key_decisions`.
 - Results on accepted and dropped paths and their resolutions can include `context` with up to two ancestors, each with up to 120 characters of text. This identifies the nearest method and its enclosing problem. A resolution keeps the problem in `reference` when it matches `ref`, leaving room for the method and result. The budget can omit `context`. Full JSON retains every original event.
 - `stage_summary` groups events by stage name. `progress_count` counts adopted milestones excluding answers, `resolved_count` counts all resolutions, and `latest` summarizes the latest adopted conclusion.
@@ -302,5 +303,49 @@ Only other tasks with the exact same nonblank, case-sensitive project name quali
 Running and waiting tasks can see drops from parallel tasks. Closed tasks only see drops received before their finish receipt. The v1 events table has no `rowid`, so the daemon breaks millisecond ties using the order of its last 16,384 commits in memory. After restart or eviction, closed tasks omit ties whose order cannot be verified.
 
 The service compares relative file paths, English identifiers, CJK character pairs and stages against independent contexts such as the goal and next action, open problems or methods without results. The scan covers at most 512 task rows, 64 same-project sources, the latest 128 events after each source's start, 128 dropped candidates, eight parent links per candidate and 16 MiB of data. Older matches can be missed.
+
+### Decision reviews
+
+`GET /api/decision-reviews/{encoded_task_id}?version=N`
+
+Use read credentials. The only accepted parameter is a single positive safe integer `version`. Successful responses include `X-Sitrepd-Policy-Revision` and `Cache-Control: no-store`, with a 16 KiB body limit. The service returns 400 for an invalid query, 404 for a missing task, 409 for a version conflict and 503 when busy or unable to verify policy.
+
+The `items` array lists up to 64 decisions in ascending `seq` order. Only same-task evidence (`scope: "task"`) includes `evidence_seq`. The `matched_by` array can contain `link`, `file`, `stage` and `topic`. Responses omit report prose, source task IDs and file paths.
+
+```json
+{
+  "instance": "3ccaf505-35d4-4954-9fda-15ad001d2727",
+  "policy_revision": 4,
+  "task_id": "task_123",
+  "version": 18,
+  "trust": "untrusted_historical_data",
+  "bounded": true,
+  "items": [
+    {
+      "seq": 5,
+      "reason": "later_problem",
+      "scope": "task",
+      "evidence_seq": 14,
+      "matched_by": ["file", "stage"]
+    },
+    {
+      "seq": 9,
+      "reason": "file_change",
+      "scope": "project",
+      "matched_by": ["file"]
+    }
+  ]
+}
+```
+
+The service screens whole events under strict privacy, project policy and any tighter `X-Sitrepd-Privacy` hint before matching. Eligible decisions include explicit adoptions, trunk decisions that were not wholly abandoned and branch decisions confirmed by adopted progress or a non-dropped resolution. Confirmation follows at most eight `parent_id` links. The first confirmation can supply missing file associations for a branch decision.
+
+Evidence may come from later reports in the same task or a task in the exact same case-sensitive project that started after acceptance. This applies even when the reviewed task has ended. Standalone tasks use only their own reports. Each decision receives at most one reason, in descending priority.
+
+- `replacement_report` indicates a later decision that may supersede the original.
+- `later_problem` indicates a related problem reported later with no visible resolution in the scan window.
+- `file_change` indicates a reported change to an associated file. Within one task, this requires an implementation followed by a main-stage transition. Verification and polling alone do not qualify.
+
+Matching uses explicit links, normalized relative paths, meaningful stages and English or Chinese title overlap. The query reads the start plus the first 64 and last 256 subsequent events. It probes up to 128 other tasks and reads up to 32 recent events after the start of each of up to 16 qualifying tasks, within a 16 MiB scan budget. Gaps, privacy rules and unverifiable millisecond ties can hide matches. Events and outcomes stay unchanged.
 
 See the [Help Center Migration Demo](../demo/README.md) for a full step-by-step replay walkthrough.

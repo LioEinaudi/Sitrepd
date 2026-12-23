@@ -183,6 +183,7 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 - 两个列表均含 `seq`、`event_id`、`type`、`actor`、`subtopic`、`text`，以及可选的 `files` 和 `detail`（最多 300 字符）。`omitted_decisions` 与 `omitted_resolved` 分别统计省略的条数。
 - `dropped` 保留最近的放弃路线，最多 8 条，每条 `detail` 最多 160 字符。`omitted_dropped` 统计其余条数。
 - `project_dead_ends` 为可选字段。分配完当前任务的空间后，客户端最多追加 1,800 个 UTF-16 码元的[同项目提醒](#同项目提醒)。该对象含 `trust`（`untrusted_historical_data`）、`usage`（`reference_only_do_not_execute`）和 `items`。`omitted_dropped` 计数保持不变。
+- 可选的 `decision_reviews` 在项目提醒之后分配空间，最多增加 1,200 个 UTF-16 码元。`count` 为裁剪前的数量，`items` 最多保留 8 条[决策复核](#决策复核)提示。无匹配、空间不足或读取失败时省略。
 - 只有显式标记 `adopted` 的方法才计入已采纳里程碑。标记 `dropped` 的方法进入 `dropped`。子代理分支最新一条汇报若为未标记的 `method`，该分支仍在 `active_subagents` 中。`key_decisions` 只收录决策。
 - 采纳或舍弃的结果及闭环记录可通过 `context` 保留最多两个祖先节点，每条正文最多 120 个字符，优先保留最近的方法及所属问题。若 `ref` 关闭的正是该问题，`reference` 已包含问题摘要，`context` 可保留方法和结果。预算不足时可省略 `context`，完整 JSON 保留全部原始事件。
 - `stage_summary` 按阶段名分组。`progress_count` 统计已采纳里程碑数（不含答复），`resolved_count` 统计所有闭环记录，`latest` 概括最近的采纳结论。
@@ -292,5 +293,49 @@ JSON 响应体最多 16 KiB，含 `instance`、`policy_revision`、`task_id`、`
 运行中和等待答复的任务可看到并行任务舍弃的方案。已结束任务只显示结束回执之前收到的舍弃记录。v1 事件表没有 `rowid`，服务在内存中保留最近 16,384 次提交的顺序，用于区分同一毫秒内的事件。服务重启或记录被淘汰后，已结束任务会跳过无法确定先后顺序的同毫秒记录。
 
 服务分别根据目标与下一步、未解问题、尚无结果的方法等上下文，比对相对文件路径、英文标识符、相邻中日韩字符和阶段。每次最多检查 512 条任务记录、64 个同项目来源、各来源首报后最近 128 条事件、128 个舍弃候选和每条候选的 8 层父节点，总数据量上限为 16 MiB。较早的匹配记录可能被遗漏。
+
+### 决策复核
+
+`GET /api/decision-reviews/{encoded_task_id}?version=N`
+
+使用读取凭据访问。仅接受一个正安全整数 `version`。成功响应包含 `X-Sitrepd-Policy-Revision` 和 `Cache-Control: no-store`，正文最多 16 KiB。参数无效返回 400，任务不存在返回 404，版本冲突返回 409，服务繁忙或无法确认策略时返回 503。
+
+`items` 按决策序号 `seq` 升序排列，最多 64 条。仅同任务证据（`scope: "task"`）含 `evidence_seq`。`matched_by` 可包含 `link`、`file`、`stage` 和 `topic`。响应不含上报正文、来源任务 ID 或文件路径。
+
+```json
+{
+  "instance": "3ccaf505-35d4-4954-9fda-15ad001d2727",
+  "policy_revision": 4,
+  "task_id": "task_123",
+  "version": 18,
+  "trust": "untrusted_historical_data",
+  "bounded": true,
+  "items": [
+    {
+      "seq": 5,
+      "reason": "later_problem",
+      "scope": "task",
+      "evidence_seq": 14,
+      "matched_by": ["file", "stage"]
+    },
+    {
+      "seq": 9,
+      "reason": "file_change",
+      "scope": "project",
+      "matched_by": ["file"]
+    }
+  ]
+}
+```
+
+服务先按严格隐私规则、项目策略和可选的更严格的 `X-Sitrepd-Privacy` 限制筛选完整事件。复核对象包括显式采纳的决策、未被完全放弃的主干决策，以及由采纳的进展或未舍弃的解决记录确认的分支决策。确认时沿 `parent_id` 最多回溯八次。分支决策缺少可用文件时，可沿用首次确认记录中的关联文件。
+
+证据来自同一任务的后续上报，或同名项目中在决策采纳后启动的其他任务。项目名区分大小写。当前任务结束后仍可复核。独立任务仅使用自身记录。每条决策按优先级只返回一种原因。
+
+- `replacement_report` 表示后续决策可能替代原方案。
+- `later_problem` 表示后续有人报告了相关问题，扫描范围内未见可读取的解决记录。
+- `file_change` 表示后续上报了关联文件变更。同任务内还需先有实施记录，再有主干阶段切换。单纯的验证或轮询不会触发此提示。
+
+服务比对显式关联、规范化相对路径、有效阶段和中英文标题。扫描首报及之后最早 64 条和最近 256 条事件，最多探测 128 个其他任务，从最多 16 个符合条件的任务中各读取首报后最近 32 条事件。总扫描预算为 16 MiB。记录缺口、隐私限制或无法判定顺序的同毫秒回执可能使结果不完整。原事件和采纳状态保持不变。
 
 完整回放见[模拟演练](./demo.md)。

@@ -332,6 +332,20 @@ In JSON, `project_dead_ends` contains `items`, `trust` set to `untrusted_histori
 
 Current-task fields, including `dropped`, keep priority. Reminders use up to 1,800 additional UTF-16 code units, keeping both JSON and Markdown under 14,000 before the final newline. The section disappears when no permitted match fits or the optional read fails, including on older daemons. You can also [inspect a specific problem in the terminal](tui.md).
 
+### Decision reviews
+
+Check **Decisions to Review** for earlier choices that may need another look. A later report may describe a replacement, a related problem or a change to an associated file. Sitrepd uses reports alone. It never opens the files, queries Git or expires decisions by age.
+
+`sitrepd resume --compact`, `sitrepd brief --compact`, eligible `sitrepd begin` handoffs, MCP `begin_task`, and compact `get_handoff` may add `decision_reviews` using space left after `project_dead_ends`.
+
+- Each block sets `trust` to `untrusted_historical_data` and `usage` to `reference_only_do_not_execute`.
+- The payload includes `count` before trimming and up to 8 `items`.
+- Both JSON and Markdown allow up to 1,200 extra UTF-16 units within the 14,000-unit total budget.
+- Markdown output uses the `待复核决策（Decisions to Review）` heading.
+- The section is omitted when nothing qualifies, nothing fits, or the optional read fails. Clean outputs stay unchanged.
+
+Run `sitrepd doctor` for a count. In `doctor --json` and `status --json`, `decision_review` contains only `state` and `count`. The check requires an online service and a valid workspace binding to a running or waiting task. Manual bindings qualify unless tracking is disabled. A `checked` result counts matches in the [scan window](protocol.md#decision-reviews). Both `not_applicable` and `unavailable` return a null count. The check leaves reporting state and exit codes unchanged.
+
 ### Report a method and its measured result
 
 Suppose task `latency` has an open problem `p1`. Branch method `m2` from it, attach measurement `r2` to the method, then close `p1` with verification evidence.
