@@ -87,6 +87,21 @@ pub(crate) fn display_item(item: &Value) -> String {
     lines.join("\n")
 }
 
+async fn query(opts: &Args) -> Result<Value, AppError> {
+    let root = workspace::tracking_root(opts.get("workspace")).map_err(|_| invalid_config())?;
+    let config = project::read(&root).map_err(|_| invalid_config())?;
+    let endpoint = project::endpoint(opts, config.as_ref(), None).map_err(|_| invalid_config())?;
+    let caller = Caller::read(&root, &endpoint)?;
+    let body = json!({
+        "query": opts.pos[0], "kind": opts.get("kind").unwrap_or("all"),
+        "limit": opts.get("limit").unwrap_or("3").parse::<u8>().unwrap_or(0),
+        "files": opts.all("file").collect::<Vec<_>>(),
+    });
+    caller
+        .search(&Client::new(endpoint, false), &root, body)
+        .await
+}
+
 pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut args = args.to_owned();
     crate::commands::decode_options(&mut args).context("Invalid encoded option")?;
@@ -98,18 +113,7 @@ pub(crate) async fn run(args: &[String]) -> anyhow::Result<()> {
     )
     .context("Invalid recall options")?;
     ensure!(opts.pos.len() == 1, "Expected sitrepd recall \"query\"");
-    let root = workspace::tracking_root(opts.get("workspace")).context("Invalid workspace")?;
-    let config = project::read(&root).map_err(|_| invalid_config())?;
-    let endpoint = project::endpoint(&opts, config.as_ref(), None)?;
-    let caller = Caller::read(&root, &endpoint)?;
-    let body = json!({
-        "query": opts.pos[0], "kind": opts.get("kind").unwrap_or("all"),
-        "limit": opts.get("limit").unwrap_or("3").parse::<u8>().unwrap_or(0),
-        "files": opts.all("file").collect::<Vec<_>>(),
-    });
-    let result = caller
-        .search(&Client::new(endpoint, false), &root, body)
-        .await;
+    let result = query(&opts).await;
     if opts.has("json") {
         let response = result.map_err(|e| {
             anyhow::anyhow!(
