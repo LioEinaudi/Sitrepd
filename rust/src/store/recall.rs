@@ -197,6 +197,14 @@ struct Scan {
     budget: Budget,
 }
 
+// The empty-result path must verify the same binding without querying SQLite.
+pub(crate) fn verify_binding(store: &Store, dir: &Path, startup: &str) -> Result<()> {
+    if !store.privacy.current() || database_id(dir).ok().as_deref() != Some(startup) {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 impl Scan {
     fn load(
         store: &Store,
@@ -205,20 +213,14 @@ impl Scan {
         query: &Query,
         local: Option<&Privacy>,
     ) -> Result<Option<(Self, Vec<Window>)>> {
-        if !store.privacy.current() {
-            return Err(unavailable());
-        }
+        verify_binding(store, dir, startup)?;
         if !query.signals.viable() {
             return Ok(None);
-        }
-        let database = database_id(dir).map_err(|_| unavailable())?;
-        if database != startup {
-            return Err(unavailable());
         }
         let caller = query.caller_project.as_deref();
         let Some(grants) = store
             .privacy
-            .recall_sources(&database)
+            .recall_sources(startup)
             .filter(|g| g.keys().any(|p| Some(p.as_str()) != caller))
         else {
             return Ok(None);
@@ -227,7 +229,7 @@ impl Scan {
         let snapshot = Snapshot {
             history: HistorySnapshot::capture(store)?,
             registry: store.privacy.clone(),
-            database,
+            database: startup.to_owned(),
         };
         let positions = store.order.positions();
         let mut budget = Budget::default();
@@ -445,6 +447,12 @@ mod tests {
         let noise = Query::parse(&json!({"query":"fix the tests", "files":["queue.rs"]})).unwrap();
         assert_eq!(run(&caller).unwrap()["items"], json!([]));
         assert_eq!(run(&noise).unwrap()["items"], json!([]));
+        assert_eq!(
+            search(&store, &dir, "different", &noise, None, &instance)
+                .unwrap_err()
+                .code,
+            "RECALL_UNAVAILABLE"
+        );
         assert!(run(&query()).is_err());
         std::fs::write(dir.join("privacy.json"), "{}").unwrap();
         assert_eq!(run(&noise).unwrap_err().code, "RECALL_UNAVAILABLE");

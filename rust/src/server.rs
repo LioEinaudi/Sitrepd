@@ -434,11 +434,14 @@ impl Server {
         self.keys.reject_credentials(&body)?;
         let query = recall::Query::parse(&body)?;
         let instance = self.health["instance"].clone();
+        let dir = self.dir.clone();
+        let startup = self
+            .database_id
+            .clone()
+            .ok_or_else(privacy::recall_unavailable)?;
         let body = if !query.signals.viable() {
             self.query(move |s| {
-                if !s.privacy.current() {
-                    return Err(privacy::recall_unavailable());
-                }
+                crate::store::recall::verify_binding(s, &dir, &startup)?;
                 Ok(recall::response(&instance, s.policy_revision, vec![]))
             })
             .await?
@@ -449,11 +452,6 @@ impl Server {
                 .try_acquire_owned()
                 .map_err(|_| AppError::new(503, "STORE_BUSY", "Busy"))?;
             let store = self.store.clone();
-            let dir = self.dir.clone();
-            let startup = self
-                .database_id
-                .clone()
-                .ok_or_else(privacy::recall_unavailable)?;
             tokio::task::spawn_blocking(move || {
                 // Keep the permit even if the requester disconnects.
                 let _permit = permit;
@@ -1018,15 +1016,13 @@ mod tests {
                 .len(),
             1
         );
-        let search = request(
-            "/api/recall",
-            Scope::Read,
-            Some(json!({"query":"retry queue"})),
-        );
-        assert_eq!(
-            server.route(search).await.unwrap_err().code,
-            "RECALL_UNAVAILABLE"
-        );
+        for query in ["retry queue", "fix tests"] {
+            let search = request("/api/recall", Scope::Read, Some(json!({"query":query})));
+            assert_eq!(
+                server.route(search).await.unwrap_err().code,
+                "RECALL_UNAVAILABLE"
+            );
+        }
         Ok(())
     }
 
