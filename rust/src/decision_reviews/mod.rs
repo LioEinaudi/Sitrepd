@@ -110,9 +110,14 @@ impl Targets {
             return false;
         }
         let start = self.receipt(0);
+        let Some(project) = start["project"].as_str().filter(|p| !p.trim().is_empty()) else {
+            return true;
+        };
         for source in siblings {
-            let other = source.receipt(0);
-            if other["project"] != start["project"] || other["task_id"] == start["task_id"] {
+            let Some(other) = source.task.first().map(|n| &n.event) else {
+                continue;
+            };
+            if other["project"].as_str() != Some(project) || other["task_id"] == start["task_id"] {
                 continue;
             }
             if source.task[0].early

@@ -1,11 +1,12 @@
 //! Reuse the screened decision graph for both kinds of historical unit.
 use super::{
     Query,
+    projection::safe_prose,
     rank::{self, Unit},
 };
 use crate::{
-    decision_reviews::Targets, protocol::valid_text, reminders::field,
-    security::privacy::restricted_recall_prose,
+    decision_reviews::Targets,
+    reminders::{field, signals::normalize},
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,10 @@ struct Source<'a> {
 }
 
 fn names_project(text: &str, project: &str) -> bool {
+    if project.is_empty() {
+        return true;
+    }
+    let text = normalize(text);
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     text.match_indices(project).any(|(i, _)| {
         !text[..i].chars().next_back().is_some_and(word)
@@ -40,10 +45,11 @@ fn names_project(text: &str, project: &str) -> bool {
 
 impl Source<'_> {
     fn score(&self, prose: &[&str], events: &[&Value]) -> Option<usize> {
-        let project = field(self.graph.receipt(0), "project");
-        if prose.iter().any(|s| {
-            !valid_text(s, 1000) || restricted_recall_prose(s) || names_project(s, project)
-        }) {
+        let project = normalize(field(self.graph.receipt(0), "project"));
+        if prose
+            .iter()
+            .any(|s| !safe_prose(s) || names_project(s, &project))
+        {
             return None;
         }
         self.query.signals.score(prose, events, self.file_signals)

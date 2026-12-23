@@ -32,6 +32,52 @@ fn search(tasks: Vec<Task>, kind: &str) -> Vec<Value> {
 }
 
 #[test]
+fn projection_skips_project_names_and_terminal_controls_without_losing_safe_items() {
+    let mut rows = vec![json!({"type":"decision","text":"Retry queue in Apollonian mode"})];
+    for suffix in [
+        "Apollo",
+        "APOLLO",
+        "检查Apollo延迟",
+        "a\nb",
+        "\x1b[31m",
+        "\u{202e}",
+        "Src/auth",
+    ] {
+        rows.push(json!({"type":"decision","text":format!("Retry queue {suffix}")}));
+    }
+    let items = search(vec![task("one", "apollo", rows)], "all");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["conclusion"], "Retry queue in Apollonian mode");
+    let response = super::response(&json!(uuid::Uuid::new_v4().to_string()), 2, items);
+    assert!(super::valid_recall_response(
+        &response,
+        &json!({"query":"retry queue"})
+    ));
+}
+
+#[test]
+fn two_standalone_graphs_do_not_share_review_evidence() {
+    use crate::decision_reviews::Targets;
+    let mut a = task(
+        "first",
+        "",
+        vec![json!({"type":"decision","text":"Bound retry queue","files":["src/read.rs"]})],
+    );
+    let mut b = task(
+        "other",
+        "",
+        vec![json!({"type":"problem","text":"Slower reads","files":["src/read.rs"]})],
+    );
+    for t in [&mut a, &mut b] {
+        t.events[0].as_object_mut().unwrap().shift_remove("project");
+    }
+    b.events[1]["_order"] = 10.into();
+    let target = Targets::new(a.events, false);
+    let other = Targets::new(b.events, false);
+    assert!(target.unflagged(1, std::iter::once(&other)));
+}
+
+#[test]
 fn query_validates_utf16_bounds_and_rejects_ambiguous_or_sensitive_input() {
     let defaults = Query::parse(&json!({"query":"🙂".repeat(128)})).unwrap();
     assert_eq!(defaults.limit, 3);

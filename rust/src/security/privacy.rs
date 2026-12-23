@@ -267,22 +267,34 @@ pub(crate) fn restricted_recall_prose(text: &str) -> bool {
     }
     // A single slash between prose words or numeric ratios is ambiguous.
     // Withhold absolute paths, nested paths and file-like components.
+    if !text.contains('/') {
+        return false;
+    }
+    // A Latin directory may touch Chinese prose on either side. Check both
+    // word boundaries so a script change cannot hide a path.
+    let path = |word: &str| {
+        let token = word.trim_end_matches('.');
+        let Some((dir, name)) = token.split_once('/') else {
+            return false;
+        };
+        if HTTP_VERSION.is_match(token) {
+            return false;
+        }
+        token != "/"
+            && (dir.is_empty()
+                || name.is_empty()
+                || name.contains('/')
+                || token.contains('.')
+                || matches!(
+                    dir.to_ascii_lowercase().as_str(),
+                    "src" | "lib" | "bin" | "docs" | "config" | "tests"
+                ))
+    };
     text.split(|c: char| !(c.is_alphanumeric() || "._-/".contains(c)))
-        .any(|word| {
-            let token = word.trim_end_matches('.');
-            let Some((dir, name)) = token.split_once('/') else {
-                return false;
-            };
-            if HTTP_VERSION.is_match(token) {
-                return false;
-            }
-            token != "/"
-                && (dir.is_empty()
-                    || name.is_empty()
-                    || name.contains('/')
-                    || token.contains('.')
-                    || matches!(dir, "src" | "lib" | "bin" | "docs" | "config" | "tests"))
-        })
+        .any(path)
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "._-/".contains(c)))
+            .any(path)
 }
 
 pub(crate) struct HistoricalPolicy {
@@ -767,6 +779,9 @@ mod tests {
     fn recall_screens_paths_hidden_fields_and_caller_policy() -> Result<()> {
         for s in [
             "foo/bar.rs",
+            "修改了src/auth模块",
+            "检查/etc配置",
+            "Updated Src/auth",
             r"a\b\c.ts",
             "./script.sh",
             "../config.toml",
@@ -788,6 +803,7 @@ mod tests {
             "p95 < 300 ms",
             "HTTP/1.1 read/write",
             "采用HTTP/1.1协议后延迟下降",
+            "查看/修改",
             "读写延迟降低了 30%",
             "2/3 checks passed",
         ] {

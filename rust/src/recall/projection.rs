@@ -19,10 +19,12 @@ pub(crate) fn response(instance: &Value, revision: u64, items: Vec<Value>) -> Va
     body
 }
 
+pub(super) fn safe_prose(s: &str) -> bool {
+    valid_text(s, 1000) && !restricted_recall_prose(s) && TerminalText::new(s).as_str() == s
+}
+
 fn prose(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| {
-        valid_text(s, 1000) && !restricted_recall_prose(s) && TerminalText::new(s).as_str() == s
-    })
+    value.as_str().is_some_and(safe_prose)
 }
 
 fn fields(value: &Value, count: usize) -> bool {
