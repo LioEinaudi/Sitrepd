@@ -193,6 +193,7 @@ impl Scan {
     fn load(
         store: &Store,
         dir: &Path,
+        startup: &str,
         query: &Query,
         local: Option<&Privacy>,
     ) -> Result<Option<(Self, Vec<Window>)>> {
@@ -203,6 +204,9 @@ impl Scan {
             return Ok(None);
         }
         let database = database_id(dir).map_err(|_| unavailable())?;
+        if database != startup {
+            return Err(unavailable());
+        }
         let caller = query.caller_project.as_deref();
         let Some(grants) = store
             .privacy
@@ -339,13 +343,14 @@ impl Scan {
 pub(crate) fn search(
     store: &Mutex<Store>,
     dir: &Path,
+    startup: &str,
     query: &Query,
     local: Option<&Privacy>,
     instance: &Value,
 ) -> Result<Value> {
     let (mut scan, windows) = {
         let store = store.blocking_lock();
-        let Some(scan) = Scan::load(&store, dir, query, local)? else {
+        let Some(scan) = Scan::load(&store, dir, startup, query, local)? else {
             return Ok(crate::recall::response(
                 instance,
                 store.policy_revision,
@@ -423,7 +428,8 @@ mod tests {
             .unwrap();
         let store = Mutex::new(store);
         let instance = json!(uuid::Uuid::new_v4().to_string());
-        let run = |q: &Query| search(&store, &dir, q, None, &instance);
+        let startup = database_id(&dir).unwrap();
+        let run = |q: &Query| search(&store, &dir, &startup, q, None, &instance);
         assert_eq!(run(&query()).unwrap()["items"], json!([]));
         grant(&mut store.blocking_lock(), &dir, "Orders");
         let caller =
@@ -479,7 +485,10 @@ mod tests {
         }
         let local = Privacy::hint(r#"{"policy":"minimal","allow_files":false}"#).unwrap();
         let q = Query::parse(&json!({"query":"retry queue","caller_project":"Caller"})).unwrap();
-        let (scan, windows) = Scan::load(&store, &dir, &q, Some(&local)).unwrap().unwrap();
+        let startup = database_id(&dir).unwrap();
+        let (scan, windows) = Scan::load(&store, &dir, &startup, &q, Some(&local))
+            .unwrap()
+            .unwrap();
         assert_eq!(scan.budget.rows, 27 + 16 * 2);
         let ids: Vec<_> = windows
             .iter()
@@ -500,7 +509,8 @@ mod tests {
             task(&mut store, &format!("run-{n}"), json!({"project":"Orders"}));
         }
         let q = query();
-        let load = |s: &Store| Scan::load(s, &dir, &q, None).unwrap().unwrap();
+        let startup = database_id(&dir).unwrap();
+        let load = |s: &Store| Scan::load(s, &dir, &startup, &q, None).unwrap().unwrap();
         let (mut scan, tasks) = load(&store);
         let mut candidates = Candidates::new(tasks.into_iter().map(Window::screen).collect(), &q);
         let store = Mutex::new(store);
@@ -584,8 +594,9 @@ mod tests {
         }
         let q = query();
         let store = Mutex::new(store);
+        let startup = database_id(&dir).unwrap();
         let clock = Instant::now();
-        let (mut scan, tasks) = Scan::load(&store.blocking_lock(), &dir, &q, None)
+        let (mut scan, tasks) = Scan::load(&store.blocking_lock(), &dir, &startup, &q, None)
             .unwrap()
             .unwrap();
         let first = clock.elapsed();

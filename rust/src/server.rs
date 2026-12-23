@@ -60,6 +60,14 @@ struct Server {
     advisories: Arc<tokio::sync::Semaphore>,
 }
 
+fn recall_configured(registry: &Registry, dir: &std::path::Path, startup: Option<&str>) -> bool {
+    startup.is_some_and(|id| {
+        registry.recall_configured(id)
+            && crate::outbox::database_id(dir).ok().as_deref() == Some(id)
+            && registry.current()
+    })
+}
+
 fn browser_route(path: &str) -> bool {
     matches!(
         path,
@@ -442,10 +450,21 @@ impl Server {
                 .map_err(|_| AppError::new(503, "STORE_BUSY", "Busy"))?;
             let store = self.store.clone();
             let dir = self.dir.clone();
+            let startup = self
+                .database_id
+                .clone()
+                .ok_or_else(privacy::recall_unavailable)?;
             tokio::task::spawn_blocking(move || {
                 // Keep the permit even if the requester disconnects.
                 let _permit = permit;
-                crate::store::recall::search(&store, &dir, &query, local.as_ref(), &instance)
+                crate::store::recall::search(
+                    &store,
+                    &dir,
+                    &startup,
+                    &query,
+                    local.as_ref(),
+                    &instance,
+                )
             })
             .await
             .map_err(|_| privacy::recall_unavailable())??
@@ -568,7 +587,7 @@ impl Server {
                         if s.privacy.apply_recall(body, &id, enabled)? {
                             s.policy_revision += 1;
                         }
-                        Ok(s.privacy.recall_configured(&id))
+                        Ok(recall_configured(&s.privacy, &dir, startup.as_deref()))
                     })
                     .await?;
                 return Ok(json_response(&json!({"ok":true,"configured":configured})));
@@ -641,11 +660,8 @@ impl Server {
                 let mut full = self.health.clone();
                 let store = self.store.lock().await;
                 full["privacy"] = store.privacy.metadata();
-                let configured = self.database_id.as_ref().is_some_and(|id| {
-                    store.privacy.recall_configured(id)
-                        && crate::outbox::database_id(&self.dir).as_ref().ok() == Some(id)
-                        && store.privacy.current()
-                });
+                let configured =
+                    recall_configured(&store.privacy, &self.dir, self.database_id.as_deref());
                 full["recall"] =
                     json!({"v":1,"enabled":self.recall_enabled,"configured":configured});
                 return Ok(json_response(&full));
@@ -822,12 +838,27 @@ pub async fn serve(args: &[String]) -> Result<()> {
             ensure!(crate::workspace::single_file(&path, &meta)?, START_ERROR);
         }
     }
-    let mut store = match Store::open(&endpoint.data_dir.join("sitrepd.sqlite"), true) {
+    // Establish identity on both sides of opening SQLite. On a fresh
+    // service, close the creation handle before SQLite takes its locks.
+    let database = endpoint.data_dir.join("sitrepd.sqlite");
+    if recall_enabled && crate::workspace::entry(&database)?.is_none() {
+        crate::workspace::guard_options()
+            .create_new(true)
+            .open(&database)
+            .context(START_ERROR)?;
+    }
+    let before = recall_enabled
+        .then(|| crate::outbox::database_id(&endpoint.data_dir))
+        .transpose()
+        .context(START_ERROR)?;
+    let mut store = match Store::open(&database, true) {
         Err(e) if e.code == "STORE_BUSY" => {
             bail!("数据目录已被其他服务占用，请复用已有服务或指定其他 --data-dir。")
         }
         result => result.context(START_ERROR)?,
     };
+    let database_id = crate::outbox::database_id(&endpoint.data_dir).ok();
+    ensure!(!recall_enabled || before == database_id, START_ERROR);
     let keys = Keys::init(&endpoint.data_dir, trace.enabled).context(START_ERROR)?;
     store.privacy = Registry::load(&endpoint.data_dir, floor).context(START_ERROR)?;
     let english = lang == Some("en");
@@ -840,7 +871,10 @@ pub async fn serve(args: &[String]) -> Result<()> {
         .transpose()
         .context(START_ERROR)?;
     let public = json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"build":config::BUILD,"demo":demo,"auth_v":2,"read_auth":!seed});
-    let database_id = crate::outbox::database_id(&endpoint.data_dir).ok();
+    ensure!(
+        !recall_enabled || database_id == crate::outbox::database_id(&endpoint.data_dir).ok(),
+        START_ERROR
+    );
     let mut health = json!({
         "privacy_policy":store.privacy.floor(),
         "database_id":database_id.as_ref().map(|id|&id[..32]),
@@ -895,24 +929,22 @@ pub async fn serve(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn disabled_recall_never_locks_history_and_noise_bypasses_advisories() -> Result<()> {
+    fn recall_fixture() -> Result<(tempfile::TempDir, Server)> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("service");
         auth::prepare_dir(&dir)?;
         let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
         store.privacy = Registry::load(&dir, None)?;
         let keys = Keys::init(&dir, false)?;
-        let read = format!("Bearer {}", keys.key(Scope::Read).unwrap());
-        let mut server = Server {
+        let server = Server {
             port: 0,
             keys,
             trace: session::Trace::default(),
+            database_id: Some(crate::outbox::database_id(&dir)?),
             dir,
             public: Value::Null,
             seeded: false,
             recall_enabled: false,
-            database_id: None,
             sessions: Mutex::default(),
             health: json!({"instance":Uuid::new_v4().to_string()}),
             stale: 0,
@@ -921,6 +953,87 @@ mod tests {
             store: Arc::new(Mutex::new(store)),
             advisories: Arc::new(tokio::sync::Semaphore::new(0)),
         };
+        Ok((temp, server))
+    }
+
+    #[tokio::test]
+    async fn recall_rejects_an_open_store_with_a_different_database_on_disk() -> Result<()> {
+        let (_original, mut server) = recall_fixture()?;
+        let (_replacement, other) = recall_fixture()?;
+        server.recall_enabled = true;
+        server.advisories.add_permits(1);
+        // Model a path swap during startup without renaming a locked file.
+        // The open connection still belongs to the first database.
+        server.dir = other.dir;
+        let id = crate::outbox::database_id(&server.dir)?;
+        let mut registry = Registry::load(&server.dir, None)?;
+        for project in ["Orders", "Billing"] {
+            registry.apply_recall(json!({"op":"grant","project":project}), &id, true)?;
+        }
+        server.store.lock().await.privacy = registry;
+        let request = |path: &str, scope: Scope, body: Option<Value>| {
+            let builder = if body.is_some() {
+                Request::post(path)
+            } else {
+                Request::get(path)
+            };
+            builder
+                .header(header::HOST, "127.0.0.1:0")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", server.keys.key(scope).unwrap()),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+                .unwrap()
+        };
+        let admin = |op| {
+            request(
+                "/api/privacy/recall",
+                Scope::Admin,
+                Some(json!({"op":op,"project":"Orders"})),
+            )
+        };
+        let health = server
+            .route(request("/api/health/full", Scope::Read, None))
+            .await?;
+        let full: Value = serde_json::from_slice(&to_bytes(health.into_body(), MAX_BYTES).await?)?;
+        assert_eq!(full["recall"]["configured"], false);
+        assert_eq!(
+            server.route(admin("grant")).await.unwrap_err().code,
+            "RECALL_UNAVAILABLE"
+        );
+        let revoke = server.route(admin("revoke")).await?;
+        let result: Value =
+            serde_json::from_slice(&to_bytes(revoke.into_body(), MAX_BYTES).await?)?;
+        assert_eq!(result, json!({"ok":true,"configured":false}));
+        assert_eq!(
+            server
+                .store
+                .lock()
+                .await
+                .privacy
+                .recall_sources(&id)
+                .unwrap()
+                .len(),
+            1
+        );
+        let search = request(
+            "/api/recall",
+            Scope::Read,
+            Some(json!({"query":"retry queue"})),
+        );
+        assert_eq!(
+            server.route(search).await.unwrap_err().code,
+            "RECALL_UNAVAILABLE"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabled_recall_never_locks_history_and_noise_bypasses_advisories() -> Result<()> {
+        let (_temp, mut server) = recall_fixture()?;
+        let read = format!("Bearer {}", server.keys.key(Scope::Read).unwrap());
         let request = |query: &str| {
             Request::post("/api/recall")
                 .header(header::AUTHORIZATION, &read)
