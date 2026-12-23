@@ -490,6 +490,25 @@ fn bundled_histories_have_no_indicators_at_any_prefix() {
 }
 
 #[test]
+fn focused_file_limit_is_inclusive_and_broad_lists_do_not_erase_explicit_links() {
+    let files: Vec<_> = (1..=6).map(|n| format!("src/adapter{n}.rs")).collect();
+    let mut d = choice();
+    let mut issue = row(3, "problem", json!({"files":files}));
+    d["files"] = json!(files);
+    assert!(reviews(&[d.clone(), issue.clone()]).is_empty());
+    issue["parent_id"] = json!("e2");
+    assert_eq!(
+        reviews(&[d.clone(), issue.clone()])[0]["reason"],
+        "later_problem"
+    );
+    issue.as_object_mut().unwrap().shift_remove("parent_id");
+    issue["files"] = json!(&files[..5]);
+    assert!(reviews(&[d.clone(), issue.clone()]).is_empty());
+    d["files"] = json!(&files[..5]);
+    assert_eq!(reviews(&[d, issue])[0]["reason"], "later_problem");
+}
+
+#[test]
 fn repeated_bulk_file_lists_do_not_turn_micro_decisions_into_warnings() {
     let files: Vec<_> = (0..20).map(|i| format!("reports/{i}/artifact")).collect();
     let mut rows = vec![];

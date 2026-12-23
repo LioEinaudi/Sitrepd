@@ -90,6 +90,14 @@ test('reviews require read access, an exact version and a current policy', async
   const policy = { policy: 'minimal', allow_detail: false };
   const privateRequest = await request(url, { ...read, 'x-sitrepd-privacy': JSON.stringify(policy) });
   assert.deepEqual((await privateRequest.json()).items, []);
+  const changed = await fetch(http.url + 'api/privacy/policy', {
+    method: 'POST', headers: { ...bearer(dataDir, 'admin'), 'content-type': 'application/json' },
+    body: JSON.stringify({ project, privacy: policy }),
+  });
+  assert.equal(changed.status, 200);
+  const revised = await request(url);
+  assert.equal(revised.headers.get('x-sitrepd-policy-revision'), '1');
+  assert.partialDeepStrictEqual(await revised.json(), { policy_revision: 1, items: [] });
   assert.deepEqual(await http.get(task_id), original);
 });
 
@@ -186,5 +194,27 @@ test('release chores and polling provide no decision evidence at any prefix', as
   for (const event of noiseEvents('noise')) {
     const { seq } = await http.report(event);
     assert.deepEqual((await (await request('noise?version=' + seq)).json()).items, [], 'prefix ' + seq);
+  }
+});
+
+test('decision responses cap and sort large batches without exposing project history', async t => {
+  const { writer, request } = await fixture(t);
+  const target = writer('bulk');
+  await target('start', 'start', { project });
+  for (let i = 0; i < 70; i++) {
+    await target('decision', 'choice-' + i, { outcome: 'adopted', files });
+  }
+  const later = writer('sibling');
+  await later('start', 'start', { project });
+  await later('progress', 'rewrite', { text: 'Durable queue enabled', files });
+  const raw = await (await request('bulk?version=71')).text();
+  assert.ok(Buffer.byteLength(raw) <= 16384);
+  const { items } = JSON.parse(raw);
+  assert.equal(items.length, 64);
+  let previous = 0;
+  for (const item of items) {
+    assert.ok(item.seq > previous && item.seq <= 71);
+    assert.deepEqual(item, { seq: item.seq, scope: 'project', reason: 'file_change', matched_by: ['file'] });
+    previous = item.seq;
   }
 });

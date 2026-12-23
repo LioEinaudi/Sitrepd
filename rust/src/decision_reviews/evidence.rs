@@ -197,7 +197,7 @@ pub(super) fn find<'a>(
         if !project && e.early != d.early {
             break;
         }
-        if !project && d.confirmation == Some(i) {
+        if !project && d.confirmation == Some(i) && e.phase > 0 {
             implemented.get_or_insert(e.phase);
         }
         if (!project && i == baseline.accepted)
@@ -247,7 +247,13 @@ pub(super) fn find<'a>(
                     });
                 // Identical bulk attachments on every report are often a
                 // batch manifest. Require topic corroboration for that case.
-                if !(linked || related) || (exact > 5 && paths == files && !topic) {
+                let manifest = exact > 5
+                    && paths == files
+                    && !topic
+                    && task.first().is_some_and(|start| {
+                        start.kind() == "start" && &start.signals.files == paths
+                    });
+                if !(linked || related) || manifest {
                     continue;
                 }
                 (Reason::LaterProblem, linked)
