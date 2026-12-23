@@ -1789,9 +1789,11 @@ test('live updates follow late branches, preserve manual and stage views, and re
   assert.deepEqual(await camera(page), updated);
   await node(page, 'e22').locator('.node-open').click();
   const panel = await inspector(page, 'e22');
+  const inspecting = await box(node(page, 'e22'));
   await panel.evaluate(el => { el.scrollTop = 60; });
   await advance(22, 23);
   await inspector(page, 'e22');
+  assert.deepEqual(await box(node(page, 'e22')), inspecting);
   assert.equal(await panel.evaluate(el => el.scrollTop), 60);
 });
 
@@ -1978,16 +1980,21 @@ test('mobile task and project entry centers the latest card below the controls a
       await tab.setViewportSize({ width, height: width === 320 ? 568 : 800 });
     });
     await assertLatestCentered(page, node(page, 'e15'));
-    const scales = await page.evaluate(() => {
+    const transition = await page.evaluate(async () => {
       const stage = document.getElementById('canvas-stage')!;
-      const observer = new MutationObserver(() => {});
+      const ready = () => stage.matches('[data-level=project][data-zoom="1"]:not([data-moving])');
+      const changes: MutationRecord[] = [];
+      const observer = new MutationObserver(records => changes.push(...records));
       observer.observe(stage, { attributes: true, attributeFilter: ['data-zoom', 'data-moving'], attributeOldValue: true });
       document.getElementById('project-back')!.click();
-      const values = observer.takeRecords().map(change => change.oldValue);
+      const immediate = ready();
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      changes.push(...observer.takeRecords());
       observer.disconnect();
-      return values;
+      const transient = changes.some(change => change.attributeName === 'data-moving' || change.oldValue !== '1');
+      return { immediate, afterPaint: ready(), transient };
     });
-    assert.ok(scales.every(scale => scale === '1'));
+    assert.deepEqual(transition, { immediate: true, afterPaint: true, transient: false });
     const latest = projectCard(page, 'docs-localize');
     await assertLatestCentered(page, latest);
     await latest.locator('.project-open').tap();
