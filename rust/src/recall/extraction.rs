@@ -100,11 +100,13 @@ impl Source<'_> {
             if !matches!(kind, "method" | "decision" | "progress") {
                 return None;
             }
+            // Review the nearest decision on the winning route even if
+            // the projected approach is a method implementing that choice.
+            if kind == "decision" && decision.is_none() {
+                graph.acceptance(parent)?;
+                decision = Some(parent);
+            }
             if approach.is_none() && kind != "progress" {
-                if kind == "decision" {
-                    graph.acceptance(parent)?;
-                    decision = Some(parent);
-                }
                 let text = field(e, "text");
                 approach = Some(json!({"kind":kind,"text":text}));
                 events.push(e);

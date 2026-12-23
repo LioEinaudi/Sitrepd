@@ -151,6 +151,41 @@ fn prefer_complete_evidenced_resolution_with_only_the_winning_approach() {
 }
 
 #[test]
+fn a_method_depends_on_the_decision_it_implements() {
+    let source = || {
+        task(
+            "original",
+            "Internal",
+            vec![
+                json!({"type":"problem","text":"Retry queue stalled"}),
+                json!({"type":"decision","text":"Bound retry queue depth","parent_id":"e2","files":["lib/retry.rs"]}),
+                json!({"type":"method","text":"Batch reads","parent_id":"e3"}),
+                json!({"type":"resolve","text":"Reduced latency","evidence":"Latency stable","ref":"e2","parent_id":"e4"}),
+            ],
+        )
+    };
+    let both = search(vec![source()], "all");
+    assert_eq!(both.len(), 2);
+    assert!(both.iter().any(|unit| unit["approach"]["kind"] == "method"));
+    assert!(both.iter().any(|unit| unit["kind"] == "decision"));
+    let request = query("resolution");
+    let candidates = || Candidates::new(vec![source()], &request);
+    let mut sibling = task(
+        "other",
+        "Internal",
+        vec![json!({"type":"problem","text":"Recurred","files":["lib/retry.rs"]})],
+    );
+    sibling.events[1]["_order"] = 8.into();
+    assert!(candidates().evaluate(vec![sibling], &request).is_empty());
+    let mut truncated = candidates();
+    truncated.truncated("Internal");
+    assert!(truncated.evaluate(vec![], &request).is_empty());
+    let mut unverified = source();
+    unverified.gap = true;
+    assert!(search(vec![unverified], "resolution").is_empty());
+}
+
+#[test]
 fn dropped_hidden_incomplete_and_unsafe_routes_are_never_projected() {
     for (i, key, value) in [
         (1, "outcome", "dropped"),

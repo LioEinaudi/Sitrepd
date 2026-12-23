@@ -121,7 +121,7 @@ impl Unit {
 pub(super) fn select(mut units: Vec<Unit>, tasks: &[Targets], limit: usize) -> Vec<Value> {
     let covered: HashSet<_> = units
         .iter()
-        .filter(|u| u.item["kind"] == "resolution")
+        .filter(|u| u.item["approach"]["kind"] == "decision")
         .filter_map(|u| Some((u.task, u.decision?)))
         .collect();
     units.retain(|u| !covered.contains(&(u.task, u.receipt)));
