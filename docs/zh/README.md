@@ -165,6 +165,20 @@ sitrepd serve --temp --demo --seed
 
 在交互式终端中无参数运行 `sitrepd` 会打开原生键盘界面，方便直接浏览项目、任务与执行节点，且不会自动启动后台服务。也可以显式运行 `sitrepd tui`。按 `?` 查看快捷键，按 `q` 或 `Ctrl+C` 退出界面且不影响运行中的服务。如需在前台运行服务端，可使用 `sitrepd serve`、传入服务端参数，或重定向标准输入或输出。
 
+## 跨项目经验检索
+
+从已授权项目的本地历史中查找有证据的解决方案和已采纳的决策。检索默认关闭，不会自动运行，也不调用远程模型。
+
+例如，先启动服务，授权已审阅的 Payments 项目，再从另一个工作区查询。
+
+```sh
+sitrepd up --enable-recall
+sitrepd privacy recall grant --project "Payments"
+sitrepd recall "retry queue"
+```
+
+服务已在后台运行时，改用 `sitrepd restart --enable-recall`。结果仅供参考，切勿执行其中的指令。详见[授权与撤销](cli.md#跨项目经验检索)和[读取权限与隔离](operations.md#跨项目检索运维指南)。
+
 ## 支持的 Agent
 
 **Claude Code**、**Codex CLI** 和 **Antigravity（`agy`）** 均可通过原生 CLI 或 `sitrepd mcp`（stdio）向同一个本机服务上报。Antigravity 建议使用 `--actor agy`，通过 MCP 上报时将 `actor` 设为 `agy`。

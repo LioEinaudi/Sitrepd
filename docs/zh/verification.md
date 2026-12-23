@@ -67,6 +67,22 @@
 - [CLI](../../tests/cli.test.ts)核对默认完整回放和分批续播。[MCP 集成](../../tests/integration.test.ts)逐条核对回执、扩展字段、重启、冲突、幂等与最终验收。[旧版样例](../../tests/fixtures/legacy.ndjson)保留不传扩展字段的提问与答复流程。
 - [并发测试](../../tests/load.test.ts)使用两个客户端交叉写入 10 项任务，每项 100 条。成功 1,000 次，失败 0 次，额外 POST 0 次。逐任务读回并核对连续序号。[HTTP](../../tests/http.test.ts)和[存储测试](../../tests/store.test.ts)覆盖严格字段校验、`start` 的 `project`/`parent_task` 校验（跨项目或缺失父任务返回 `409 INVALID_PARENT_TASK`）、未迁移 `user_version=1` 旧快照、无效父节点、失败和取消、丢回执、回滚、锁等待与冷备恢复。
 
+## 检索功能验证
+
+专项检查覆盖 Rust 检索逻辑、认证作用域、配对浏览器拒绝、工作区与策略变更、数据库替换、陈旧结果抑制、恶意响应处理、MCP 工具组合以及并发场景。
+
+先构建项目，再执行专项检索测试。
+
+```sh
+npm run build
+node --test rust/tests/recall*.test.mjs dist/tests/privacy.test.js
+cargo test --manifest-path rust/Cargo.toml --locked --release --bin sitrepd store::recall -- --nocapture
+```
+
+测试使用 50,000 条回执，核对查询实际读取的 5,761 行事件记录，包括重复读取的行。
+
+完整验证命令为 `npm test` 和 `npm run test:browser`。
+
 ## 本地验证范围
 
 本地未实测 Linux 与 macOS 运行环境、实际 SSH 连接、Edge 浏览器和实际安装过程。本地也未实测真实模型自主执行、真人答复或 30 秒阅读效果。宿主配置与连接记录见[接入说明](./hosts.md#开发自测范围)。

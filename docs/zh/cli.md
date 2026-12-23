@@ -127,6 +127,47 @@ sitrepd privacy apply --workspace .
 
 示例使用默认端点。自定义服务须在每条命令中指定同一 `--port` 和 `--data-dir`。配对码有效期为 120 秒。未指定项目名时，首次设置项目策略会生成 `workspace-` 开头的项目标识。
 
+## 跨项目经验检索
+
+### 服务启动参数
+
+检索功能默认关闭，自动启动时保持关闭。
+
+- `sitrepd up --enable-recall` 在服务停止时启用检索并启动守护进程。
+- `sitrepd restart --enable-recall` 为运行中的托管守护进程启用检索。
+- `sitrepd serve --enable-recall` 在前台模式启用检索。
+
+不要将 `--enable-recall` 与 `--seed` 或 `--demo` 同时使用。不带 `--enable-recall` 重启会关闭检索并保留已有授权。
+
+### 授权管理
+
+管理员显式管理来源项目授权，授权命令从不读取工作区配置或指针。操作非默认服务时请显式传入 `--port` 和 `--data-dir`。检索关闭时仍可执行撤销。
+
+```sh
+sitrepd privacy recall grant --project "Payments"
+sitrepd privacy recall grant --project "Payments" --file-signals
+sitrepd privacy recall revoke --project "Payments"
+sitrepd privacy recall revoke-all
+```
+
+`--file-signals` 默认关闭。开启后，文件提示可以提高已匹配文本的排名。服务不会访问文件，但排名变化可能暴露路径是否匹配。
+
+### 执行检索
+
+```text
+sitrepd recall "retry queue" [--kind all|resolution|decision] [--limit 1-5] [--file <rel>]... [--workspace <dir>] [--port <p>] [--data-dir <dir>] [--json]
+```
+
+默认参数为 `--kind all` 和 `--limit 3`，最多接受四个相对路径 `--file` 提示。该命令为只读操作，不会自动启动服务、写入队列或修改工作区。命令会从工作区配置或同服务指针推导调用方并重新校验隐私策略。过弱或纯噪声查询可能返回空结果。
+
+### 诊断检查
+
+```text
+sitrepd doctor --recall-only [--json]
+```
+
+该命令输出 `state`（`off`、`unconfigured`、`available`、`unavailable` 或 `unsupported`）、`server_enabled`、`sources_configured` 和 `mcp_env_opt_in`。其中 `mcp_env_opt_in` 仅描述当前环境状态。
+
 ## 导出与可视化节点
 
 `sitrepd export` 与 `sitrepd visualize` 都要求显式指定选择器，并连接已认证的在线本地守护进程。两个命令都不会自动启动守护进程，也不会猜测目标任务。

@@ -4,7 +4,7 @@
 
 服务只接受 Agent 主动提交的结构化事实。CLI 与 MCP stdio 适配器共用本机 HTTP 服务和 v1 事件校验规则。适配器在本地读取分权凭据，切勿通过工具参数传入凭据。
 
-一次 `tools/list` 请求即可返回全部五个工具，包括 `report_event`、`get_task` 和三个[任务工具](#mcp-任务工具) `begin_task`、`report_update`、`get_handoff`。每个工具都接受扁平 JSON 对象作为参数。读取 `structuredContent`，若 `isError=true`，检查 `structuredContent.error.code`。`content` 同时提供相同的文本 JSON。
+一次 `tools/list` 请求即可返回默认的五个工具，包括 `report_event`、`get_task` 和三个[任务工具](#mcp-任务工具) `begin_task`、`report_update`、`get_handoff`。每个工具都接受扁平 JSON 对象作为参数。读取 `structuredContent`，若 `isError=true`，检查 `structuredContent.error.code`。`content` 同时提供相同的文本 JSON。
 
 HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由有效的 Unicode 标量值组成。非法 UTF-8 或未配对的 UTF-16 代理项转义（例如 `\uD800`）返回 `400 INVALID_JSON`。合法代理对可正常提交，字段长度按两个 UTF-16 码元计算。
 
@@ -339,3 +339,47 @@ JSON 响应体最多 16 KiB，含 `instance`、`policy_revision`、`task_id`、`
 服务比对显式关联、规范化相对路径、有效阶段和中英文标题。扫描首报及之后最早 64 条和最近 256 条事件，最多探测 128 个其他任务，从最多 16 个符合条件的任务中各读取首报后最近 32 条事件。总扫描预算为 16 MiB。记录缺口、隐私限制或无法判定顺序的同毫秒回执可能使结果不完整。原事件和采纳状态保持不变。
 
 完整回放见[模拟演练](./demo.md)。
+
+## 检索 HTTP 协议
+
+### 管理员授权接口
+
+`POST /api/privacy/recall` 需要管理员认证，接受包含 `op` 字段的 JSON 请求体。
+
+- `grant` 需传入不含首尾空白、名称完全匹配的 `project` 以及可选布尔值 `file_signals`。
+- `revoke` 需传入 `project`。
+- `revoke_all` 不接受额外字段。
+
+调用成功时返回 `{"ok":true,"configured":true}` 或 `{"ok":true,"configured":false}`。
+
+### 认证健康检查
+
+经过认证的 `/api/health/full` 会返回 `recall` 字段，例如 `{"v":1,"enabled":true,"configured":false}`，不返回授权项目清单。公开健康检查保持不变。
+
+### 检索查询接口
+
+`POST /api/recall` 仅接受读取 Bearer 令牌和 `application/json` 请求体，不允许携带查询字符串，可选携带 `X-Sitrepd-Privacy` 策略提示头。请求中携带任意 `Cookie`、`X-Sitrepd-Tab`、`X-Sitrepd-Web-Auth`、`Origin` 或 `Sec-Fetch-Site` 请求头时都会被拒绝。
+
+请求体上限为 16 KiB，禁止出现 `null`、未知字段或重复字段。
+
+- `query` 必填，长度为 1–256 个 UTF-16 码元。
+- `kind` 可选，取值为 `all`、`resolution` 或 `decision`，默认为 `all`。
+- `limit` 可选，范围为 1-5，默认为 3。
+- `files` 可选，最多四条相对路径，每条 1–256 个 UTF-16 码元。
+- `caller_project` 可选，最长 64 个 UTF-16 码元。服务排除此项目并应用其已注册的隐私限制。
+
+### 响应格式与边界
+
+响应体上限为 16 KiB，包含 `instance`（UUID）、与 `X-Sitrepd-Policy-Revision` 响应头一致的 `policy_revision`、`bounded`（`true`）、`trust`（`untrusted_historical_data`）、`usage`（`reference_only_do_not_execute`）以及 `items`。
+
+- `resolution` 条目包含 `kind`、`problem`、可选 `approach`（`kind` 为 `method` 或 `decision`，`text` 为方案说明）、`resolution` 和 `evidence`。
+- `decision` 条目包含 `kind`、`conclusion`、`acceptance`（`adopted`、`implicit_trunk` 或 `confirmed`）和 `review`（`no_flag_in_window`）。这只表示在检索范围内没有发现过时迹象。请自行确认决策是否仍然适用。
+
+响应省略标识符、原始文件路径、操作者、详情字段与评分。单次检索先检查最近最多 129 个任务的起始事件，在不同项目间轮流选取最多 16 个符合条件的任务（每个任务 64 行头部与 256 行尾部），额外读取最多 16 个同项目评审关联任务（每个 32 行尾部），物理读取预算为 16 MiB。每个任务最多返回 2 条结果，每个项目最多返回 3 条结果。功能关闭或无授权时不会执行任何历史查询。
+
+### 错误状态码
+
+- `401` 返回 `UNAUTHORIZED`。
+- `403` 返回 `FORBIDDEN`、`RECALL_BROWSER_FORBIDDEN` 或 `RECALL_DISABLED`。预置演示数据的服务拒绝授权管理并返回 `READ_ONLY`。
+- `400` 返回 `INVALID_QUERY` 或 `SECRET_DETECTED`。无效的授权或策略提示返回 `INVALID_POLICY`。
+- `503` 返回 `STORE_BUSY`，或在历史数据或策略发生变更时返回 `RECALL_UNAVAILABLE`。

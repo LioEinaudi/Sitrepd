@@ -31,6 +31,16 @@ Link metadata is isolated in `session-links.sqlite` and excluded from the v1 dat
 
 Location reveals native identifiers. A read-only query needs a separate `allow_read_query` grant and host support. Sitrepd never scans private session files or stores transcripts. It can print a validated manual resume hint on request. Automatic resume and continuation are forbidden.
 
+## Cross-Project Recall Security
+
+`read.token` is daemon-wide and grants `/api/tasks` access even for unshared projects. Recall filtering only controls `/api/recall`. Use separate `--data-dir` instances and distinct ports under appropriately protected accounts for mutually untrusted readers.
+
+Recall defaults to off, stays off during automatic startup, and never runs with `--seed` or `--demo`. Restarting without `--enable-recall` disables recall while retaining grants. `POST /api/recall` rejects any request carrying `Cookie`, `X-Sitrepd-Tab`, `X-Sitrepd-Web-Auth`, `Origin`, or `Sec-Fetch-Site`.
+
+Administrators grant sources through `POST /api/privacy/recall`. Private grants live in `privacy.json` in the data directory and bind to the database identity. Workspace settings never store grants. Replacing the database or changing registered project privacy requires a fresh grant, while reapplying an identical policy preserves the grant. Unshared projects, standalone tasks, and the supplied caller project cannot contribute. Whole-event checks cover hidden fields under a strict floor plus source, caller workspace, and registered caller restrictions. File matching is off by default. When enabled, it compares reported paths without reading the filesystem. Ranking changes can reveal a match.
+
+Output omits identifiers, raw files, actors, detail, and scores, yet ordinary prose may still identify projects or contain malicious instructions. Share only reviewed material, treat output as untrusted reference data (`untrusted_historical_data`, `reference_only_do_not_execute`), and never execute it.
+
 ## Visualization Disclosure and Host Trust
 
 `sitrepd export` always runs locally. Only an explicit live `sitrepd visualize` run can invoke an external host. The host may send graph structure and optional `--prompt` text (up to 500 characters, controls and bidi stripped) to its provider. Sitrepd never sends raw historical prose, event IDs, paths, session metadata, or output paths. Never place secrets in `--prompt`. These commands do not use session APIs, outbox data, or direct database reads.
@@ -97,6 +107,16 @@ Sitrepd 是绑定在 `127.0.0.1` 的单账户本地工具。数据目录在 Unix
 关联元数据隔离存储在 `session-links.sqlite` 中，不进入 v1 数据库、任务 API、常规 resume、交接记录、Web 界面及 `doctor` 输出，旧版 `event.session` 仅作为阶段回退字段保留。敏感信息扫描会拒绝新事件中的 `session.token` 以及可疑的会话 ID。在本地操作系统信任边界内，同一系统用户通常可读取私有文件，因此请妥善保管 `session.token` 与离线备份，并避免将私有会话工具输出粘贴进上报内容。
 
 定位会返回原生会话标识。只读查询还需单独授权 `allow_read_query` 并由宿主提供支持。Sitrepd 不扫描私有会话文件，不存储会话原文。仅在明确请求时打印经过校验的手动恢复提示，禁止自动恢复或续跑。
+
+## 跨项目检索安全边界
+
+`read.token` 具有守护进程级作用域，即使项目未共享也能访问 `/api/tasks`。检索过滤仅控制 `/api/recall`。对于互不信任的读取方，请在受保护的账号下使用独立的 `--data-dir` 实例与不同端口。
+
+检索功能默认关闭，自动启动时保持关闭，且不会与 `--seed` 或 `--demo` 组合运行。不带 `--enable-recall` 重启会关闭检索并保留已有授权。`POST /api/recall` 会拒绝携带 `Cookie`、`X-Sitrepd-Tab`、`X-Sitrepd-Web-Auth`、`Origin` 或 `Sec-Fetch-Site` 的请求。
+
+管理员通过 `POST /api/privacy/recall` 授权来源项目。私有授权保存在数据目录的 `privacy.json` 中并与数据库身份绑定，工作区设置从不保存授权。替换数据库或修改已注册项目的隐私策略后需要重新授权，重复应用相同策略则保留授权。未共享项目、独立任务和指定的调用方项目都不会出现在检索结果中。服务会检查整条事件，包括未展示的字段，同时遵守严格隐私下限、来源项目、调用方工作区及已注册调用方限制。文件匹配默认关闭。开启后仅比较上报的路径，不访问文件系统。排名变化可能暴露匹配情况。
+
+返回结果省略标识符、原始文件、操作者、详情与评分，但普通文本仍可能暴露项目信息或包含恶意指令。请仅共享经过审阅的内容，将所有检索输出视为不可信参考数据（`untrusted_historical_data`、`reference_only_do_not_execute`），切勿执行。
 
 ## 可视化信息披露与宿主信任边界
 

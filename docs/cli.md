@@ -127,6 +127,47 @@ sitrepd privacy apply --workspace .
 
 These examples use the default endpoint. For a custom service, pass the same `--port` and `--data-dir` on each command. Use the actual code within 120 seconds. If the project has no name, enabling privacy assigns a `workspace-` identifier.
 
+## Cross-Project Recall
+
+### Service Flags
+
+Recall is off by default and remains off on automatic startup.
+
+- `sitrepd up --enable-recall` starts a stopped service with recall enabled.
+- `sitrepd restart --enable-recall` enables recall on a running managed daemon.
+- `sitrepd serve --enable-recall` enables recall in foreground mode.
+
+Never combine `--enable-recall` with `--seed` or `--demo`. Restarting without `--enable-recall` disables recall and retains existing grants.
+
+### Grant Management
+
+Administrators manage source grants explicitly and never through workspace configuration or pointers. Pass explicit `--port` and `--data-dir` for nondefault services. Revocation works even while recall is off.
+
+```sh
+sitrepd privacy recall grant --project "Payments"
+sitrepd privacy recall grant --project "Payments" --file-signals
+sitrepd privacy recall revoke --project "Payments"
+sitrepd privacy recall revoke-all
+```
+
+`--file-signals` is off by default. It boosts eligible text matches and never reads paths, though file matching may reveal that a file hint matched.
+
+### Querying Recall
+
+```text
+sitrepd recall "retry queue" [--kind all|resolution|decision] [--limit 1-5] [--file <rel>]... [--workspace <dir>] [--port <p>] [--data-dir <dir>] [--json]
+```
+
+Defaults are `--kind all` and `--limit 3`, with up to four relative `--file` hints. The command is read-only and performs no auto-start, queue writes, or workspace changes. It derives the caller from workspace configuration or a same-service pointer and rechecks privacy. Weak or noise-only queries may yield no items.
+
+### Diagnostics
+
+```text
+sitrepd doctor --recall-only [--json]
+```
+
+This command reports `state` (`off`, `unconfigured`, `available`, `unavailable`, or `unsupported`), `server_enabled`, `sources_configured`, and `mcp_env_opt_in`. The `mcp_env_opt_in` field describes the local environment only.
+
 ## Exporting and Visualizing Nodes
 
 `sitrepd export` and `sitrepd visualize` require explicit selectors and an online authenticated local daemon. Neither command auto-starts the daemon or guesses a target task.
