@@ -1,4 +1,5 @@
 import type { Icon, Detail } from './ui.js';
+import type { Reminders } from './reminders.js';
 
 export type ModuleContext = { task: Detail; seen: number };
 export type Card = {
@@ -6,7 +7,7 @@ export type Card = {
   actions?: HTMLElement;
   summary: HTMLElement;
   more?: string;
-  history?: () => HTMLElement;
+  history?: (reminders?: Reminders['show']) => HTMLElement;
 };
 
 // Bind the selector to its renderer here so modules can use different data shapes.

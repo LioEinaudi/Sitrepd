@@ -15,9 +15,9 @@ export const problems = defineModule({
       summary: el('p', 'muted', rows.length
         ? t(`未解决 ${open} · 已解决 ${rows.length - open}`, `Open ${open} · Resolved ${rows.length - open}`)
         : t('暂无问题', 'No problems yet')),
-      history: () => el('div', 'history', ...rows.map(({ problem, fix }) =>
+      history: reminders => el('div', 'history', ...rows.map(({ problem, fix }) =>
         el('div', 'pair', el('b', fix ? '' : 'fault', fix ? t('已解决', 'Resolved') : t('未解决', 'Open')),
-          record(problem), fix && record(fix)))),
+          record(problem), fix && record(fix))), reminders?.()),
     };
   },
 });
