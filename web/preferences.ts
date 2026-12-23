@@ -8,13 +8,13 @@ const settingsKey = 'sitrepd:modules';
 function clearFallback(key: string) {
   if (fallback.delete(key) && !fallback.size) document.getElementById('storage')!.hidden = true;
 }
-function get(key: string, refresh = false) {
+function get(key: string, refresh = false, unavailable: string | null = null) {
   if (!refresh && fallback.has(key)) return fallback.get(key)!;
   try {
     const value = localStorage.getItem(key);
     if (refresh) clearFallback(key);
     return value;
-  } catch { return fallback.get(key) ?? null; }
+  } catch { return fallback.get(key) ?? unavailable; }
 }
 function save(key: string, value: string) {
   try {
@@ -25,6 +25,65 @@ function save(key: string, value: string) {
     fallback.set(key, value);
     document.getElementById('storage')!.hidden = false;
   }
+}
+
+const featuredKey = 'sitrepd:featured-trees';
+export const MAX_PINS = 1024;
+export type FeaturedTrees = { v: 1; maxTrees: number; pins: string[] | null };
+
+function validLimit(n: number) {
+  return Number.isSafeInteger(n) && n >= 1 && n <= 20;
+}
+
+function validPin(value: unknown) {
+  return typeof value === 'string' && /^[pt]:[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+function featuredTrees(raw: string | null): FeaturedTrees {
+  try {
+    const value = JSON.parse(raw ?? 'null');
+    if (value?.v === 1 && Object.keys(value).length === 3 && validLimit(value.maxTrees)) {
+      const { pins } = value;
+      if (pins === null || (Array.isArray(pins) && pins.length <= MAX_PINS &&
+          pins.every(validPin) && new Set(pins).size === pins.length)) return value;
+    }
+  } catch { /* Ignore malformed browser data. */ }
+  return { v: 1, maxTrees: 5, pins: null };
+}
+
+export function setupFeaturedTrees(update: (value: FeaturedTrees) => void) {
+  // Reread before edits in case a storage event is pending. Keep the last snapshot
+  // only if access fails, so an actual removal still restores the defaults.
+  let snapshot: string | null = null;
+  function read(refresh = false) {
+    snapshot = get(featuredKey, refresh, snapshot);
+    return featuredTrees(snapshot);
+  }
+  function commit(value: FeaturedTrees) {
+    snapshot = JSON.stringify(value);
+    save(featuredKey, snapshot);
+    update(value);
+  }
+  window.addEventListener('storage', event => {
+    if (event.key === featuredKey || event.key === null) update(read(true));
+  });
+  update(read());
+  return {
+    setLimit(maxTrees: number) {
+      if (validLimit(maxTrees)) commit({ ...read(), maxTrees });
+    },
+    setPinned(fp: string, pinned: boolean) {
+      const latest = read();
+      const pins = latest.pins ?? [];
+      if (!validPin(fp) || pins.includes(fp) === pinned || (pinned && pins.length >= MAX_PINS)) {
+        return update(latest);
+      }
+      commit({ ...latest, pins: pinned ? [fp, ...pins] : pins.filter(pin => pin !== fp) });
+    },
+    restore() {
+      commit({ ...read(), pins: null });
+    },
+  };
 }
 
 const kindsKey = 'sitrepd:node-kinds';
