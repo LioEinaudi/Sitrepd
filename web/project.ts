@@ -13,6 +13,16 @@ export function projectTone(status: TaskSummary['status']) {
   return status === 'running' ? 'progress' : status === 'waiting' ? 'ask' : status;
 }
 
+function compareTime(a: string, b: string) {
+  if (a === b) return 0;
+  return Date.parse(a) - Date.parse(b) || (a < b ? -1 : 1);
+}
+
+function moreRecent(a: TaskSummary, b: TaskSummary) {
+  const order = compareTime(a.updated_at, b.updated_at) || compareTime(a.started_at, b.started_at);
+  return order ? order > 0 : a.task_id < b.task_id;
+}
+
 export function layoutProject(tasks: readonly TaskSummary[], narrow = false) {
   const { width, height, gap, rowGap } = narrow ? compact : desktop;
   const tiles = new Map<string, ProjectTile>();
@@ -26,7 +36,9 @@ export function layoutProject(tasks: readonly TaskSummary[], narrow = false) {
     a.started_at.localeCompare(b.started_at) || a.task_id.localeCompare(b.task_id));
   for (const task of ordered) tiles.set(task.task_id, { task, x: 0, y: 0, width, height });
   let previous: ProjectTile | undefined;
+  let latest: ProjectTile | undefined;
   for (const tile of tiles.values()) {
+    if (!latest || moreRecent(tile.task, latest.task)) latest = tile;
     const id = tile.task.parent_task;
     const parent = id ? tiles.get(id) : previous;
     // Never invent an edge for a parent outside the visible project.
@@ -63,7 +75,7 @@ export function layoutProject(tasks: readonly TaskSummary[], narrow = false) {
     x: 0, y: 0, width: Math.max(0, columns.length * (width + gap) - gap),
     height: Math.max(0, rows * pitch - rowGap),
   };
-  return { bounds, tiles, edges };
+  return { bounds, tiles, edges, latest };
 }
 
 export function projectEdge({ from, to }: ProjectEdge) {

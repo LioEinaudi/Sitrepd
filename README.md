@@ -150,11 +150,11 @@ sitrepd serve --temp --demo --seed --lang en
 
 When you see `Replayed all 24 demo reports.`, open the URL printed by the server (default [`http://127.0.0.1:4317/`](http://127.0.0.1:4317/)). If the port is busy, append `--port 4318`. Use `--lang zh` for Chinese sample data. The UI opens in English unless you saved a language with the top-right `中 / EN` switch. Agent reports stay in their original language.
 
-Three things to try in the demo:
+The Help Center Migration demo opens at 100% zoom on the most recently updated task. To explore the migration history, try these three actions.
 
-1. **Open `docs-move`** on the L1 Project Task Map (`Help Center Migration`) to enter its 15-node Execution Canvas.
-2. **Click `#3`** (`36 old URLs return 404`) to compare the discarded title-matching branch (`#5`, `dropped`) against the adopted article-ID fix (`#7`).
-3. **Click `#8`** (`Run checks in parallel`) to see `Links` (`#10`) and `Images` (`#12`) merge into `#15` while `Search` (`#14`) stops as `dropped`. Fold and expand branches with the pill on `#3` or `#8`, or click the top-left breadcrumb to return to L1.
+1. **Open `docs-move`**. Choose **Fit** on the L1 Project Task Map to find the card. Its Execution Canvas opens at 100% on `#15`.
+2. **Choose Link repair** or **Fit** and click `#3` (`36 old URLs return 404`) to compare the discarded title-matching branch (`#5`, `dropped`) against the adopted article-ID fix (`#7`).
+3. **Choose Fit** and click `#8` (`Run checks in parallel`) to see `Links` (`#10`) and `Images` (`#12`) merge into `#15` while `Search` (`#14`) stops as `dropped`. Fold and expand branches with the pill on `#3` or `#8`, or click the top-left breadcrumb to return to L1.
 
 Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremental replay, silence alerts, and disconnect recovery.
 

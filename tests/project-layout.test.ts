@@ -20,6 +20,29 @@ test('任务树按开工时间连接未指定父任务的节点，不因最近�
     [['import', 'verify'], ['verify', 'publish']]);
   for (const tile of tiles.values()) assert.equal(tile.height, bounds.height);
   assert.equal(layoutProject([]).bounds.width, 0);
+  assert.equal(layoutProject([]).latest, undefined);
+});
+
+test('项目树聚焦最近更新的任务，包括失败和取消的分支', () => {
+  for (const status of ['running', 'waiting', 'done', 'failed', 'cancelled'] as const) {
+    const branch = summary('branch', 2, 'root', status);
+    branch.updated_at = new Date(2000).toISOString();
+    const tasks = [summary('root', 1), branch, summary('next', 3, 'root')];
+    for (const input of [tasks, tasks.toReversed()]) {
+      const { latest, tiles } = layoutProject(input);
+      assert.equal(latest?.task, branch);
+      assert.equal(latest, tiles.get('branch'));
+    }
+  }
+});
+
+test('项目树更新时间相同时优先较晚开工的任务，再按任务 ID 升序选择', () => {
+  const tasks = [summary('first', 1), summary('second', 2)];
+  assert.equal(layoutProject(tasks).latest?.task.task_id, 'second');
+  tasks.push(summary('A', 2), summary('a', 2));
+  for (const input of [tasks, tasks.toReversed()]) {
+    assert.equal(layoutProject(input).latest?.task.task_id, 'A');
+  }
 });
 
 test('显式父任务优先于时间顺序，失败和取消的实验没有出边，缺失前置任务的分支仍可见', () => {
