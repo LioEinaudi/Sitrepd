@@ -65,6 +65,12 @@ Open **Problems** on the live canvas to see approaches that other tasks in this 
 
 Reminders stay separate from task nodes and counts. Switching tasks or projects, locking the session or changing the privacy policy clears the view. Timeline replay clears reminders and makes no reminder requests.
 
+## Live Decision Reviews
+
+The live Decisions panel lists all decisions. When any need review, its count changes to `N · ⚠ K`, where `N` is the total and `K` is the number flagged. Flagged entries display a `Needs review` / `待复核` pill, and the decision inspector shows the review explanation.
+
+Reports from other tasks in the project refresh the markers even on closed tasks. Entering Timeline Replay or locking the session clears the markers and stops review requests. The browser keeps review data in memory only.
+
 ## Timeline replay
 
 Choose **Replay** in L2 to start at the first report. Select a stage and choose **Replay from this stage** to start at its first root, or choose **Replay from here** in the L3 Node Inspector. Each starting point includes all earlier reports. Playback continues across all agents in server sequence order.

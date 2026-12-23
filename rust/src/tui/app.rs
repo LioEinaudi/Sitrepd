@@ -2,6 +2,7 @@ use super::pair::{Pairing, Request, Response};
 use super::publish::{Form, Intent};
 use super::{
     actions::{Reply, Work},
+    decision_reviews,
     input::Input,
     reminders,
 };
@@ -258,6 +259,7 @@ pub struct App {
     pub tree: Tree,
     pub browser: Option<Browser>,
     pub reminders: reminders::State,
+    pub reviews: decision_reviews::State,
     pub(super) policy_revision: Option<u64>,
     pub report: Vec<TerminalText>,
     pub managing: bool,
@@ -280,6 +282,7 @@ impl App {
         self.ticket += 1;
         self.browser = None;
         self.reset_reminders();
+        self.reset_reviews();
         self.want_load = true;
         self.scroll = 0;
         if matches!(self.modal, Modal::Form(_)) {
@@ -359,6 +362,7 @@ impl App {
                 }
             }
             Reply::Reminders(request, lines) => self.receive_reminders(request, lines),
+            Reply::DecisionReviews(request, reviews) => self.receive_reviews(request, reviews),
             Reply::Index(epoch, state, tasks, policy_revision, invalid) => {
                 self.refreshing = false;
                 if self.epoch != epoch {
@@ -373,15 +377,15 @@ impl App {
                     self.tree = Tree::default();
                 }
                 let before = self.tree.current().cloned();
-                let mut refresh_history = policy_revision != self.policy_revision;
+                let policy_changed = policy_revision != self.policy_revision;
+                let mut siblings_changed = false;
                 self.policy_revision = policy_revision;
                 if self.tree.tasks != tasks {
                     if let Some(t) = &before
                         && t.project.is_some()
-                        && matches!(t.status.as_str(), "running" | "waiting")
                     {
                         let peer = |other: &&Task| other.project == t.project && other.id != t.id;
-                        refresh_history |= self
+                        siblings_changed = self
                             .tree
                             .tasks
                             .iter()
@@ -402,8 +406,14 @@ impl App {
                     self.changed_task();
                 } else if self.browser.is_none() && !self.loading {
                     self.want_load = true;
-                } else if refresh_history {
-                    self.reset_reminders();
+                } else if policy_changed || siblings_changed {
+                    self.reset_reviews();
+                    if policy_changed
+                        || before
+                            .is_some_and(|t| matches!(t.status.as_str(), "running" | "waiting"))
+                    {
+                        self.reset_reminders();
+                    }
                 }
             }
             Reply::Loaded(ticket, id, instance, browser) => {
@@ -426,6 +436,7 @@ impl App {
                 }
                 self.browser = browser.ok();
                 self.reset_reminders();
+                self.reset_reviews();
                 if self.browser.is_none() {
                     self.message =
                         "Task unavailable or blocked by privacy policy. [r] Retry".into();
@@ -555,6 +566,7 @@ impl App {
         let work = self.handle_input(input);
         if self.browser.is_some() && before != self.inspected_node() {
             self.reset_reminders();
+            self.schedule_reviews();
         }
         work
     }
@@ -678,6 +690,7 @@ impl App {
             Char('r') => {
                 self.tree.failed.clear();
                 self.reset_reminders();
+                self.reset_reviews();
                 self.refresh();
             }
             Char('o') if self.online() && !self.web_busy => {

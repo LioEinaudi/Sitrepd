@@ -248,8 +248,16 @@ impl HistoricalPolicy {
         project: &str,
         local: Option<&Privacy>,
     ) -> Result<Self> {
-        ensure!(valid_project(project));
-        Self::strict(registry.clone(), Some(project), local)
+        Self::for_task(registry, Some(project), local)
+    }
+
+    pub fn for_task(
+        registry: &Registry,
+        project: Option<&str>,
+        local: Option<&Privacy>,
+    ) -> Result<Self> {
+        ensure!(project.is_none_or(valid_project));
+        Self::strict(registry.clone(), project, local)
     }
 
     fn strict(

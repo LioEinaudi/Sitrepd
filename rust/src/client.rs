@@ -223,6 +223,39 @@ impl Client {
         Ok(data)
     }
 
+    pub(crate) async fn decision_reviews(
+        &self,
+        task: &str,
+        version: u64,
+        local: Option<&crate::security::privacy::Privacy>,
+    ) -> Result<Value, AppError> {
+        if !valid_id(task) || !(1..=crate::protocol::MAX_SAFE).contains(&version) {
+            return Err(AppError::new(
+                400,
+                "INVALID_QUERY",
+                "Invalid decision review query",
+            ));
+        }
+        let path = format!(
+            "/api/decision-reviews/{}?version={version}",
+            task.replace(':', "%3A")
+        );
+        let (status, data) = self
+            .send(Scope::Read, &path, None, &mut false, local)
+            .await?;
+        if !status.is_success() {
+            return Err(response_error(status, &data));
+        }
+        if !valid_reviews(&data, task, version, self.expected_instance()) {
+            return Err(AppError::new(
+                502,
+                "INVALID_RESPONSE",
+                "Invalid decision review response",
+            ));
+        }
+        Ok(data)
+    }
+
     pub async fn report(&self, event: &Value) -> Result<Value, AppError> {
         let seq = event["base_version"].as_u64().unwrap_or_default() + 1;
         let mut receipt = self
@@ -273,13 +306,20 @@ impl Client {
                     "Service instance changed"
                 );
             }
-            if path.starts_with("/api/reminders/") {
+            let reviews = path.starts_with("/api/decision-reviews/");
+            if reviews || path.starts_with("/api/reminders/") {
                 connection.response_limit =
                     connection.response_limit.min(crate::protocol::MAX_BYTES);
             }
             let (status, mut data) = connection
                 .exchange(&self.endpoint, scope, path, body, dispatched, privacy)
                 .await?;
+            if reviews && status.is_success() {
+                anyhow::ensure!(
+                    connection.policy_revision.is_some()
+                        && data["policy_revision"].as_u64() == connection.policy_revision
+                );
+            }
             if path == "/api/tasks" && status.is_success() && data.is_object() {
                 data["policy_revision"] = connection.policy_revision.into();
             }
@@ -384,11 +424,121 @@ impl Client {
     }
 }
 
-fn valid_reminder(item: &Value) -> bool {
-    let only = |v: &Value, keys: &[&str]| {
-        v.as_object()
-            .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
+fn only(v: &Value, keys: &[&str]) -> bool {
+    v.as_object()
+        .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
+}
+
+fn valid_reviews(data: &Value, task: &str, version: u64, expected: Option<&str>) -> bool {
+    let Some(instance) = data["instance"].as_str() else {
+        return false;
     };
+    if !only(
+        data,
+        &[
+            "instance",
+            "policy_revision",
+            "task_id",
+            "version",
+            "trust",
+            "bounded",
+            "items",
+        ],
+    ) || !uuid::Uuid::parse_str(instance).is_ok_and(|id| id.to_string() == instance)
+        || expected.is_some_and(|i| i != instance)
+        || data["task_id"] != task
+        || data["version"] != version
+        || !data["policy_revision"]
+            .as_u64()
+            .is_some_and(|n| n <= crate::protocol::MAX_SAFE)
+        || data["trust"] != "untrusted_historical_data"
+        || data["bounded"] != true
+    {
+        return false;
+    }
+    let mut previous = 0;
+    data["items"].as_array().is_some_and(|items| {
+        items.len() <= 64
+            && items.iter().all(|item| {
+                let Some(seq) = item["seq"].as_u64() else {
+                    return false;
+                };
+                if seq <= previous || seq > version {
+                    return false;
+                }
+                previous = seq;
+                let evidence = match item["scope"].as_str() {
+                    Some("task") => item["evidence_seq"]
+                        .as_u64()
+                        .is_some_and(|n| n > seq && n <= version),
+                    Some("project") => item.get("evidence_seq").is_none(),
+                    _ => false,
+                };
+                let mut labels = ["link", "file", "stage", "topic"].into_iter();
+                evidence
+                    && only(
+                        item,
+                        &["seq", "reason", "scope", "evidence_seq", "matched_by"],
+                    )
+                    && matches!(
+                        item["reason"].as_str(),
+                        Some("replacement_report" | "later_problem" | "file_change")
+                    )
+                    && item["matched_by"].as_array().is_some_and(|a| {
+                        !a.is_empty() && a.iter().all(|v| labels.any(|label| v == label))
+                    })
+            })
+    })
+}
+
+#[test]
+fn reviews_reject_unexpected_prose_invalid_order_and_unbound_references() {
+    use serde_json::json;
+    let id = uuid::Uuid::new_v4().to_string();
+    let item = json!({"seq":2,"scope":"task","reason":"later_problem","evidence_seq":4,"matched_by":["link","file"]});
+    let data = json!({"instance":id,"task_id":"task","version":4,"policy_revision":0,"trust":"untrusted_historical_data","bounded":true,"items":[item]});
+    let valid = |v: &Value| valid_reviews(v, "task", 4, Some(&id));
+    assert!(valid(&data));
+    assert!(!valid_reviews(&data, "task", 4, Some("wrong")));
+    for patch in [
+        json!({"task_id":"elsewhere"}),
+        json!({"version":3}),
+        json!({"bounded":false}),
+        json!({"trust":"other"}),
+        json!({"text":"CANARY"}),
+        json!({"items":[item,item]}),
+        json!({"policy_revision":null}),
+        json!({"instance":"invalid"}),
+    ] {
+        let mut bad = data.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(!valid(&bad));
+    }
+    for patch in [
+        json!({"seq":0}),
+        json!({"seq":5}),
+        json!({"evidence_seq":2}),
+        json!({"evidence_seq":5}),
+        json!({"scope":"project"}),
+        json!({"reason":"unknown"}),
+        json!({"matched_by":["file","link"]}),
+        json!({"matched_by":["file","file"]}),
+        json!({"matched_by":[]}),
+        json!({"matched_by":["other"]}),
+        json!({"detail":"CANARY"}),
+    ] {
+        let mut bad = data.clone();
+        bad["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(!valid(&bad));
+    }
+}
+
+fn valid_reminder(item: &Value) -> bool {
     let part = |e: &Value| e["seq"].as_u64().is_some_and(|n| n > 0) && e["text"].is_string();
     let d = &item["dropped"];
     only(

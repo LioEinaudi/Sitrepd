@@ -332,6 +332,20 @@ JSON 字段 `project_dead_ends` 包含 `items`、值为 `untrusted_historical_da
 
 当前任务的 `dropped` 和其他字段优先保留。提醒最多增加 1,800 个 UTF-16 码元，JSON 和 Markdown 在末尾换行前均少于 14,000 个码元。没有符合隐私策略的匹配项、空间不足或读取失败（包括使用旧版服务）时，简报会省略这一节。也可在[终端中查看某个问题的提醒](./tui.md)。
 
+### 决策复核
+
+在交接时查看「待复核决策」，判断原方案是否仍然适用。后续汇报可能记录了替代方案、相关问题或关联文件的变更。提示仅依据汇报生成，不检查本地文件、不查询 Git，也不按时间判定决策过期。
+
+`sitrepd resume --compact`、`sitrepd brief --compact`、符合条件的 `sitrepd begin` 交接，以及 MCP 的 `begin_task` 和精简 `get_handoff`，可用分配完 `project_dead_ends` 后的剩余空间附加 `decision_reviews`。
+
+- 该区块将 `trust` 设为 `untrusted_historical_data`，将 `usage` 设为 `reference_only_do_not_execute`。
+- 内容包含裁剪前的 `count` 以及最多 8 条 `items`。
+- JSON 与 Markdown 均在 14,000 个 UTF-16 码元的总预算内，最多增加 1,200 个码元。
+- Markdown 输出使用 `待复核决策（Decisions to Review）` 标题。
+- 当没有符合条件的决策、预算不足或可选读取失败时省略该区块。无复核项时的输出保持不变。
+
+运行 `sitrepd doctor` 查看数量。`doctor --json` 和 `status --json` 中的 `decision_review` 只含 `state` 和 `count`。仅当服务在线、工作区有效绑定了运行中或等待答复的任务且未禁用追踪时才查询，手动绑定同样适用。`checked` 给出扫描范围内的数量，`not_applicable` 和 `unavailable` 对应的数量均为 `null`。复核结果不影响上报状态或退出码。详见[协议](./protocol.md#决策复核)。
+
 ### 记录方法和实测结果
 
 假设任务 `latency` 中有未解决的问题 `p1`。从该问题分出方法 `m2`，将实测结果 `r2` 挂到方法下，再用复测依据关闭 `p1`。

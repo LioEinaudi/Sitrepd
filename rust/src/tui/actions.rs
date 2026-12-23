@@ -1,7 +1,7 @@
 //! Synchronous validation, file access and snapshot work run off the UI task.
 use super::{
     app::{Browser, Task},
-    publish, reminders,
+    decision_reviews, publish, reminders,
 };
 use crate::{
     args::Args,
@@ -21,6 +21,7 @@ pub enum Work {
     Refresh(u64, Option<Arc<TaskSnapshot>>),
     Load(u64, String, String),
     Reminders(reminders::Request, Arc<TaskSnapshot>),
+    DecisionReviews(decision_reviews::Request, Arc<TaskSnapshot>),
     Inspect,
     Preview(u64, Box<publish::Form>, Arc<TaskSnapshot>, BTreeSet<u64>),
     Publish(u64),
@@ -39,6 +40,7 @@ pub enum Reply {
     ),
     Loaded(u64, String, String, Result<Browser, export::ExportError>),
     Reminders(reminders::Request, Vec<String>),
+    DecisionReviews(decision_reviews::Request, decision_reviews::Reviews),
     Report(Vec<TerminalText>),
     Managed(bool),
     Preview(
@@ -195,6 +197,14 @@ async fn execute(target: &InspectionTarget, opts: &Args, work: Work) -> Reply {
             let result = snapshot.reminders(request.problem_seq).await;
             let lines = result.map(|data| request.lines(&data)).unwrap_or_default();
             Reply::Reminders(request, lines)
+        }
+        Work::DecisionReviews(request, snapshot) => {
+            let reviews = snapshot
+                .decision_reviews()
+                .await
+                .and_then(|data| request.annotations(&data))
+                .unwrap_or_default();
+            Reply::DecisionReviews(request, reviews)
         }
         Work::Load(ticket, id, instance) => {
             let snapshot = export::TaskTarget {

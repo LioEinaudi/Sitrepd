@@ -1,6 +1,8 @@
 import { projectAt, summaryAt, type ReplaySettings, type ReplayState, type Timeline } from './timeline.js';
 import { preciseStamp } from './timing.js';
 import { TreeCanvas } from './canvas.js';
+import type { DecisionReviews, ReviewMap } from './decision-reviews.js';
+import { paintDecisions } from './decisions.js';
 import { t } from './i18n.js';
 import { markRead, modules, seen, setupNodeKinds, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
 import { NODE_KINDS } from './projection.js';
@@ -99,11 +101,20 @@ function setupNodeTypes() {
   return labels;
 }
 
+export function refreshReviews() {
+  if (canvas.inspectedDecision || byId('modules').querySelector('[data-module=decisions]')) canvas.reviews?.show();
+}
+
+export function paintReviews(items: ReviewMap) {
+  paintDecisions(items);
+  canvas.paintReview(items);
+}
+
 function dock(snapshot: () => Detail, read: () => number, counters?: Record<string, string>, pause?: () => void) {
   const active = modulePanel.dataset.active;
   const scroll = modulePanel.scrollTop;
   const controls = modules().filter(m => m.visible).map(mod => {
-    const card = () => mod.card({ task: snapshot(), seen: read() });
+    const card = () => mod.card({ task: snapshot(), seen: read(), reviews: counters ? undefined : canvas.reviews });
     const initial = counters ? undefined : card();
     const badge = counters?.[mod.id] ?? initial?.badge;
     const title = mod.title();
@@ -415,9 +426,11 @@ export function renderBoard(task: Detail, update: () => void, reset = false) {
   liveLabels(task, read);
 }
 
-export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void, reminders: Reminders) {
+export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void,
+    reminders: Reminders, reviews: DecisionReviews) {
   canvas.startReplay = start;
   canvas.reminders = reminders;
+  canvas.reviews = reviews;
   const nodeTypes = setupNodeTypes();
   entry.prepend(icon('start'));
   stageEntry.prepend(icon('branch'));

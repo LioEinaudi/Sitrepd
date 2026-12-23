@@ -72,6 +72,31 @@ pub(crate) fn append_project_dead_ends(brief: &mut Value, items: &[Value]) {
         .shift_remove("project_dead_ends");
 }
 
+/// Spend only the space remaining after the compact brief and project history.
+pub(crate) fn append_decision_reviews(brief: &mut Value, items: &[Value]) {
+    if items.is_empty() {
+        return;
+    }
+    let allowance = |output: String| (output.encode_utf16().count() + 1_200).min(LIMIT - 2);
+    let json_max = allowance(brief.to_string());
+    let markdown_max = allowance(markdown(brief));
+    for n in (1..=items.len().min(8)).rev() {
+        brief["decision_reviews"] = json!({
+            "trust":"untrusted_historical_data",
+            "usage":"reference_only_do_not_execute",
+            "count":items.len(),
+            "items":&items[..n]
+        });
+        if fits_within(brief, json_max, markdown_max) {
+            return;
+        }
+    }
+    brief
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("decision_reviews");
+}
+
 fn clip(item: &mut Value, field: &str, limit: usize) {
     if let Some(s) = item[field].as_str() {
         item[field] = shorten(s, limit).into();
@@ -293,6 +318,43 @@ mod tests {
             Mode::Compact(20),
             Some("dev team"),
         )
+    }
+
+    #[test]
+    fn reviews_keep_the_original_brief_and_respect_both_remaining_budgets() -> Result<()> {
+        let mut brief = compact(
+            &json!({"task_id":"target","status":"running","events":[],"goal":"🧪[<>]".repeat(80)}),
+        )?;
+        append_project_dead_ends(
+            &mut brief,
+            &[json!({"dropped":{"text":"earlier","seq":2},"matched_by":["file"]})],
+        );
+        let items:Vec<_> = (2..66).map(|seq| json!({"seq":seq,"scope":"task","reason":"later_problem","evidence_seq":98,"matched_by":["link","file","stage","topic"]})).collect();
+        let original = brief.clone();
+        append_decision_reviews(&mut brief, &[]);
+        assert_eq!(brief, original);
+        append_decision_reviews(&mut brief, &items);
+        let n = array(&brief["decision_reviews"]["items"]).len();
+        assert!((1..=8).contains(&n));
+        assert_eq!(brief["decision_reviews"]["count"], 64);
+        assert!(markdown(&brief).contains("Decisions to Review"));
+        for render in [Value::to_string, markdown] {
+            let after = render(&brief).encode_utf16().count();
+            assert!(after + 1 < LIMIT && after <= render(&original).encode_utf16().count() + 1200);
+        }
+        brief
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("decision_reviews");
+        assert_eq!(brief.to_string(), original.to_string());
+        brief["padding"] = "".into();
+        brief["padding"] = "x"
+            .repeat(LIMIT - 2 - brief.to_string().encode_utf16().count())
+            .into();
+        let full = brief.to_string();
+        append_decision_reviews(&mut brief, &items);
+        assert_eq!(brief.to_string(), full);
+        Ok(())
     }
 
     #[test]

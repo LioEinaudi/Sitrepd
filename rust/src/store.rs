@@ -7,6 +7,8 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavio
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, path::Path, time::Duration};
 
+mod decision_reviews;
+mod history;
 mod reminders;
 
 const SCHEMA: &str = "
@@ -43,7 +45,7 @@ pub struct Store {
     cache: HashMap<String, Recovery>,
     pub privacy: Registry,
     pub policy_revision: u64,
-    order: reminders::CommitOrder,
+    order: history::CommitOrder,
 }
 
 pub(crate) struct CommittedEvent {

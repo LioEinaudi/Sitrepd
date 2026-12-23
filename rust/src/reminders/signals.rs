@@ -35,7 +35,7 @@ const ZH: &[&str] = &[
     "默认阶段",
 ];
 
-pub(super) fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -72,7 +72,7 @@ fn cjk(c: char) -> bool {
         '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
 }
 
-pub(super) fn tokens(field: &str) -> HashSet<String> {
+pub(crate) fn tokens(field: &str) -> HashSet<String> {
     let mut text: String = field
         .chars()
         .map(|c| match c {
@@ -134,6 +134,34 @@ fn relative(path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+fn specific_stem(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next()?;
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    (!matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "" | "main"
+            | "index"
+            | "lib"
+            | "mod"
+            | "app"
+            | "test"
+            | "tests"
+            | "common"
+            | "utils"
+            | "readme"
+            | "cargo"
+            | "package"
+    ))
+    .then_some(stem)
+}
+
+pub(crate) fn exact_file(raw: &str) -> Option<String> {
+    match raw.trim().rsplit(['/', '\\']).next()? {
+        "" | "." | ".." => None,
+        _ => relative(raw).filter(|path| specific_stem(path).is_some()),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Paths {
     exact: HashSet<String>,
@@ -147,33 +175,18 @@ impl Paths {
         let Some(path) = relative(raw) else {
             return;
         };
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let parent = path.rsplit_once('/').map_or("", |(s, _)| s);
         if !matches!(parent, "" | "src" | "rust" | "web" | "tests") {
             self.parents.insert(parent.into());
         }
-        let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        if matches!(
-            stem.to_ascii_lowercase().as_str(),
-            "" | "main"
-                | "index"
-                | "lib"
-                | "mod"
-                | "app"
-                | "test"
-                | "tests"
-                | "common"
-                | "utils"
-                | "readme"
-                | "cargo"
-                | "package"
-        ) {
-            self.generic.insert(path);
-        } else {
+        if let Some(stem) = specific_stem(&path) {
             self.stems
                 .entry(stem.into())
                 .or_default()
                 .insert(parent.into());
             self.exact.insert(path);
+        } else {
+            self.generic.insert(path);
         }
     }
 

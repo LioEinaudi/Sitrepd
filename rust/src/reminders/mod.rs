@@ -1,6 +1,6 @@
 mod rank;
 mod routes;
-mod signals;
+pub(crate) mod signals;
 
 use crate::protocol::stage_name;
 pub(crate) use rank::rank;
