@@ -55,7 +55,7 @@ struct Server {
     demo: bool,
     stop: Option<Arc<Notify>>,
     store: Arc<Mutex<Store>>,
-    reminders: tokio::sync::Semaphore,
+    advisories: tokio::sync::Semaphore,
 }
 
 fn browser_route(path: &str) -> bool {
@@ -284,18 +284,22 @@ impl Server {
         }
         self.sessions.lock().await.access(h, self.port, false)
     }
-    async fn reminders(
+    async fn advisory(
         &self,
+        reviews: bool,
         url: &Url,
         encoded: &str,
         headers: &HeaderMap,
     ) -> Result<Response, AppError> {
         self.read(headers).await?;
-        let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid reminder query");
+        let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid advisory query");
         let task = percent_decode_str(encoded)
             .decode_utf8()
             .map_err(|_| invalid())?
             .into_owned();
+        if !valid_id(&task) {
+            return Err(invalid());
+        }
         let (mut version, mut problem) = (None, None);
         for (key, value) in url.query_pairs() {
             let n = value
@@ -305,7 +309,7 @@ impl Server {
                 .ok_or_else(invalid)?;
             match key.as_ref() {
                 "version" if version.is_none() => version = Some(n),
-                "problem_seq" if problem.is_none() => problem = Some(n),
+                "problem_seq" if !reviews && problem.is_none() => problem = Some(n),
                 _ => return Err(invalid()),
             }
         }
@@ -315,10 +319,39 @@ impl Server {
             .map(|v| Privacy::hint(v.to_str().map_err(|_| invalid())?))
             .transpose()?;
         let _permit = self
-            .reminders
+            .advisories
             .try_acquire()
             .map_err(|_| AppError::new(503, "STORE_BUSY", "Busy"))?;
         let id = task.clone();
+        if reviews {
+            let (mut scan, targets) = self
+                .with_store(move |store| {
+                    let (mut scan, events) = store.review_target(&id, version, local.as_ref())?;
+                    drop(store);
+                    let targets = scan.targets(events, version);
+                    Ok((scan, targets))
+                })
+                .await?;
+            let snapshot = scan.snapshot;
+            let id = task.clone();
+            let items = self
+                .with_store(move |store| {
+                    snapshot.check(&store, &id, version)?;
+                    let sources = scan.sources(&store, &targets)?;
+                    drop(store);
+                    Ok(scan.evaluate(targets, sources))
+                })
+                .await?;
+            let id = task.clone();
+            self.query(move |store| snapshot.check(store, &id, version))
+                .await?;
+            let body = json!({"instance":self.health["instance"],"policy_revision":snapshot.revision,
+                "task_id":task,"version":version,"trust":"untrusted_historical_data","bounded":true,"items":items});
+            if body.to_string().len() > MAX_BYTES {
+                return Err(AppError::internal());
+            }
+            return Ok(revision_response(&body, Some(snapshot.revision)));
+        }
         let (revision, mut items) = self
             .with_store(move |store| {
                 let inputs = store.reminder_inputs(&id, version, problem, local.as_ref())?;
@@ -330,7 +363,7 @@ impl Server {
         let id = task.clone();
         let (current, valid) = self
             .query(move |s| {
-                s.reminder_version(&id, version)?;
+                s.history_version(&id, version)?;
                 Ok((
                     s.policy_revision,
                     s.policy_revision == revision && s.privacy.current(),
@@ -533,7 +566,10 @@ impl Server {
             return self.proof(&url);
         }
         if let Some(encoded) = uri.path().strip_prefix("/api/reminders/") {
-            return self.reminders(&url, encoded, req.headers()).await;
+            return self.advisory(false, &url, encoded, req.headers()).await;
+        }
+        if let Some(encoded) = uri.path().strip_prefix("/api/decision-reviews/") {
+            return self.advisory(true, &url, encoded, req.headers()).await;
         }
         if let Some(encoded) = url
             .path()
@@ -720,7 +756,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         demo,
         stop: daemon.then(|| stop.clone()),
         store: Arc::new(Mutex::new(store)),
-        reminders: tokio::sync::Semaphore::new(2),
+        advisories: tokio::sync::Semaphore::new(2),
     });
     let task = tokio::spawn(listen(listener, server, stop.clone()));
     println!(

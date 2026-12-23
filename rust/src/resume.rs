@@ -264,7 +264,7 @@ fn json_poll(text: &str) -> bool {
     POLL.is_match(text)
 }
 
-fn polling_title(text: &str) -> bool {
+pub(crate) fn polling_title(text: &str) -> bool {
     if raw_json(text) {
         return json_poll(text);
     }

@@ -1,6 +1,9 @@
 //! Indexed probes and bounded physical windows only. Do not use snapshot
 //! recovery here, since recovery can read an entire task's event history.
-use super::{AppError, Connection, HashMap, Row, Store, Value, params, stored_event};
+use super::{
+    AppError, Connection, HashMap, Store, Value,
+    history::{Budget, CommitOrder, MAX_PAYLOAD},
+};
 use crate::{
     protocol::{MAX_SAFE, stage_name, valid_id},
     reminders::{Context, Inputs, field, trace},
@@ -9,114 +12,17 @@ use crate::{
         terminal::control,
     },
 };
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 type Result<T> = std::result::Result<T, AppError>;
 const WINDOW: &str = "SELECT payload, seq, received_at FROM events
     WHERE task_id=? AND seq>1 ORDER BY seq DESC LIMIT 128";
-const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
-
-// v1 events are WITHOUT ROWID. Retain a bounded commit order under the
-// single writer lock. Never guess a cross-task tie from task IDs or seq.
-#[derive(Default)]
-pub(super) struct CommitOrder(VecDeque<(String, i64)>);
-impl CommitOrder {
-    pub(super) fn record(&mut self, task: &str, seq: i64) {
-        if self.0.len() == 16384 {
-            self.0.pop_front();
-        }
-        self.0.push_back((task.to_owned(), seq));
-    }
-
-    fn position(&self, event: &Value) -> Option<usize> {
-        let seq = event["seq"].as_i64()?;
-        self.0
-            .iter()
-            .rposition(|(id, n)| *n == seq && id == field(event, "task_id"))
-    }
-
-    fn eligible(&self, event: &Value, finish: Option<&Value>) -> bool {
-        let Some(end) = finish else {
-            return true;
-        };
-        let at = field(event, "received_at");
-        let cutoff = field(end, "received_at");
-        at < cutoff
-            || (at == cutoff
-                && self
-                    .position(event)
-                    .zip(self.position(end))
-                    .is_some_and(|(i, j)| i < j))
-    }
-}
-
-#[derive(Default)]
-struct Budget {
-    bytes: usize,
-    sources: usize,
-    drops: usize,
-    #[cfg(test)]
-    rows: usize,
-}
-
-impl Budget {
-    fn charge(&mut self, bytes: usize) -> bool {
-        if bytes > MAX_PAYLOAD - self.bytes {
-            self.bytes = MAX_PAYLOAD;
-            return false;
-        }
-        self.bytes += bytes;
-        true
-    }
-
-    fn event(&mut self, row: &Row<'_>, task: &str) -> Result<Option<Value>> {
-        let raw = row.get_ref(0)?.as_str().map_err(|_| AppError::internal())?;
-        let timestamp = row.get_ref(2)?.as_str().map_err(|_| AppError::internal())?;
-        if !self.charge(raw.len() + timestamp.len()) {
-            return Ok(None);
-        }
-        let e = stored_event(row)?;
-        Ok((e["task_id"] == task && valid_id(field(&e, "event_id"))).then_some(e))
-    }
-
-    fn at(&mut self, db: &Connection, task: &str, seq: u64) -> Result<Option<Value>> {
-        let mut stmt = db.prepare_cached(
-            "SELECT payload, seq, received_at FROM events WHERE task_id=? AND seq=?",
-        )?;
-        let mut rows = stmt.query(params![task, seq as i64])?;
-        match rows.next()? {
-            Some(r) => self.event(r, task),
-            None => Ok(None),
-        }
-    }
-}
 
 fn invalid() -> AppError {
     AppError::new(400, "INVALID_QUERY", "Invalid reminder query")
 }
 
 impl Store {
-    pub fn reminder_version(&self, task: &str, version: u64) -> Result<()> {
-        let mut stmt = self
-            .db
-            .prepare_cached("SELECT seq FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1")?;
-        let mut rows = stmt.query([task])?;
-        let current = rows
-            .next()?
-            .ok_or_else(|| AppError::new(404, "TASK_NOT_FOUND", "未找到此任务"))?
-            .get::<_, i64>(0)? as u64;
-        if current != version {
-            return Err(AppError {
-                version: Some(current),
-                ..AppError::new(409, "VERSION_CONFLICT", "Task version changed")
-            });
-        }
-        Ok(())
-    }
-
     pub fn reminder_inputs(
         &self,
         task: &str,
@@ -131,7 +37,7 @@ impl Store {
             return Err(invalid());
         }
         let tx = self.db.unchecked_transaction()?;
-        self.reminder_version(task, version)?;
+        self.history_version(task, version)?;
         let mut budget = Budget::default();
         let mut inputs = Inputs::default();
         let focused = if let Some(n) = problem {

@@ -6,6 +6,7 @@ mod client;
 mod commands;
 mod config;
 mod daemon;
+mod decision_reviews;
 mod doctor;
 mod export;
 mod hooks;
