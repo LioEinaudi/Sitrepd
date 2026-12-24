@@ -21,9 +21,12 @@ const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RECORD: usize = 20 * 1024;
 const STAGE_PREFIX: &str = ".pending-";
 const STAGE_RANDOM: usize = 16;
-const INIT_GUARD: &str = "outbox.init.guard";
+// The existing persistent launcher guard also serializes creation of
+// the first queue directory. Never hold it across a client HTTP request.
+const INIT_GUARD: &str = "startup.guard";
 
-// Initialize at service startup. A rollover never creates queue files.
+// Foreground services may not have a launcher. Prepare the same guard
+// without taking the launcher's lock or creating files during rollover.
 pub(crate) fn prepare_rollover(data: &Path) -> Result<()> {
     let path = data.join(INIT_GUARD);
     match workspace::guard_options().create_new(true).open(&path) {

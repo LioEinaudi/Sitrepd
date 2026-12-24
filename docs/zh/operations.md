@@ -342,7 +342,7 @@ CLI 和 MCP 调用方须在首次请求前记录源任务、数据库 ID、版�
 
 源任务记为 `A`，后继任务记为 `B`，其他任务记为 `C`。绑定模式首次提交时，指针必须指向源任务 `A`（缺失返回 `409 MISSING_BINDING`，未提交 `B` 或无关 `C` 返回 `409 BINDING_CHANGED`）。仅当证明 `A` 已通过派生事件在 `base_version+1` 结束时，才允许在 `B`、`C` 或无指针下重放。收到双回执后， `A` 切至 `B` 或保持 `B`（`bound` 为 `true`），`C` 或无指针保持不动（`DUPLICATE_NOT_REBOUND`），指针写入失败则返回 `BINDING_NOT_SYNCED`、双回执、八项坐标和 `sitrepd use <B>`。
 
-绑定切换持有 `WorkspaceLock`，先校验指针端点（端口或目录漂移返回 `409 ENDPOINT_MISMATCH`），在 `Queue::lock` 前查询 `GET /api/tasks/{A}?after_seq={base_version}`，并在 `POST` 前释放客户端的队列锁，继续持有工作区锁。确认已提交时跳过队列检查。服务启动时在 `server_dir` 创建空文件 `outbox.init.guard`。尚未创建待发队列时，首次提交对该文件加共享锁并复查队列，首个写入者须持排他锁创建队列目录。若已有队列，服务端使用非阻塞的 `File::try_lock_shared` 锁定 `<server_dir>/outbox/guard`，直至 `tx.commit()` 完成。记录含重复键时阻止新写入。服务端无法检查原始 HTTP 调用方在 `server_dir` 之外维护的队列。
+绑定切换持有 `WorkspaceLock`，先校验指针端点（端口或目录漂移返回 `409 ENDPOINT_MISMATCH`），在 `Queue::lock` 前查询 `GET /api/tasks/{A}?after_seq={base_version}`，并在 `POST` 前释放客户端的队列锁，继续持有工作区锁。确认已提交时跳过队列检查。服务复用 `server_dir` 中的 `startup.guard`，缺失时在启动阶段创建。尚未创建待发队列时，首次提交对该文件加共享锁并复查队列，首个写入者须持排他锁创建队列目录。若已有队列，服务端使用非阻塞的 `File::try_lock_shared` 锁定 `<server_dir>/outbox/guard`，直至 `tx.commit()` 完成。记录含重复键时阻止新写入。服务端无法检查原始 HTTP 调用方在 `server_dir` 之外维护的队列。
 
 首次投递没有有效回执时，即使后续请求被拒，也可能已经提交。收到 `DELIVERY_UNCONFIRMED` 时，先依据错误载荷中的八项坐标（`request_id`、`previous_task_id`、`task_id`、`base_version`、`expected_database_id`、`finish_event_id`、`start_event_id`、`session_claim`）与服务端历史核对结果，再决定是否重试。
 
