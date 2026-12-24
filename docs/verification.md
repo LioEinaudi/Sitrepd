@@ -20,7 +20,7 @@ node benchmarks/scripts/bench.mjs --smoke
 
 ## Inline task histories on the project map
 
-The 13 tests in [project layout](../tests/project-layout.test.ts) and [expanded tasks](../tests/project-slots.test.ts) cover card placement, connector routing, negative bounds, header positioning and stored preferences. [Browser tests](../tests/browser.ts) check that the default view fetches one task history and the summary-only view fetches none. They also cover slow reads, rollback, duplicate event IDs, remembering a fully collapsed map, lock cleanup and header controls at 1440 px and 320 px.
+The [project layout](../tests/project-layout.test.ts) and [expanded task](../tests/project-slots.test.ts) tests cover 1,000 side branches, cycles, recovery links, obstacle avoidance, header placement and stored preferences. [Chromium tests](../tests/browser.ts) sample a 101-node task frame by frame. They check retained layers, progressive clipping, camera transforms, delayed responses, reversal and SVG endpoints. The suite also covers 1440 px and 320 × 568 layouts, a partially visible card versus an empty viewport after collapse, rollback, duplicate event IDs and lock cleanup. The default map fetches one history and the summary-only view fetches none.
 
 ## Sitrepd v0.4.0 verification
 
