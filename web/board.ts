@@ -10,7 +10,7 @@ import type { Reminders } from './reminders.js';
 import { kindLabel } from './tiles.js';
 import { el, icon, button, statuses, time, type Detail, type Summary } from './ui.js';
 
-export type { ProjectActions };
+export type { ProjectActions, ProjectChange } from './canvas.js';
 
 const byId = (id: string) => document.getElementById(id)!;
 const drawer = byId('sidebar');

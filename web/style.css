@@ -163,7 +163,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; font-
 }
 .spotlight .node:not([data-type=problem], [data-type=method], .method-result, [data-type=decision], [data-type=resolve], [data-outcome], .selected),
 .spotlight .cluster:not(.has-decision, :hover, :focus-within),
-.spotlight #links path:not(.merge, .troubleshooting, .project-link, .slot-link) { opacity: .24 }
+.spotlight #links path:not(.merge, .troubleshooting, .project-link) { opacity: .24 }
 .spotlight .node:focus-within { opacity: 1 }
 
 .cluster { position: absolute; border-radius: 17px }

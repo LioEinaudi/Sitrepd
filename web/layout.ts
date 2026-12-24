@@ -63,7 +63,7 @@ function assignInlets(group: Edge[], center: number, spine: boolean) {
 }
 
 export function layoutTree(tree: EventTree | ProjectedTree, folded: ReadonlySet<string> = new Set(),
-    narrow = false, anchor?: Tile) {
+    narrow = false, anchor?: Pick<Tile, 'id' | 'x' | 'y'>) {
   const projection = 'items' in tree ? tree : projectTree(tree, { compactMode: 'full', foldedBranchIds: folded });
   return placeTree(projection, narrow, anchor);
 }
@@ -90,7 +90,7 @@ function emptyScene(): Scene {
   return { tiles: new Map(), frames: [], edges: [], bounds: { x: 0, y: 0, width: 0, height: 0 } };
 }
 
-function placeTree(projection: ProjectedTree, narrow: boolean, anchor?: Tile,
+function placeTree(projection: ProjectedTree, narrow: boolean, anchor?: Pick<Tile, 'id' | 'x' | 'y'>,
     reserve?: Workspace, spineAt?: Uint32Array) {
   const { height, rowGap, head } = narrow ? compact : desktop;
   const pitch = height + rowGap;
@@ -122,6 +122,13 @@ function placeTree(projection: ProjectedTree, narrow: boolean, anchor?: Tile,
   const scene = emptyScene();
   connect(projection, work, scene, narrow, center, spineAt);
   const current = anchor && scene.tiles.get(anchor.id);
+  const dx = anchor && current ? anchor.x - current.x : 0;
+  if (dx) {
+    scene.bounds.x += dx;
+    for (const { source } of projection.items) slots[source.event.seq].tile.x += dx;
+    for (const frame of scene.frames) frame.x += dx;
+    for (const edge of scene.edges) if (edge.exit !== undefined) edge.exit += dx;
+  }
   const shift = anchor && current ? anchor.y - current.y : -scene.bounds.y;
   if (shift) {
     scene.bounds.y += shift;

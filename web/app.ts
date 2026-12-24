@@ -1,6 +1,6 @@
 import { createTimeline, initialState, pause, play, seek, step, transitionAt, type ReplaySettings } from './timeline.js';
 import { applyBoardSettings, closeTransientPanels, dismiss, mountReplay, unmountReplay, paintReviews, refreshReviews,
-  renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
+  renderBoard, renderProject, setupBoard, showEmpty, type ProjectChange } from './board.js';
 import { setupDecisionReviews, type ReviewResponse } from './decision-reviews.js';
 import { t } from './i18n.js';
 import { setupPairing } from './pairing.js';
@@ -536,7 +536,7 @@ class ProjectSession {
       if (saved) this.restore(saved);
       this.pump();
     }
-    this.draw(expansionChanged);
+    this.draw({ kind: expansionChanged ? 'remote' : 'settings' });
   }
 
   private toggle(id: string) {
@@ -548,13 +548,13 @@ class ProjectSession {
     if (canvasSettings.settings.projectExpansion === 'remember')
       canvasSettings.remember(this.name, [...this.slots.values()].map(slot => slot.summary));
     this.pump();
-    this.draw();
+    this.draw({ kind: 'toggle', id, expanded: !slot });
   }
 
-  draw(remoteExpansion = false) {
+  draw(change: ProjectChange = { kind: 'redraw' }) {
     const { densityControl, entryCamera } = canvasSettings.settings;
     renderProject(this.rows, {
-      slots: this.slots, densityControl, entryCamera, remoteExpansion, open: openTask,
+      slots: this.slots, densityControl, entryCamera, change, open: openTask,
       toggle: id => this.toggle(id), replay: openTaskAtReplay,
     });
   }
@@ -572,7 +572,7 @@ class ProjectSession {
     }
   }
 
-  update(rows: Summary[], changed: boolean) {
+  update(rows: Summary[], changed: boolean, entering: boolean) {
     this.rows = rows;
     const tasks = new Map(rows.map(row => [row.task_id, row]));
     for (const [id, slot] of [...this.slots]) {
@@ -587,7 +587,10 @@ class ProjectSession {
       }
     }
     this.pump();
-    if (changed) render();
+    if (changed) {
+      renderNav();
+      this.draw({ kind: entering ? 'entry' : 'poll' });
+    }
   }
 
   // Limit parallel reads without tying the lifetime of a slot to the index poll that started it.
@@ -634,7 +637,7 @@ class ProjectSession {
       slot.error = true;
     }
     slot.controller = undefined;
-    this.draw();
+    this.draw({ kind: 'detail', id: summary.task_id });
     this.pump();
   }
 }
@@ -650,9 +653,8 @@ function updateProject(rows: Summary[], changed: boolean) {
   if (!projectSession || projectSession.name !== project || projectSession.instance !== instance) {
     closeProject();
     projectSession = new ProjectSession(project, instance, rows);
-    changed = true;
-  }
-  projectSession.update(rows, changed);
+    projectSession.update(rows, true, true);
+  } else projectSession.update(rows, changed, false);
 }
 
 const reviews = setupDecisionReviews(async (task, signal) => {
