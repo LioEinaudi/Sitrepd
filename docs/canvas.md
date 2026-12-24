@@ -6,7 +6,7 @@ The embedded web UI provides a read-only browser view organized into three level
 
 ## Controls & Navigation
 
-Opening `/?project=<name>` expands the most recently updated running or waiting task by default. If none is active, the map expands the most recently updated task. Both views center the latest visible report at **100% zoom**, skipping hidden node types. If that report is grouped or folded, the canvas centers its **+N details** card or the head of its branch.
+Opening `/?project=<name>` expands the most recently updated running or waiting task by default. If none is active, the map expands the most recently updated task. By default, both views center the latest visible report at **100% zoom**, skipping hidden node types. If that report is grouped or folded, the canvas centers its **+N details** card or the head of its branch.
 
 Expand several tasks to compare histories without moving their summary cards. Header actions follow each history as you pan or zoom. **Fit** can zoom out to 5% on large project maps. With panels closed, `Esc` fits the map and keeps your tasks expanded. Use **Compact**, **Full**, node type filters and spotlight across expanded histories. If a filter hides every node in a task, choose **Reset All** to restore all types. Inspect any node on the map and use the arrow keys to navigate within that task. **Replay from here** opens its Execution Canvas at the selected report.
 
@@ -20,10 +20,33 @@ Live updates follow the latest visible card until you navigate elsewhere. If you
 | **Deep Links & Standalone Window** | Use `/?project=<name>` for a Project Task Map, `/?project=<name>&task=<id>` for a task canvas, or legacy `/?task=<id>` (`task` always takes precedence, and tasks without a project belong to **Standalone**). A local web manifest lets Chrome and Edge install the app as a standalone desktop window without promising offline caching. |
 | **Keyboard** | With the **Node Inspector** open, press `←` / `→` to step sequentially by report sequence and `↑` / `↓` to jump across adjacent parallel lanes. `Esc` dismisses an open popover, drawer, or inspector first. With these closed, press `Esc` to fit the graph and again to return to L1 when the project breadcrumb is available. |
 | **Top-Left HUD** | Click the menu button or press `Ctrl+B` / `⌘B` to toggle the **Projects & tasks** drawer (expand or collapse by project, click a project title for its task map, click a task row directly for its canvas, with legacy and ungrouped tasks under **Standalone**). In L2, click the project breadcrumb to return to the Project Task Map. Click the title for overview details, and click the unread badge (`+N new ✓`) to mark rendered nodes read. |
-| **Top-Right HUD** | The interface opens in English by default. The top-right `中` / `EN` toggle saves your choice in `localStorage` under `sitrepd:lang`, syncs across tabs, and never translates agent reports. In L2, open **Problems** or **Decisions** and click any row to locate its node. Click the gear icon to reorder or toggle modules or enable **Q&A**. Light/dark theme follows the OS by default and remembers manual toggles per browser. |
+| **Top-Right HUD** | The interface opens in English by default. The `中` / `EN` toggle saves your choice in `localStorage` under `sitrepd:lang`, syncs across tabs, and never translates agent reports. In L2, open **Problems** or **Decisions** and click any row to locate its node. The gear opens [Canvas Settings](#canvas-settings). The theme follows the OS by default and remembers manual changes per browser. |
 | **Bottom-Left HUD** | Click Sitrepd to open the built-in shortcut guide. |
 | **Bottom-Right HUD** | Navigate overflowing stage rails with the mouse wheel, horizontal drag, or left and right arrows, and click a stage to frame it. Toggle **Focus** to highlight issues, methods and decisions. Click the zoom percentage to reset to `100%`, click **Fit** to reframe everything, or click the rightmost arrow to collapse camera controls. |
 | **Minimap** | Click to jump or drag the viewport box to pan. Toggle with the map button (collapsed by default below `640 px` viewport width). |
+
+## Canvas Settings
+
+Open **Canvas Settings** from the top right. **Done** saves your edits in this browser and keeps changes from other tabs on the same origin for fields you left alone. **Cancel**, `Esc` and `×` discard unsaved edits, including a pending reset. Switching languages keeps your edits intact.
+
+| Preference | Options and default | When it applies |
+| --- | --- | --- |
+| On project entry | Expand the latest active task by default, or the most recently updated task if none is active. Choose **Collapse all** or **Remember last expanded state** to keep even an empty selection. | Next project entry |
+| Starting view | Center the latest visible report at **100%** by default, or choose **Fit** for the whole map. | Next project or task entry |
+| Default history view | Start in **Compact** by default, choose **Full**, or **Remember last choice** across live views. Only explicit live switches update this choice. | New live views, including new tasks with individual controls |
+| Compact / Full controls | Use the shared bottom-right bar by default or switch each expanded task independently from its header. | Immediately on the project map |
+| Minimap | **Auto** shows the map at widths of 640 px and up. Choose **Always show** or **Hidden by default**. | Immediately. The map button overrides this temporarily. |
+| Featured limit | Show 1–20 items, initially 5. **Restore automatic selection** clears pins and keeps the limit. | On **Done**. Edits in the sidebar apply immediately. |
+| Top modules | Show, hide or reorder **Problems**, **Decisions** and **Q&A**. The first two are visible by default. | Immediately |
+| Same-project past failed approaches | On by default. Turning it off clears reminders and stops pending and future reminder requests. | Turning it back on fetches once if **Problems** or a problem inspector is open on a live project task. |
+
+Changing entry defaults leaves open tasks, their current view and the camera in place. Timeline replay always starts in **Full** and leaves your remembered live choice alone.
+
+Choose **Restore all defaults**, then **Done** to reset all eight preferences and clear pins, remembered expansion, the last live history choice and any temporary minimap override. Language, theme, node type filters, sidebar open state and read cursors stay unchanged.
+
+The settings and guide never write task data to the server. Saved project and task references use fingerprints. Valid older preferences load without a startup write. If browser storage fails, changes apply only to the current page.
+
+For the **Quick guide**, click `?` at the top right or **Sitrepd** at the bottom left. Press `?` outside text fields and dialogs to toggle the guide, or `Esc` to close it. It covers task controls, filters, replay, gestures and keyboard navigation.
 
 ## Featured and All
 
@@ -39,7 +62,7 @@ The `sitrepd:featured-trees` entry in `localStorage` holds only the version, lim
 
 ## Compact and Full Views
 
-L2 opens in **Compact**. The canvas builds the full tree and resolves relationships before grouping details. Each group needs at least three consecutive eligible reports in the same stage from the same actor and sub-agent. Each of these patterns forms its own group.
+L2 opens in **Compact** by default. The canvas builds the full tree and resolves relationships before grouping details. Each group needs at least three consecutive eligible reports in the same stage from the same actor and sub-agent. Each of these patterns forms its own group.
 
 - Repeated plain main-path `progress` with matching titles after trimming, folding case, collapsing whitespace and replacing digit runs with a common marker. Numbered CI waits can group, as can results that differ only in numbers.
 - Main-path progress with `detail` or nonempty `files`, optionally interleaved with small, unmarked main-path decisions that have no children.

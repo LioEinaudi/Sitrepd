@@ -15,11 +15,12 @@ export function bindShell() {
     const zh = node.getAttribute('data-zh')!;
     translations.push(() => { node.textContent = t(zh, en); });
   }
-  for (const node of document.querySelectorAll('[data-label-zh]')) {
-    const zh = node.getAttribute('data-label-zh')!;
+  for (const node of document.querySelectorAll('[data-label-zh], [data-title-zh]')) {
+    const label = node.getAttribute('data-label-zh');
     for (const attr of ['aria-label', 'title']) {
       const en = node.getAttribute(attr);
-      if (en !== null) translations.push(() => node.setAttribute(attr, t(zh, en)));
+      const zh = attr === 'title' ? node.getAttribute('data-title-zh') ?? label : label;
+      if (en !== null && zh !== null) translations.push(() => node.setAttribute(attr, t(zh, en)));
     }
   }
   return (next: Language) => {

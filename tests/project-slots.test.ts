@@ -135,11 +135,12 @@ test('remembered expansion validates opaque hashes, incarnations, explicit empty
 });
 
 test('canvas settings accept partial preferences and reject malformed or unsupported values', () => {
-  const defaults = { v: 1, projectExpansion: 'latest', densityControl: 'global', entryCamera: 'latest' };
+  const defaults = { v: 2, projectExpansion: 'latest', densityControl: 'global', entryCamera: 'latest',
+    defaultHistoryView: 'compact', minimapMode: 'auto', showReminders: true };
   for (const raw of [null, '{', '{"v":2}', '{"v":1,"entryCamera":["fit"]}', '{"v":1,"projectExpansion":"all"}']) {
     assert.deepEqual(parseCanvasSettings(raw), defaults);
   }
   assert.deepEqual(parseCanvasSettings('{"v":1,"projectExpansion":"none"}'), { ...defaults, projectExpansion: 'none' });
   const settings = { v: 1, projectExpansion: 'remember', densityControl: 'per-task', entryCamera: 'fit' };
-  assert.deepEqual(parseCanvasSettings(JSON.stringify(settings)), settings);
+  assert.deepEqual(parseCanvasSettings(JSON.stringify(settings)), { ...defaults, ...settings, v: 2 });
 });

@@ -1,9 +1,11 @@
 import { createTimeline, initialState, pause, play, seek, step, transitionAt, type ReplaySettings } from './timeline.js';
-import { dismiss, mountReplay, unmountReplay, paintReviews, refreshReviews, renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
+import { applyBoardSettings, closeTransientPanels, dismiss, mountReplay, unmountReplay, paintReviews, refreshReviews,
+  renderBoard, renderProject, setupBoard, showEmpty } from './board.js';
 import { setupDecisionReviews, type ReviewResponse } from './decision-reviews.js';
 import { t } from './i18n.js';
 import { setupPairing } from './pairing.js';
-import { MAX_PINS, MAX_TREES, seen, setupCanvasSettings, setupFeaturedTrees, setupLanguage, slotFingerprint, type FeaturedTrees } from './preferences.js';
+import { MAX_PINS, MAX_TREES, seen, setupCanvasSettings, setupFeaturedTrees, setupLanguage,
+  setupPreferences, slotFingerprint, type FeaturedTrees } from './preferences.js';
 import { defaultExpandedTaskId } from './project.js';
 import { projectSidebar, type SidebarTree, type SidebarView } from './sidebar.js';
 import { setupReminders, type ReminderResponse } from './reminders.js';
@@ -298,8 +300,8 @@ function pinButton({ rows: [row], fingerprint, pinned }: SidebarTree) {
   return pin;
 }
 
-function featuredStatus(shown: number, overflow: number) {
-  if (featured.pins === null) return t('自动精选', 'Automatic selection');
+function featuredStatus(shown: number, overflow: number, selection = featured) {
+  if (selection.pins === null) return t('自动精选', 'Automatic selection');
   if (!shown) return t('暂无固定项', 'No pinned items');
   if (overflow) return t(`显示 ${shown} 项 · 另有 ${overflow} 项超出上限`, `${shown} shown · ${overflow} over limit`);
   return t(`已固定 ${shown} 项`, `${shown} pinned`);
@@ -534,7 +536,7 @@ class ProjectSession {
       if (saved) this.restore(saved);
       this.pump();
     }
-    this.draw();
+    this.draw(expansionChanged);
   }
 
   private toggle(id: string) {
@@ -549,10 +551,10 @@ class ProjectSession {
     this.draw();
   }
 
-  draw() {
+  draw(remoteExpansion = false) {
     const { densityControl, entryCamera } = canvasSettings.settings;
     renderProject(this.rows, {
-      slots: this.slots, densityControl, entryCamera, open: openTask,
+      slots: this.slots, densityControl, entryCamera, remoteExpansion, open: openTask,
       toggle: id => this.toggle(id), replay: openTaskAtReplay,
     });
   }
@@ -667,7 +669,7 @@ const reviews = setupDecisionReviews(async (task, signal) => {
 }, paintReviews);
 
 const reminders = setupReminders(async (seq, signal) => {
-  if (!current?.project || replay || pairing.locked() || policyRevision === null) return [];
+  if (!canvasSettings.settings.showReminders || !current?.project || replay || pairing.locked() || policyRevision === null) return [];
   const task = current;
   const query = new URLSearchParams({ version: String(task.version) });
   if (seq !== undefined) query.set('problem_seq', String(seq));
@@ -815,7 +817,7 @@ const pairing = setupPairing(() => {
   window.clearTimeout(timer);
   reads.abort();
   reads = new AbortController();
-  document.querySelector<HTMLDialogElement>('dialog[open]')?.close();
+  dialog.discard();
   // Keep a requested deep link through initial pairing only.
   if (instance || tasks.length) select();
   tasks = [];
@@ -830,7 +832,14 @@ const pairing = setupPairing(() => {
   connected(true);
 }, poll);
 
-const canvasSettings = setupCanvasSettings(changed => projectSession?.settingsChanged(changed));
+const canvasSettings = setupCanvasSettings(({ densityChanged, modulesChanged, expansionChanged, resetAuxiliary }) => {
+  applyBoardSettings(resetAuxiliary, modulesChanged, replay ? undefined : current);
+  if (modulesChanged) replay?.refresh();
+  if (projectSession) {
+    const restore = canvasSettings.settings.projectExpansion === 'remember' && !!expansionChanged?.(project);
+    if (restore || densityChanged) projectSession.settingsChanged(restore);
+  }
+});
 for (let n = 1; n <= MAX_TREES; n++) limit.add(new Option(String(n)));
 const preferences = setupFeaturedTrees(value => {
   featured = value;
@@ -849,8 +858,13 @@ showCurrent.onclick = () => {
   row?.scrollIntoView({ block: 'nearest' });
 };
 
-const relocalize = setupBoard(render, () => openProject(project), startReplay, reminders, reviews);
+const relocalize = setupBoard(() => openProject(project), startReplay, reminders, reviews);
+const dialog = setupPreferences(canvasSettings, preferences, closeTransientPanels, selection => {
+  const { featuredCount, overflowCount } = projectSidebar(tasks, selection, 'featured', '');
+  return featuredStatus(featuredCount, overflowCount, selection);
+});
 setupLanguage(() => {
+  dialog.labels();
   pairing.translate();
   query.placeholder = t('搜索项目、任务、目标或 Agent', 'Search projects, tasks, goals or agents');
   if (connection.className) connected(offline.hidden);
@@ -863,7 +877,7 @@ setupLanguage(() => {
 query.before(icon('search'));
 query.oninput = renderNav;
 window.addEventListener('storage', event => {
-  if (!event.key || event.key === 'sitrepd:modules' || event.key.startsWith('sitrepd:seen:')) render();
+  if (event.key === null || event.key.startsWith('sitrepd:seen:')) render();
 });
 window.addEventListener('online', poll);
 window.setInterval(checkSilence, 1000);

@@ -4,18 +4,18 @@ import { registry } from './registry.js';
 import { sha256Base64Url } from './sidebar.js';
 import { button, el, icon, type Detail, type Summary } from './ui.js';
 
-const fallback = new Map<string, string>();
+const fallback = new Map<string, string | null>();
 const settingsKey = 'sitrepd:modules';
 function clearFallback(key: string) {
   if (fallback.delete(key) && !fallback.size) document.getElementById('storage')!.hidden = true;
 }
 function get(key: string, refresh = false, unavailable: string | null = null) {
-  if (!refresh && fallback.has(key)) return fallback.get(key)!;
+  if (!refresh && fallback.has(key)) return fallback.get(key) ?? null;
   try {
     const value = localStorage.getItem(key);
     if (refresh) clearFallback(key);
     return value;
-  } catch { return fallback.get(key) ?? unavailable; }
+  } catch { return fallback.has(key) ? fallback.get(key) ?? null : unavailable; }
 }
 function save(key: string, value: string) {
   try {
@@ -28,27 +28,75 @@ function save(key: string, value: string) {
   }
 }
 
+function remove(key: string) {
+  try {
+    localStorage.removeItem(key);
+    clearFallback(key);
+  } catch {
+    // A failed delete must mask the old value even if reads still succeed.
+    fallback.set(key, null);
+    document.getElementById('storage')!.hidden = false;
+  }
+}
+
 const canvasKey = 'sitrepd:canvas-settings';
 const expandedKey = 'sitrepd:project-expanded';
+const historyKey = 'sitrepd:last-history-view';
 const expansionLimit = 32;
+type HistoryMode = 'compact' | 'full';
 export type CanvasSettings = {
-  v: 1;
+  v: 2;
   projectExpansion: 'latest' | 'none' | 'remember';
   densityControl: 'global' | 'per-task';
   entryCamera: 'latest' | 'fit';
+  defaultHistoryView: HistoryMode | 'remember';
+  minimapMode: 'auto' | 'always' | 'hidden';
+  showReminders: boolean;
+};
+const defaults: CanvasSettings = {
+  v: 2, projectExpansion: 'latest', densityControl: 'global', entryCamera: 'latest',
+  defaultHistoryView: 'compact', minimapMode: 'auto', showReminders: true,
 };
 
 export function parseCanvasSettings(raw: string | null): CanvasSettings {
-  const settings: CanvasSettings = { v: 1, projectExpansion: 'latest', densityControl: 'global', entryCamera: 'latest' };
+  try {
+    let value = JSON.parse(raw ?? 'null');
+    if (value?.v === 1 && Object.keys(value).every(key =>
+      ['v', 'projectExpansion', 'densityControl', 'entryCamera'].includes(key))) {
+      value = { ...defaults, ...value, v: 2 };
+    }
+    if (value?.v === 2 && Object.keys(value).length === 7 &&
+        ['latest', 'none', 'remember'].includes(value.projectExpansion) &&
+        ['global', 'per-task'].includes(value.densityControl) &&
+        ['latest', 'fit'].includes(value.entryCamera) &&
+        ['compact', 'full', 'remember'].includes(value.defaultHistoryView) &&
+        ['auto', 'always', 'hidden'].includes(value.minimapMode) &&
+        typeof value.showReminders === 'boolean') return value;
+  } catch { /* Malformed preferences use the defaults. */ }
+  return { ...defaults };
+}
+
+export function parseHistoryView(raw: string | null): HistoryMode {
   try {
     const value = JSON.parse(raw ?? 'null');
-    if (value?.v !== 1 || Object.keys(value).some(key => !Object.hasOwn(settings, key))) return settings;
-    if (value.projectExpansion === 'none' || value.projectExpansion === 'remember')
-      settings.projectExpansion = value.projectExpansion;
-    if (value.densityControl === 'per-task') settings.densityControl = value.densityControl;
-    if (value.entryCamera === 'fit') settings.entryCamera = value.entryCamera;
-  } catch { /* Malformed preferences use the defaults. */ }
-  return settings;
+    if (value?.v === 1 && Object.keys(value).length === 2 &&
+        (value.mode === 'compact' || value.mode === 'full')) return value.mode;
+  } catch { /* Missing and invalid choices start compact. */ }
+  return 'compact';
+}
+
+let committed: CanvasSettings | undefined;
+export function canvasSettings() {
+  return committed ??= parseCanvasSettings(get(canvasKey));
+}
+
+export function resolveInitialHistoryMode(): HistoryMode {
+  const mode = canvasSettings().defaultHistoryView;
+  return mode === 'remember' ? parseHistoryView(get(historyKey)) : mode;
+}
+
+export function recordHistoryChoice(mode: HistoryMode) {
+  if (canvasSettings().defaultHistoryView === 'remember') save(historyKey, JSON.stringify({ v: 1, mode }));
 }
 
 export function projectFingerprint(project: string) {
@@ -74,20 +122,46 @@ export function parseExpandedProjects(raw: string | null): Map<string, string[]>
   return new Map();
 }
 
-export function setupCanvasSettings(update: (expansionChanged: boolean) => void) {
-  let settings = parseCanvasSettings(get(canvasKey));
+type SettingsChange = {
+  densityChanged: boolean;
+  modulesChanged: boolean;
+  resetAuxiliary: boolean;
+  expansionChanged?: (project: string) => boolean;
+};
+
+export function setupCanvasSettings(update: (change: SettingsChange) => void) {
+  let expanded = parseExpandedProjects(get(expandedKey));
+  function apply(settings: CanvasSettings, modulesChanged: boolean, resetAuxiliary = false,
+      expansionChanged?: SettingsChange['expansionChanged']) {
+    const densityChanged = canvasSettings().densityControl !== settings.densityControl;
+    committed = settings;
+    update({ densityChanged, modulesChanged, resetAuxiliary, expansionChanged });
+  }
   window.addEventListener('storage', event => {
-    if (event.key && event.key !== canvasKey && event.key !== expandedKey) return;
-    if (event.key !== expandedKey) settings = parseCanvasSettings(get(canvasKey, true));
-    if (event.key !== canvasKey) get(expandedKey, true);
-    update(event.key !== canvasKey);
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    const changed = (key: string) => event.key === null || event.key === key;
+    if (changed(historyKey)) get(historyKey, true);
+    if (changed(settingsKey)) get(settingsKey, true);
+    const previous = expanded;
+    if (changed(expandedKey)) expanded = parseExpandedProjects(get(expandedKey, true));
+    if (changed(canvasKey) || changed(expandedKey) || changed(settingsKey)) {
+      apply(changed(canvasKey) ? parseCanvasSettings(get(canvasKey, true)) : canvasSettings(),
+        changed(settingsKey), event.key === null, previous === expanded ? undefined : project => {
+          const key = projectFingerprint(project);
+          return JSON.stringify(previous.get(key)) !== JSON.stringify(expanded.get(key));
+        });
+    }
   });
   return {
-    get settings() { return settings; },
-    set(change: Partial<Omit<CanvasSettings, 'v'>>) {
-      settings = parseCanvasSettings(JSON.stringify({ ...parseCanvasSettings(get(canvasKey)), ...change }));
+    get settings() { return canvasSettings(); },
+    commit(settings: CanvasSettings, modulesChanged: boolean, resetAuxiliary: boolean) {
+      if (resetAuxiliary) {
+        remove(expandedKey);
+        remove(historyKey);
+        expanded.clear();
+      }
       save(canvasKey, JSON.stringify(settings));
-      update(false);
+      apply(settings, modulesChanged, resetAuxiliary);
     },
     expanded(project: string) {
       return parseExpandedProjects(get(expandedKey)).get(projectFingerprint(project));
@@ -98,7 +172,8 @@ export function setupCanvasSettings(update: (expansionChanged: boolean) => void)
       const slots = rows.slice(-expansionLimit).map(row => slotFingerprint(project, row.task_id, row.started_at));
       projects.delete(key);
       projects.set(key, slots);
-      save(expandedKey, JSON.stringify({ v: 1, projects: Object.fromEntries([...projects].slice(-expansionLimit)) }));
+      expanded = new Map([...projects].slice(-expansionLimit));
+      save(expandedKey, JSON.stringify({ v: 1, projects: Object.fromEntries(expanded) }));
     },
   };
 }
@@ -142,10 +217,18 @@ export function setupFeaturedTrees(update: (value: FeaturedTrees) => void) {
     update(value);
   }
   window.addEventListener('storage', event => {
+    if (event.storageArea && event.storageArea !== localStorage) return;
     if (event.key === featuredKey || event.key === null) update(read(true));
   });
   update(read());
   return {
+    read,
+    commitFeatured({ maxTrees, restoreAuto }: { maxTrees?: number; restoreAuto: boolean }) {
+      const latest = read();
+      if (maxTrees !== undefined && validLimit(maxTrees)) latest.maxTrees = maxTrees;
+      if (restoreAuto) latest.pins = null;
+      commit(latest);
+    },
     setLimit(maxTrees: number) {
       if (validLimit(maxTrees)) commit({ ...read(), maxTrees });
     },
@@ -290,7 +373,7 @@ export function setupSidebar(beforeOpen: () => void) {
   const isMac = navigator.platform.startsWith('Mac');
   sidebar.querySelector('kbd')!.textContent = isMac ? '⌘ B' : 'Ctrl B';
   function labels() {
-    toggle.title = t('切换项目与任务栏 (Ctrl / ⌘ B)', 'Toggle projects and tasks (Ctrl / ⌘ B)');
+    toggle.title = t('浏览、搜索或固定项目和任务 (Ctrl / ⌘ B)', 'Browse, search or pin projects and tasks (Ctrl / ⌘ B)');
     toggle.setAttribute('aria-label', sidebar.inert ? t('展开项目与任务栏', 'Show projects and tasks') : t('收起项目与任务栏', 'Hide projects and tasks'));
   }
   function set(collapsed: boolean) {
@@ -321,68 +404,182 @@ export function setupSidebar(beforeOpen: () => void) {
   return labels;
 }
 
-export function modules() {
-  const rest = registry.map(entry => ({ ...entry }));
-  const ordered: typeof rest = [];
+type Module = typeof registry[number];
+const defaultModules = () => registry.map(entry => ({ ...entry }));
+
+export function parseModules(raw: string | null): Module[] {
+  const rest = defaultModules();
+  const ordered: Module[] = [];
   try {
-    for (const { id, visible } of JSON.parse(get(settingsKey) ?? '[]')) {
-      const index = rest.findIndex(entry => entry.id === id);
-      if (index !== -1 && typeof visible === 'boolean') {
-        ordered.push({ ...rest.splice(index, 1)[0], visible });
-      }
+    const rows = JSON.parse(raw ?? '[]');
+    if (!Array.isArray(rows)) return rest;
+    for (const row of rows) {
+      const index = rest.findIndex(entry => entry.id === row?.id);
+      if (index === -1 || typeof row.visible !== 'boolean' || Object.keys(row).length !== 2) return defaultModules();
+      ordered.push({ ...rest.splice(index, 1)[0], visible: row.visible });
     }
-  } catch { return registry.map(entry => ({ ...entry })); }
+  } catch { return defaultModules(); }
   return [...ordered, ...rest];
 }
 
-export function setupPreferences(update: () => void) {
-  const dialog = document.querySelector('dialog')!;
+export function modules() {
+  return parseModules(get(settingsKey));
+}
+
+// Only fields changed since opening the dialog supersede another tab's edits.
+export function mergeSettings(initial: CanvasSettings, draft: CanvasSettings, latest: CanvasSettings) {
+  const result = { ...latest };
+  function merge<K extends keyof CanvasSettings>(key: K) {
+    if (draft[key] !== initial[key]) result[key] = draft[key];
+  }
+  for (const key of Object.keys(defaults) as (keyof CanvasSettings)[]) merge(key);
+  return result;
+}
+
+export function mergeModules(initial: Module[], draft: Module[], latest: Module[]) {
+  const reordered = draft.some(({ id }, i) => id !== initial[i].id);
+  const visibility = new Map(latest.map(mod => [mod.id, mod.visible]));
+  for (const { id, visible } of draft) {
+    if (visible !== initial.find(mod => mod.id === id)!.visible) visibility.set(id, visible);
+  }
+  return (reordered ? draft : latest).map(mod => ({ ...mod, visible: visibility.get(mod.id)! }));
+}
+
+export function setupPreferences(canvas: ReturnType<typeof setupCanvasSettings>,
+    featured: ReturnType<typeof setupFeaturedTrees>, beforeOpen: () => void,
+    describe: (selection: FeaturedTrees) => string) {
+  const dialog = document.querySelector<HTMLDialogElement>('#settings-dialog')!;
   const settings = document.getElementById('settings')!;
   const close = document.getElementById('close')!;
   const language = document.getElementById('lang-toggle')!;
+  const body = document.getElementById('settings-body')!;
+  const select = (name: string) => document.querySelector<HTMLSelectElement>('#setting-' + name)!;
+  const selects = {
+    projectExpansion: select('project-expansion'), entryCamera: select('entry-camera'),
+    defaultHistoryView: select('history-view'), densityControl: select('density-control'),
+    minimapMode: select('minimap-mode'),
+  };
+  const reminders = document.querySelector<HTMLInputElement>('#setting-show-reminders')!;
+  const limit = select('featured-limit');
+  const automatic = document.querySelector<HTMLButtonElement>('#setting-featured-auto')!;
+  const status = document.getElementById('setting-featured-status')!;
+  const list = document.getElementById('preferences')!;
+  for (let n = 1; n <= MAX_TREES; n++) limit.add(new Option(String(n)));
   settings.prepend(icon('options'));
   close.append(icon('close'));
-  let draft = modules();
 
-  function render() {
-    document.getElementById('preferences')!.replaceChildren(...draft.map((mod, i) => {
+  function read() {
+    return { canvas: parseCanvasSettings(get(canvasKey)), featured: featured.read(), modules: modules() };
+  }
+  let initial: ReturnType<typeof read>;
+  let draft: ReturnType<typeof read>;
+  let resetAuxiliary = false;
+
+  function selection() {
+    automatic.disabled = draft.featured.pins === null;
+    status.textContent = describe(draft.featured);
+  }
+  limit.onchange = () => {
+    draft.featured.maxTrees = Number(limit.value);
+    selection();
+  };
+  automatic.onclick = () => {
+    draft.featured.pins = null;
+    selection();
+  };
+
+  function labels() {
+    if (!dialog.open) return;
+    const scroll = body.scrollTop;
+    selection();
+    draft.modules.forEach((mod, i) => {
       const title = mod.title();
+      const row = list.children[i];
+      row.querySelector('span')!.textContent = title;
+      const [up, down] = row.querySelectorAll('button');
+      up.setAttribute('aria-label', t('上移' + title, `Move ${title} up`));
+      down.setAttribute('aria-label', t('下移' + title, `Move ${title} down`));
+    });
+    body.scrollTop = scroll;
+  }
+
+  function renderModules() {
+    const rows = draft.modules;
+    list.replaceChildren(...rows.map((mod, i) => {
       const input = el('input');
       input.type = 'checkbox';
       input.checked = mod.visible;
       input.onchange = () => { mod.visible = input.checked; };
       function arrow(direction: 'up' | 'down') {
         const target = i + (direction === 'up' ? -1 : 1);
-        const name = direction === 'up' ? t('上移' + title, `Move ${title} up`) : t('下移' + title, `Move ${title} down`);
-        const move = button('move', name, () => {
-          [draft[i], draft[target]] = [draft[target], draft[i]];
-          render();
+        const move = button('move', '', () => {
+          [rows[i], rows[target]] = [rows[target], rows[i]];
+          renderModules();
+          const buttons = list.children[target].querySelectorAll('button');
+          const next = buttons[direction === 'up' ? 0 : 1];
+          (next.disabled ? buttons[direction === 'up' ? 1 : 0] : next).focus({ preventScroll: true });
         }, icon(direction));
-        move.disabled = !draft[target];
+        move.disabled = !rows[target];
         return move;
       }
-      return el('div', 'line preference', el('label', 'line', input, title), arrow('up'), arrow('down'));
+      return el('div', 'line preference', el('label', 'line', input, el('span')), arrow('up'), arrow('down'));
     }));
+    labels();
+  }
+
+  function render() {
+    for (const key of Object.keys(selects) as (keyof typeof selects)[]) {
+      const control = selects[key];
+      control.value = draft.canvas[key];
+      control.onchange = () => { Object.assign(draft.canvas, { [key]: control.value }); };
+    }
+    reminders.checked = draft.canvas.showReminders;
+    reminders.onchange = () => { draft.canvas.showReminders = reminders.checked; };
+    limit.value = String(draft.featured.maxTrees);
+    renderModules();
+  }
+
+  function discard() {
+    if (!dialog.open) return;
+    dialog.close();
+    document.getElementById('theme-toggle')!.before(language);
+    list.replaceChildren();
+    status.textContent = '';
+    resetAuxiliary = false;
   }
   settings.onclick = () => {
-    draft = modules();
-    render();
-    // Outside the modal the dock is inert. Keep the same language control reachable.
+    if (document.body.classList.contains('locked')) return;
+    beforeOpen();
+    initial = read();
+    draft = { canvas: { ...initial.canvas }, featured: { ...initial.featured }, modules: initial.modules.map(m => ({ ...m })) };
     close.before(language);
     dialog.showModal();
+    render();
+    body.scrollTop = 0;
   };
-  dialog.addEventListener('close', () => {
-    if (!dialog.open) document.getElementById('theme-toggle')!.before(language);
-  });
-  close.onclick = () => dialog.close();
+  dialog.oncancel = event => { event.preventDefault(); discard(); };
+  close.onclick = discard;
+  document.getElementById('cancel')!.onclick = discard;
   document.getElementById('reset')!.onclick = () => {
-    draft = registry.map(entry => ({ ...entry }));
+    resetAuxiliary = true;
+    draft = { canvas: { ...defaults }, featured: featuredTrees(null), modules: defaultModules() };
     render();
   };
   document.getElementById('apply')!.onclick = () => {
-    save(settingsKey, JSON.stringify(draft.map(({ id, visible }) => ({ id, visible }))));
-    dialog.close();
-    update();
+    if (!dialog.open) return;
+    const latest = read();
+    const reset = resetAuxiliary;
+    const next = reset ? draft.canvas : mergeSettings(initial.canvas, draft.canvas, latest.canvas);
+    const rows = reset ? draft.modules : mergeModules(initial.modules, draft.modules, latest.modules);
+    const modulesChanged = reset || draft.modules.some(({ id, visible }, i) =>
+      id !== initial.modules[i].id || visible !== initial.modules[i].visible);
+    const maxTrees = reset || draft.featured.maxTrees !== initial.featured.maxTrees ? draft.featured.maxTrees : undefined;
+    const restoreAuto = reset || initial.featured.pins !== null && draft.featured.pins === null;
+    discard();
+    if (maxTrees !== undefined || restoreAuto) featured.commitFeatured({ maxTrees, restoreAuto });
+    if (modulesChanged) save(settingsKey, JSON.stringify(rows.map(({ id, visible }) => ({ id, visible }))));
+    if (modulesChanged || maxTrees !== undefined || restoreAuto || JSON.stringify(initial.canvas) !== JSON.stringify(draft.canvas))
+      canvas.commit(parseCanvasSettings(JSON.stringify(next)), modulesChanged, reset);
   };
-  return () => { if (dialog.open) render(); };
+  return { labels, discard };
 }

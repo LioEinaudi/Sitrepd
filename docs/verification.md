@@ -2,6 +2,22 @@ English | [简体中文](zh/verification.md)
 
 # Sitrepd Canvas & Service Verification
 
+## Canvas Settings and Quick guide
+
+The [canvas settings](../tests/canvas-settings.test.ts) and [project slot](../tests/project-slots.test.ts) tests cover migration, record validation, failed storage deletes, cross-tab merging and minimap modes.
+
+[Browser tests](../tests/browser.ts) check draft edits, reset scope, live history and replay isolation, entry framing, keyboard focus, reminder cancellation and request counts, lock cleanup and the bilingual guide. Layout checks run in English and Simplified Chinese with five buttons, three modules and a decision warning at widths from 320 px (320 × 568) to 2000 px.
+
+Run the full suite from the repository root.
+
+```sh
+npm test
+npm run test:browser
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
+node benchmarks/scripts/bench.mjs --smoke
+```
+
 ## Inline task histories on the project map
 
 The 13 tests in [project layout](../tests/project-layout.test.ts) and [expanded tasks](../tests/project-slots.test.ts) cover card placement, connector routing, negative bounds, header positioning and stored preferences. [Browser tests](../tests/browser.ts) check that the default view fetches one task history and the summary-only view fetches none. They also cover slow reads, rollback, duplicate event IDs, remembering a fully collapsed map, lock cleanup and header controls at 1440 px and 320 px.

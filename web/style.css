@@ -292,6 +292,8 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 .square { width: var(--row); padding: 0; flex-shrink: 0 }
 .square svg { width: 18px; height: 18px }
 #lang-toggle { font-size: 13px; font-weight: 650 }
+#guide-toggle { color: var(--sky); font-size: 21px; font-weight: 700 }
+#guide-toggle[aria-expanded=true] { color: var(--paper); background: var(--sky); border-color: var(--sky) }
 .dock { --tools: 650px; --help-space: 280px }
 #hud-top-left { max-width: min(800px, calc(100vw - var(--tools))) }
 @media (width > 759px) {
@@ -323,7 +325,12 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 /* Keep the lock reachable even with all modules enabled. */
 #modules { overflow-x: auto; scrollbar-width: none; border-radius: 20px }
 #modules:empty { display: none }
+.module { flex: none }
+#hud-top-right:has(#modules > :nth-child(3)), #modules:has(> :nth-child(3)) { gap: 5px }
+#modules:has(> :nth-child(3)) .module { padding-inline: 6px; gap: 4px; font-size: 12px }
+#modules .review-count { word-spacing: -2px }
 .module .mono { color: var(--sub); font-size: 14px }
+#modules:has(> :nth-child(3)) .mono { font-size: 12px }
 .module[aria-expanded=true] .mono { color: inherit }
 /* Both bottom docks must fit even when platform fonts widen the source label. */
 #hud-bottom-left { max-width: calc(var(--help-space) - 2 * var(--edge) - 6px) }
@@ -412,12 +419,20 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
   top: var(--panel-top); max-height: calc(100dvh - var(--panel-top) - var(--row) - var(--edge) - 12px);
   width: 340px; animation: reveal .2s var(--ease);
 }
-#guide, #task-popover, #sidebar { left: var(--edge) }
-#guide { top: auto; bottom: calc(var(--edge) + var(--row) + 8px); font-size: 13px }
-#guide dl { display: grid; grid-template-columns: auto auto; gap: 12px; margin-block: 16px }
-#guide dd { text-align: right }
+#task-popover, #sidebar { left: var(--edge) }
+#guide { width: 490px; padding-top: 0; font-size: 13px }
+#guide[data-anchor=tools] { right: var(--edge); left: auto; top: var(--panel-top); bottom: auto }
+#guide[data-anchor=brand] { left: var(--edge); right: auto; top: auto; bottom: calc(var(--edge) + var(--row) + 8px) }
+#guide header {
+  position: sticky; top: 0; background: var(--paper); padding: 10px 0 8px;
+  justify-content: space-between; border-bottom: 1px solid var(--line);
+}
+#guide dl { display: grid; grid-template-columns: 30% 1fr; gap: 14px; margin-block: 16px }
+#guide dt { font-weight: 600; color: var(--sky) }
+.shortcuts { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; font-size: 12px }
+.shortcuts kbd { white-space: nowrap }
 #guide p { border-top: 1px solid var(--line); padding-top: 12px; font-size: 12px; color: var(--sub) }
-.locked :is(#hud-top-left, #hud-bottom-left, #hud-bottom-right, #sidebar, #settings, #empty) { display: none }
+.locked :is(#hud-top-left, #hud-bottom-left, #hud-bottom-right, #sidebar, #settings, #guide-toggle, #guide, #empty) { display: none }
 .locked #canvas-stage { pointer-events: none }
 .locked #hud-top-right { top: var(--edge) }
 #pairing {
@@ -543,7 +558,7 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
   margin: 4px 6px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line);
   display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 3px 8px; font-size: 13px;
 }
-#featured-limit {
+#featured-limit, #settings-body select {
   justify-self: start; height: 34px; padding-inline: 6px; border: 1px solid var(--line); border-radius: 8px;
   font: inherit; color: var(--ink); background: var(--paper); cursor: pointer;
 }
@@ -578,15 +593,33 @@ nav { overflow-y: auto; padding: 3px; margin: -3px }
   #sidebar { display: block; overflow-y: auto }
   #sidebar nav { overflow: visible }
 }
-dialog { width: 400px; padding: 22px }
-dialog::backdrop { background: #11141833 }
-dialog > .line { justify-content: space-between }
-dialog .muted { margin-top: 8px }
-#preferences { margin: 16px 0 }
-.preference { padding: 8px 0; border-top: 1px solid var(--line) }
-.preference label { flex: 1; cursor: pointer }
-.preference input { width: 16px; height: 16px }
+#settings-dialog {
+  width: min(560px, calc(100vw - 2 * var(--edge))); max-height: calc(100dvh - 2 * var(--edge));
+  overflow: hidden; padding: 0; background: var(--paper);
+}
+#settings-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto }
+#settings-dialog::backdrop { background: #11141840 }
+#settings-dialog :is(header, footer) { padding: 12px 18px }
+#settings-dialog header { border-bottom: 1px solid var(--line) }
+#settings-title { margin-right: auto; font-size: 18px }
+#settings-body { padding-inline: 22px; overflow: auto; overscroll-behavior: contain; font-size: 13px }
+#settings-body section {
+  display: grid; grid-template-columns: 2fr 3fr; align-items: center; gap: 9px 14px; padding-block: 15px;
+}
+#settings-body section + section { border-top: 1px solid var(--line) }
+#settings-body :is(h3, .selection, #preferences, .reminder-option) { grid-column: 1 / -1 }
+#settings-body h3 { font-size: 14px; margin: 0; color: var(--sky) }
+#settings-body select { width: 100%; min-width: 0 }
+#settings-body .selection { justify-content: space-between; flex-wrap: wrap; gap: 4px }
+#setting-featured-auto { flex: none; margin-left: auto }
+#setting-featured-auto:enabled, #reset { color: var(--sky) }
+.preference label { flex: 1 }
+#settings-body label { cursor: pointer }
+#settings-body input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--sky) }
+#settings-dialog footer { flex-wrap: wrap; justify-content: end; border-top: 1px solid var(--line) }
+#reset { margin-right: auto }
 button.primary { padding-inline: 18px }
+#apply:enabled:hover { background: var(--ink); opacity: .9 }
 
 @keyframes reveal { from { opacity: 0; translate: 0 -5px } }
 @media (prefers-reduced-motion: reduce) {
@@ -598,6 +631,8 @@ button.primary { padding-inline: 18px }
   .dock, #modules { gap: 6px }
   .pill:not(.square, #topic-rail, #view-mode, .zoom-controls) { padding-inline: 11px; gap: 7px }
   .dock { --tools: 538px }
+  #hud-top-right .module { padding-inline: 7px; gap: 5px }
+  .module .mono { font-size: 12px }
   .task-pill:has(#project-back:not([hidden])) { gap: 2px; padding-inline: 4px }
   #project-back { max-width: 26%; padding-inline: 2px; gap: 3px }
   #project-back:not([hidden]) ~ #task-summary { padding-inline: 2px }
@@ -623,6 +658,7 @@ button.primary { padding-inline: 18px }
     max-height: calc(100dvh - var(--panel-top) - var(--edge) - 2 * var(--row) - 17px);
   }
   #minimap { bottom: calc(200% + 13px) }
+  #guide { max-height: calc(100dvh - var(--panel-top) - var(--edge) - 2 * var(--row) - 17px) }
   #node-inspector { max-height: calc(100dvh - var(--panel-top) - 2 * var(--row) - var(--edge) - 18px) }
 }
 @media (max-width: 759px) {
@@ -655,13 +691,19 @@ button.primary { padding-inline: 18px }
   }
 }
 @media (max-width: 540px) {
+  .module-name { display: none }
+  #guide dl { grid-template-columns: 1fr; gap: 3px }
+  #guide dt:not(:first-child) { margin-top: 10px }
+  #settings-dialog :is(header, footer) { padding: 10px 12px }
+  #settings-body { padding-inline: 14px }
+  #settings-body section { grid-template-columns: 1fr; gap: 6px }
+  #settings-body select + label { margin-top: 4px }
   #task-name .map-label { font-size: 11px }
   #task-name .goal, #help b, #help svg:last-child { display: none }
   #task-name b { font-size: 13px; min-width: 0 }
   #demo, #unread { font-size: 11px }
   .dock { --help-space: 59px }
   #hud-bottom-right { gap: 4px }
-  #modules:has(> :nth-child(3)) .module-name { display: none }
   #fit { padding-inline: 6px; gap: 4px }
   .zoom-controls button { min-width: 28px; padding: 0 4px }
   #zoom-value { min-width: 42px; font-size: 13px }
@@ -704,9 +746,7 @@ button.primary { padding-inline: 18px }
   .task-pill:has(#project-back:not([hidden])) #demo { display: none }
   #hud-top-right { max-width: calc(100vw - 20px) }
   .pill:not(.square, #topic-rail, #view-mode, .zoom-controls) { padding-inline: 8px; gap: 5px }
-  .module-name { display: none }
   #unread { padding-inline: 3px }
-  .module .mono { font-size: 12px }
   #subtopics .subtopic-go { padding-inline: 4px; min-width: 23px }
   #fit { padding-inline: 4px }
   #fit svg { display: none }
@@ -717,8 +757,8 @@ button.primary { padding-inline: 18px }
   .notices { width: 100% }
 }
 @media (max-width: 380px) {
-  #hud-top-right:has(.review-count), #modules:has(.review-count) { gap: 3px }
-  #modules:has(.review-count) .module { padding-inline: 4px; gap: 3px }
+  #settings-dialog footer { gap: 4px }
+  #reset { flex-basis: 100%; justify-content: start }
   .zoom-controls .divider { display: none }
   .zoom-controls button, .zoom-controls #camera-toggle { min-width: 22px; padding: 0 3px }
   #zoom-value { min-width: 36px; font-size: 12px }
@@ -729,6 +769,23 @@ button.primary { padding-inline: 18px }
   #node-types:not(.filtered) .mono { display: none }
   #node-types:not(.filtered) { width: var(--row) }
   #topic-rail > button { width: 16px; padding: 0 }
+}
+@media (759px < width <= 1100px), (max-width: 620px) {
+  #modules:has(> :nth-child(3)) .module-name { display: none }
+}
+/* On the tightest docks, keep the whole badge below its icon. */
+@media (759px < width <= 930px), (max-width: 460px) {
+  #hud-top-right, #modules { gap: 3px }
+  #hud-top-right:has(#modules > :nth-child(3)), #modules:has(> :nth-child(3)) { gap: 2px }
+  #hud-top-right .square { width: 32px; height: 32px }
+  #modules { border-radius: 10px }
+  #hud-top-right #modules .module {
+    flex-direction: column; gap: 0; min-width: 32px; height: 32px;
+    padding-inline: 2px; line-height: 13px; border-radius: 10px;
+  }
+  #hud-top-right #modules .mono { font-family: inherit; font-size: 11px }
+  #modules svg { width: 13px; height: 13px }
+  #modules .review-count { word-spacing: normal }
 }
 
 /* Historical playback stays outside the gesture surface and above the docks. */
@@ -769,7 +826,7 @@ button.primary { padding-inline: 18px }
 .replaying :is(#node-inspector, #hud-panel, #guide, #sidebar, #task-popover) {
   max-height: calc(100dvh - var(--panel-top) - var(--above-transport));
 }
-.replaying #guide { bottom: var(--above-transport) }
+.replaying #guide[data-anchor=brand] { bottom: var(--above-transport) }
 .replaying #type-panel {
   bottom: calc(100% + 112px);
   max-height: calc(100dvh - var(--panel-top) - var(--above-transport));
@@ -812,7 +869,4 @@ button.primary { padding-inline: 18px }
   #replay-range { margin-inline: 4px }
   .transport-info:has(:is(#replay-live, #replay-hidden):not([hidden])) #replay-time { display: none }
   .transport-info:has(#replay-hidden:not([hidden])) #replay-label { overflow: hidden; text-overflow: ellipsis }
-  #hud-top-right:has(#modules > :nth-child(3)) { gap: 3px }
-  #hud-top-right #modules { min-width: 0; overflow-x: auto; scrollbar-width: none }
-  #hud-top-right .square { flex: none }
 }
