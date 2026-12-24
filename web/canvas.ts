@@ -6,7 +6,7 @@ import { Minimap } from './minimap.js';
 import { canvasSettings, recordHistoryChoice, resolveInitialHistoryMode, seen, type CanvasSettings } from './preferences.js';
 import type { Reminders } from './reminders.js';
 import { composeProject, defaultExpandedTaskId, handoffAnchors, headerBox, interpolateProject, layoutProject,
-  projectEdge, projectMetrics, projectTile, projectTone, updateProjectEdge, type HandoffAnchors,
+  projectEdge, projectMetrics, projectSafeRegions, projectTile, projectTone, updateProjectEdge, type HandoffAnchors,
   type ProjectLayout, type ProjectReveal, type ProjectSlot } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
@@ -986,9 +986,16 @@ export class TreeCanvas {
     return () => {
       if (document.querySelector('dialog[open]')) return;
       const root = item ? this.elements.get(slotItemKey(id, item)) : project.headers.get(id) ?? project.motion.shells.get(id);
-      const replacement = action ? root?.querySelector<HTMLButtonElement>('.' + action) :
-        root?.querySelector<HTMLButtonElement>('.slot-density [aria-pressed=true]') ??
-        byId('view-mode').querySelector<HTMLButtonElement>('[aria-pressed=true]');
+      // Polls rebuild sticky headers but leave the global controls in place.
+      // Preserve the focused choice even when it is not the pressed one.
+      let replacement: HTMLButtonElement | null | undefined;
+      if (action) replacement = root?.querySelector<HTMLButtonElement>('.' + action);
+      else {
+        const density = root?.querySelector('.slot-density');
+        if (!owner && !density) return;
+        const choice = owner && density ? '[data-mode="' + active.dataset.mode + '"]' : '[aria-pressed=true]';
+        replacement = (density ?? byId('view-mode')).querySelector<HTMLButtonElement>(choice);
+      }
       replacement?.focus({ preventScroll: true });
     };
   }
@@ -1237,28 +1244,10 @@ export class TreeCanvas {
     return viewport;
   }
 
-  // Split the screen around overlays instead of treating a covered corner
-  // as either fully visible or an obstruction across the entire canvas.
   private safeRegions() {
-    let regions = [this.viewport()];
-    for (const overlay of document.querySelectorAll<HTMLElement>('.dock, #node-inspector, #minimap')) {
-      if (overlay.hidden) continue;
-      const { left, right, top, bottom, width, height } = overlay.getBoundingClientRect();
-      if (!width || !height) continue;
-      regions = regions.flatMap(box => {
-        const { x, y, width, height } = box;
-        const end = x + width, base = y + height;
-        if (right <= x || bottom <= y || left >= end || top >= base) return [box];
-        const mid = Math.max(y, top), span = Math.min(base, bottom) - mid;
-        return [
-          { x, y, width, height: top - y },
-          { x, y: bottom, width, height: base - bottom },
-          { x, y: mid, width: left - x, height: span },
-          { x: right, y: mid, width: end - right, height: span },
-        ].filter(r => r.width > 0 && r.height > 0);
-      });
-    }
-    return regions.sort((a, b) => b.width * b.height - a.width * a.height);
+    const overlays = [...document.querySelectorAll<HTMLElement>('.dock, #node-inspector, #minimap')]
+      .filter(overlay => !overlay.hidden).map(overlay => overlay.getBoundingClientRect());
+    return projectSafeRegions(this.viewport(), overlays);
   }
 
   private visibleInCanvas(regions = this.safeRegions()) {

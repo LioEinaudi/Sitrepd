@@ -2077,6 +2077,7 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
         reversal = samples.length - 1;
         toggle();
         samples.push(sample());
+        continue;
       }
       if (!pose.active && (!expanding || reversal >= 0 || pose.state === 'ready')) break;
     } while (performance.now() < deadline);
@@ -2591,6 +2592,15 @@ test('project density changes keep keyboard focus and seed only new slots from h
   const full = page.locator('#view-mode [data-mode=full]');
   await assertLatestCentered(page, page.locator('.cluster[data-capsule-id="@d:e36"]'));
   assert.deepEqual(detailRequests, ['/api/tasks/recent']);
+  const focusAcrossPoll = async (button: Locator, sibling: string) => {
+    assert.equal(await button.getAttribute('aria-pressed'), 'false');
+    await button.focus();
+    await submit(noiseEvents(sibling)[0]);
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await projectCard(page, sibling).waitFor();
+    assert.ok(await button.evaluate(el => document.activeElement === el));
+  };
+  await focusAcrossPoll(full, 'global-peer');
   await page.locator('#zoom-in').click();
   const manual = await camera(page);
   await applyCanvasOptions(page, {
@@ -2604,6 +2614,7 @@ test('project density changes keep keyboard focus and seed only new slots from h
   assert.equal(await mode(a, 'full').getAttribute('aria-pressed'), 'true');
   assert.equal(await mode(b, 'compact').getAttribute('aria-pressed'), 'true');
   assert.deepEqual(await camera(page), manual);
+  await focusAcrossPoll(mode(b, 'full'), 'task-peer');
   const overview = await fitOverview(page);
   for (const [value, key] of [['full', 'Enter'], ['compact', 'Space']]) {
     const button = mode(b, value);

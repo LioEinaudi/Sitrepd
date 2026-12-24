@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { ReportEvent, TaskSummary } from '../web/types.js';
 import { composeProject, defaultExpandedTaskId, handoffAnchors, handoffPath, headerBox,
-  interpolateProject, layoutProject } from '../web/project.js';
+  interpolateProject, layoutProject, projectSafeRegions } from '../web/project.js';
 import { layoutTree, type Box } from '../web/layout.js';
 import { projectTree, type ProjectionOptions } from '../web/projection.js';
 import { buildTree } from '../web/tree.js';
@@ -264,6 +264,24 @@ test('handoffs detour around a lower sibling and enter the next task below its s
         width: box.width, height: box.height })));
     }
   }
+});
+
+test('collapse recovery counts each exposed pixel once on both sides of overlapping controls', () => {
+  const viewport = { x: 4, y: 8, width: 48, height: 36 };
+  const dock = { left: 13, top: 25, right: 38, bottom: 39 };
+  const minimap = { left: 36, top: 33, right: 60, bottom: 50 };
+  const inspector = { left: -2, top: 0, right: 18, bottom: 32 };
+  for (const overlays of [[dock], [dock, minimap, inspector], [inspector, minimap, dock]]) {
+    const regions = projectSafeRegions(viewport, overlays);
+    assert.ok(regions.every((box, i) => !i || box.width * box.height <= regions[i - 1].width * regions[i - 1].height));
+    for (let y = 0; y < 52; y++) for (let x = 0; x < 64; x++) {
+      const visible = x >= 4 && x < 52 && y >= 8 && y < 44 &&
+        !overlays.some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+      const hits = regions.filter(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+      assert.equal(hits.length, Number(visible), 'pixel ' + x + ',' + y);
+    }
+  }
+  assert.deepEqual(projectSafeRegions(viewport, [{ left: 0, top: 0, right: 60, bottom: 50 }]), []);
 });
 
 test('screen headers stay inside the safe viewport, avoid overlap and hide offscreen', () => {

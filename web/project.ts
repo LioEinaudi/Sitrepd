@@ -168,6 +168,30 @@ export function interpolateProject(from: ProjectLayout, to: ProjectLayout, u: nu
 
 type SafeArea = { left: number; top: number; right: number; bottom: number };
 
+// Split around each overlay. A covered corner should not hide the rest
+// of the row, and a partially visible card must prevent recovery panning.
+export function projectSafeRegions(viewport: Box, overlays: readonly SafeArea[]) {
+  let regions = [viewport];
+  for (const overlay of overlays) {
+    regions = regions.flatMap(box => {
+      const { x, y } = box, end = x + box.width, base = y + box.height;
+      const left = Math.max(x, overlay.left), right = Math.min(end, overlay.right);
+      const top = Math.max(y, overlay.top), bottom = Math.min(base, overlay.bottom);
+      if (left >= right || top >= bottom) return [box];
+      const pieces: Box[] = [];
+      const keep = (x0: number, y0: number, x1: number, y1: number) => {
+        if (x0 < x1 && y0 < y1) pieces.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+      };
+      keep(x, y, end, top);
+      keep(x, bottom, end, base);
+      keep(x, top, left, bottom);
+      keep(right, top, end, bottom);
+      return pieces;
+    });
+  }
+  return regions.sort((a, b) => b.width * b.height - a.width * a.height);
+}
+
 export function headerBox(slot: Box, view: View, safe: SafeArea, height: number, placed: readonly Box[] = [],
     pad = 0): Box | undefined {
   const left = view.x + slot.x * view.zoom, right = left + slot.width * view.zoom;
