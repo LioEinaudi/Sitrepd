@@ -2104,6 +2104,38 @@ test('remote remembered slots follow only the active project and preserve manual
   assert.equal(detailRequests.length, 3);
 });
 
+test('an inspector respects manual zoom when a peer changes earlier slots', async t => {
+  const { submit, newPage, url } = await setup(t, 1800, false);
+  await submit(...noiseEvents('earlier').slice(0, 6), ...noiseEvents('later').slice(0, 8));
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    await projectSettings(tab, 'remember', 'fit');
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+  });
+  const saved = () => page.evaluate(() => localStorage.getItem('sitrepd:project-expanded')!);
+  await node(page, 'e08').waitFor();
+  await expand(page, 'later').press('Enter');
+  await expand(page, 'later').press('Enter');
+  const one = await saved();
+  await expand(page, 'earlier').press('Enter');
+  const both = await saved();
+  const first = page.locator('.project-slot[data-task-id=earlier][data-state=ready]');
+  await first.waitFor();
+  const peer = await page.context().newPage();
+  await peer.goto(url + '/icon.svg');
+  await page.bringToFront();
+  await node(page, 'e08').locator('.node-open').press('Enter');
+  await page.locator('#node-inspector[data-task-id=later]').waitFor();
+  await page.locator('#zoom-out').click();
+  const manual = await camera(page);
+  const sync = (raw: string) => peer.evaluate(value => localStorage.setItem('sitrepd:project-expanded', value), raw);
+  await sync(one);
+  await first.waitFor({ state: 'detached' });
+  assert.deepEqual(await camera(page), manual);
+  await sync(both);
+  await first.waitFor();
+  assert.deepEqual(await camera(page), manual);
+});
+
 test('temporary minimap choices survive redraw and replay until the policy or auto breakpoint changes', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample.slice(0, 2));

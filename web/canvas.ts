@@ -133,6 +133,7 @@ export class TreeCanvas {
   private minimap: Minimap;
   private target: 'latest' | 'all' | 'manual' | number = 'latest';
   private inspector = byId('node-inspector');
+  private followInspectedSlot = false;
   private camera: Camera;
   private refreshRail = setupTopicRail();
 
@@ -142,6 +143,7 @@ export class TreeCanvas {
       this.camera.centerAt(x, y, animate);
     });
     this.camera = new Camera(() => {
+      this.followInspectedSlot = false;
       if (this.replay) this.replay.follow = false;
       this.escapeArmed = false;
       if (this.target !== 'manual') {
@@ -508,8 +510,8 @@ export class TreeCanvas {
     const selected = this.inspector.dataset.eventId;
     if (selected && inspected && (views.get(inspected)?.tree !== inspectedTree ||
         this.inspector.lang !== document.documentElement.lang)) this.renderInspector(selected, this.inspector.scrollTop);
-    // Removing or growing a history above the inspector can move its selected node off screen.
-    if (inspected && !this.inspector.hidden &&
+    // Follow a shifting slot only until the reader pans or zooms away.
+    if (inspected && this.followInspectedSlot && !this.inspector.hidden &&
         previous?.layout.slots.get(inspected)?.origin.y !== this.project.layout.slots.get(inspected)?.origin.y) {
       this.center(!!collapsed);
       return;
@@ -981,6 +983,7 @@ export class TreeCanvas {
     if (this.replay) this.replay.follow = false;
     const capsule = execution.projection?.membership.get(id);
     if (capsule) (this.replay?.view ?? execution.live).expand(capsule);
+    this.followInspectedSlot = !!taskId;
     if (taskId) this.inspector.dataset.taskId = taskId;
     this.renderInspector(id, 0);
     if (this.replay) {
