@@ -2058,9 +2058,9 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
         path: path.getAttribute('d'), retained: owner.isConnected && path.isConnected && upstream.isConnected && unaffected.isConnected,
       };
     };
-    let firstReadyPath: string | null = null;
+    let ready: { time: number; path: string | null } | undefined;
     const arrival = new MutationObserver(() => {
-      if (owner.dataset.state === 'ready') firstReadyPath ??= path.getAttribute('d');
+      if (owner.dataset.state === 'ready') ready ??= { time: performance.now(), path: path.getAttribute('d') };
     });
     arrival.observe(owner, { attributes: true, attributeFilter: ['data-state'] });
     const samples = [sample()];
@@ -2086,7 +2086,7 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
     window.requestAnimationFrame = frame;
     restore.forEach(fn => fn());
     return {
-      samples, reversal, placements, replacements, moving, firstReadyPath,
+      samples, reversal, placements, replacements, moving, ready,
       measured: initial > 0 && count('composeProject') > 0, newLayouts: count('placeTree') - initial,
       p95: work.sort((a, b) => a - b)[Math.ceil(work.length * .95) - 1],
     };
@@ -2136,7 +2136,7 @@ test('vertical project animates shell, clips and handoffs independently of the c
     const paths = new Set(middle.map(s => s.path)).size;
     const matrices = new Set(samples.map(s => s.matrix)).size;
     const clips = new Set(middle.map(s => s.clipWidth)).size;
-    const started = samples.find(s => action !== 'expand' || s.state === 'ready')!;
+    const started = action === 'expand' ? trace.ready! : first;
     const duration = Math.round(last.time - started.time);
     t.diagnostic('Project motion ' + JSON.stringify({ action, widths, clips, paths, matrices, duration, p95, placements, replacements }));
     assert.ok(trace.measured && !trace.moving && !last.active);
@@ -2167,7 +2167,7 @@ test('vertical project animates shell, clips and handoffs independently of the c
     }
     if (action === 'expand') {
       assert.ok(loading);
-      assert.equal(trace.firstReadyPath, loading.path);
+      assert.equal(trace.ready?.path, loading.path);
       assert.equal(last.state, 'ready');
       assert.equal(await page.locator('.task-tiles[data-task-id=middle] .node').count(), 101);
       approx(last.width, width * view.zoom);
@@ -2576,7 +2576,12 @@ test('a reversing project collapse accepts a new detail and live delta at the pr
   assert.equal(await width(), reversing);
   assert.equal(await active.count(), 1);
   await page.clock.runFor(80);
-  assert.ok(await width() > reversing);
+  const advanced = await width();
+  assert.ok(advanced > reversing);
+  // A single late frame must advance the clip without snapping to the end.
+  await page.clock.fastForward(320);
+  assert.ok(await width() > advanced);
+  assert.equal(await active.count(), 1);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await projectSettled(page);
   assert.ok(await width() > full);

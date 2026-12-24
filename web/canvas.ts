@@ -342,9 +342,12 @@ class ProjectMotion {
     byId('canvas-stage').dataset.projectAnimating = 'true';
     paint(0);
     const start = performance.now();
+    let t = 0;
     const advance = (time: number) => {
       if (this.commit !== commit) return;
-      const t = Math.max(0, (time - start) / 260);
+      // Follow the 260ms timeline. If a renderer stalls, limit catch-up to
+      // one fifth per paint so the remaining motion cannot disappear at once.
+      t = Math.min(t + .2, Math.max(t, (time - start) / 260));
       if (t >= 1) return commit();
       paint(t * t * (3 - 2 * t));
       this.frame = requestAnimationFrame(advance);
