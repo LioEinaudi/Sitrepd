@@ -5,8 +5,8 @@ use crate::{
     client::Client,
     commands::decode_options,
     project,
-    protocol::AppError,
-    security::auth::Scope,
+    protocol::{AppError, Rollover},
+    security::{auth::Scope, config_guard::hash},
     workspace,
 };
 use anyhow::{Result, ensure};
@@ -61,6 +61,38 @@ pub async fn post_commit(client: &Client, receipt: &Value, native: Option<Native
     if !matches!(result, Ok(ref v) if v["duplicate"].is_boolean() && v["session_ref"].is_string()) {
         eprintln!("event committed, session unlinked");
     }
+}
+
+// Only the caller's host and session own the pair. A later turn can finish
+// recording the links after an interrupted response in the original turn.
+pub fn rollover_claim(native: &NativeSessionContext) -> String {
+    let host = &native.host;
+    let id = &native.native_session_id;
+    let key = format!(
+        "sitrepd:rollover:session:v1\0{}:{host}\0{}:{id}",
+        host.len(),
+        id.len()
+    );
+    hash(key.as_bytes())[..32].to_owned()
+}
+
+pub async fn post_rollover(
+    client: &Client,
+    request: &Rollover,
+    native: Option<NativeSessionContext>,
+) -> bool {
+    let Some(native) = native else { return true };
+    let mut link = json!(native);
+    link["task_id"] = json!(request.task_id);
+    link["request_id"] = json!(request.request_id);
+    client
+        .scoped(Scope::Session, "/api/session-links/rollover", Some(&link))
+        .await
+        .is_ok_and(|ack| {
+            ["finish", "start"].iter().all(|&key| {
+                ack[key]["session_ref"].is_string() && ack[key]["duplicate"].is_boolean()
+            })
+        })
 }
 
 impl Lookup {

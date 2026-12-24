@@ -10,6 +10,36 @@ pub struct Args {
 }
 
 impl Args {
+    pub(crate) fn rollover(argv: &[String]) -> Result<Self> {
+        Self::parse_repeatable(
+            argv,
+            &[
+                "request-id",
+                "base-version",
+                "expect-database",
+                "expect-task",
+                "task",
+                "summary",
+                "evidence",
+                "goal",
+                "next",
+                "actor",
+                "detail",
+                "subtopic",
+                "files",
+                "workspace",
+                "port",
+                "data-dir",
+                "session-host",
+                "native-session-id",
+                "turn-id",
+                "subagent",
+            ],
+            &["no-bind", "json"],
+            &[],
+        )
+    }
+
     pub fn parse(args: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
         Self::parse_options(args, strings, flags, None)
     }

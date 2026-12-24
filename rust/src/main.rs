@@ -2,6 +2,7 @@ mod adapter;
 mod args;
 mod assets;
 mod begin;
+mod boundary;
 mod client;
 mod commands;
 mod config;
@@ -23,6 +24,7 @@ mod recall;
 mod reminders;
 mod replay;
 mod resume;
+mod rollover;
 mod security;
 mod server;
 mod session;
@@ -75,6 +77,7 @@ async fn run() -> anyhow::Result<()> {
         "serve" => server::serve(args).await,
         "session" => session::run(args).await,
         "begin" => begin::run(args).await,
+        "rollover" => Box::pin(rollover::run(args)).await,
         "status" | "doctor" => doctor::run(command, args).await,
         "up" | "down" | "restart" => daemon::run(command, args).await,
         "mcp" => mcp::run(args).await,
@@ -118,7 +121,11 @@ async fn main() -> std::process::ExitCode {
             }
             let verified = e
                 .downcast_ref::<commands::Unconfirmed>()
-                .and_then(|retry| retry.verified_task.as_deref());
+                .and_then(|retry| retry.verified_task.as_deref())
+                .or_else(|| {
+                    e.downcast_ref::<rollover::DeliveryError>()
+                        .map(|r| r.source_id())
+                });
             let message = e.to_string();
             if security::unsafe_task_diagnostic(&message, verified) {
                 eprintln!("操作失败，已隐藏敏感诊断信息。");

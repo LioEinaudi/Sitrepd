@@ -2,7 +2,7 @@
 //! The v1 database is never attached, migrated or written by the link path.
 use crate::{
     adapter::NativeSessionContext,
-    protocol::AppError,
+    protocol::{AppError, reserved_event_id, rollover_ids},
     security::{auth, config_guard},
     store::{CommittedEvent, Store},
     workspace,
@@ -161,14 +161,57 @@ pub(super) fn link(
     event: &str,
     native: &NativeSessionContext,
 ) -> Result<Value, AppError> {
+    if reserved_event_id(event) {
+        return Err(super::link_conflict());
+    }
     let committed = store
         .committed_event(task, event)?
         .ok_or_else(|| AppError::new(404, "SESSION_EVENT_NOT_FOUND", "未找到已提交事件"))?;
+    write_links(dir, |tx| insert_link(tx, task, event, &committed, native))
+}
+
+pub(super) fn link_rollover(
+    dir: &Path,
+    store: &Store,
+    source: &str,
+    request: &str,
+    native: &NativeSessionContext,
+) -> Result<Value, AppError> {
+    // Re-derive the IDs from the verified session, never from posted claims
+    // or receipts. This also rejects a rollover that did not opt into tracing.
+    let claim = super::rollover_claim(native);
+    let (target, finish_id, start_id) = rollover_ids(source, request, Some(&claim));
+    let (finish, start) = store
+        .committed_rollover(source, &target, &finish_id, &start_id)?
+        .ok_or_else(super::link_conflict)?;
+    write_links(dir, |tx| {
+        let left = insert_link(tx, source, &finish_id, &finish, native)?;
+        let right = insert_link(tx, &target, &start_id, &start, native)?;
+        Ok(json!({"finish": left, "start": right}))
+    })
+}
+
+fn write_links(
+    dir: &Path,
+    write: impl FnOnce(&Connection) -> Result<Value, AppError>,
+) -> Result<Value, AppError> {
     let mut db = open(dir, true)?.ok_or_else(AppError::internal)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 0 {
         tx.execute_batch(SCHEMA)?;
     }
+    let receipt = write(&tx)?;
+    tx.commit()?;
+    Ok(receipt)
+}
+
+fn insert_link(
+    tx: &Connection,
+    task: &str,
+    event: &str,
+    committed: &CommittedEvent,
+    native: &NativeSessionContext,
+) -> Result<Value, AppError> {
     let existing = tx
         .query_row(
             &format!("{SELECT} WHERE task_id = ? AND event_id = ?"),
@@ -177,13 +220,12 @@ pub(super) fn link(
         )
         .optional()?;
     if let Some(previous) = existing {
-        previous.verify(Some(&committed))?;
-        if &previous.native != native {
-            return Err(AppError::new(
-                409,
-                "SESSION_LINK_CONFLICT",
-                "该事件已关联其他会话或轮次",
-            ));
+        previous.verify(Some(committed))?;
+        if previous.native.host != native.host
+            || previous.native.native_session_id != native.native_session_id
+            || (!reserved_event_id(event) && previous.native.turn_id != native.turn_id)
+        {
+            return Err(super::link_conflict());
         }
         return Ok(json!({"session_ref": previous.session_ref, "duplicate": true}));
     }
@@ -206,7 +248,6 @@ pub(super) fn link(
             created
         ],
     )?;
-    tx.commit()?;
     Ok(json!({"session_ref": reference, "duplicate": false}))
 }
 
@@ -245,6 +286,80 @@ pub(super) fn find(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn rollover_links_commit_together_and_keep_the_original_turn() -> anyhow::Result<()> {
+        use crate::{outbox, protocol::Rollover, session::rollover_claim};
+
+        let tmp = tempfile::tempdir()?;
+        let dir = &tmp.path().canonicalize()?.join("data");
+        auth::prepare_dir(dir)?;
+        let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
+        let database = outbox::database_id(dir)?;
+        store.report(
+            &json!({"v":1,"type":"start","task_id":"source","event_id":"first",
+            "base_version":0,"actor":"lead","project":"App","text":"Build","next":"Check"}),
+        )?;
+        let mut native = NativeSessionContext {
+            host: "codex".into(),
+            native_session_id: "main-thread".into(),
+            turn_id: Some("one".into()),
+        };
+        let claim = rollover_claim(&native);
+        assert_eq!(claim, "d9ae7f4b98a8ef420da80c01a1fd6af4");
+        let request = Rollover::parse(&json!({"v":1,"task_id":"source","request_id":"next",
+            "actor":"lead","summary":"Built","evidence":"Tested","goal":"Deploy","next":"Prepare",
+            "base_version":1,"session_claim":claim}))?;
+        let receipt = store.rollover(dir, &database, &request, None)?;
+        let (target, finish, start) = rollover_ids("source", "next", Some(&claim));
+        assert_eq!(receipt["finish"]["event_id"], finish);
+        assert_eq!(receipt["start"]["event_id"], start);
+        let post =
+            |native: &NativeSessionContext| link_rollover(dir, &store, "source", "next", native);
+        let rows = |task: &str| find(dir, &store, Some(task), None, None);
+        for (task, id) in [("source", &finish), (target.as_str(), &start)] {
+            assert_eq!(
+                link(dir, &store, task, id, &native).unwrap_err().code,
+                "SESSION_LINK_CONFLICT"
+            );
+        }
+        let other = NativeSessionContext {
+            native_session_id: "other".into(),
+            ..native.clone()
+        };
+        assert_eq!(post(&other).unwrap_err().code, "SESSION_LINK_CONFLICT");
+        assert!(!dir.join("session-links.sqlite").exists());
+        let inject = |sql: &str| open(dir, true).unwrap().unwrap().execute_batch(sql);
+        inject(SCHEMA)?;
+        inject(
+            "CREATE TRIGGER deny_second BEFORE INSERT ON session_links
+            WHEN NEW.event_id LIKE 'ro-st-%'
+            BEGIN SELECT RAISE(ABORT, 'second insert'); END;",
+        )?;
+        assert_eq!(post(&native).unwrap_err().code, "INTERNAL_ERROR");
+        assert!(rows("source")?.is_empty() && rows(&target)?.is_empty());
+        assert_eq!(store.committed_event("source", &finish)?.unwrap().seq, 2);
+        assert_eq!(store.committed_event(&target, &start)?.unwrap().seq, 1);
+        inject("DROP TRIGGER deny_second")?;
+        native.turn_id = Some("two".into());
+        let ack = post(&native)?;
+        assert_eq!(ack["finish"]["duplicate"], false);
+        assert_eq!(ack["start"]["duplicate"], false);
+        assert_eq!(rows("source")?[0].native, native);
+        assert_eq!(rows(&target)?[0].native, native);
+        inject("DELETE FROM session_links WHERE task_id = 'source'")?;
+        native.turn_id = Some("three".into());
+        let recovered = post(&native)?;
+        assert_eq!(recovered["finish"]["duplicate"], false);
+        assert_eq!(recovered["start"]["duplicate"], true);
+        assert_eq!(
+            recovered["start"]["session_ref"],
+            ack["start"]["session_ref"]
+        );
+        assert_eq!(rows("source")?[0].native, native);
+        assert_eq!(rows(&target)?[0].native.turn_id.as_deref(), Some("two"));
+        Ok(())
+    }
 
     #[test]
     fn links_are_lazy_durable_and_bound_to_the_original_commit() -> anyhow::Result<()> {

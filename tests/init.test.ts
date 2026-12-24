@@ -50,7 +50,8 @@ test('init 预览不落盘，默认创建两份项目规则，重复执行跳过
     'method', '--parent <method_id>', '--outcome dropped', 'resolve --ref <problem_id> --evidence', '--subagent <name> --parent <dispatch_event_id>',
     'sitrepd ask', 'goal_mismatch', '--intent parallel', '--expect-task', 'your own `--actor`',
     'commits', 'pushes', 'CI polling', 'raw JSON', 'session resumes', 'tool calls', '2–4 nodes',
-    'get_handoff', 'dispatch receipt', 'sitrepd flush', 'original service', 'only active one']) {
+    'get_handoff', 'dispatch receipt', 'sitrepd flush', 'original service', 'only active one',
+    'sitrepd rollover', '--request-id', '--base-version', '--expect-database']) {
     assert.ok(block.includes(term), term);
   }
   assert.doesNotMatch(block, /SITREPD_TASK|--(?:port|data-dir|parent-task)/);
@@ -129,7 +130,7 @@ test('init records each separator once and retains it through a managed upgrade'
   assert.equal(read(managed), first);
 });
 
-for (const version of ['v0.4.0', 'pr28']) {
+for (const version of ['v0.4.0', 'pr28', 'pre-rollover']) {
   test(`init upgrades the ${version} block without a managed record and protects edits`, t => {
     const { run, agents, cwd } = fixture(t);
     const old = read(`tests/fixtures/${version}-block.txt`).replace(/\r?\n/g, '\r\n');
@@ -142,6 +143,7 @@ for (const version of ['v0.4.0', 'pr28']) {
     assert.ok(run('--agents').includes('updated ' + agents));
     assert.match(read(agents), /method.*--parent <method_id>/);
     assert.match(read(agents), /sitrepd flush/);
+    assert.match(read(agents), /sitrepd rollover/);
     assert.ok(run('--agents').includes('up-to-date ' + agents));
   });
 }

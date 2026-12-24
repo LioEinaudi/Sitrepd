@@ -7,7 +7,7 @@
 - 主 Agent 需要用户决策才能继续时，先提交 `sitrepd ask` 再提问。仅在原会话收到真实答复后用 `answer --ref` 恢复主干。待答期间保留绑定，独立并行工作用 `--intent parallel`。
 - 主干先派发。子代理即使在主干 `waiting` 期间也要用 `--subagent <名称> --parent <派发事件ID>` 上报分支事实，后续结果挂在自己的分支上。代报也保留归属。
 - 终态任务（`done`、`failed`、`cancelled`）返回 `needs_intent` 时，按需选择 `--intent follow-up`（通过 `parent_task` 关联）或 `--intent new`（独立新任务），不从服务列表改选其他任务。
-- 仅在用户明确结项、验收或进入新的独立大阶段时调用 `finish`。
+- 同一交付物跨轮次继续，已验证并获授权的同项目后续交付用 `sitrepd rollover`。子 Agent 禁止调用 `begin`、`finish` 和 `rollover`。
 - **使用 `--prompt` 或显式参数** — 非交互式上报请用显式正文、`--actor` 和 `--next` 替代 `--prompt`，其余参数原样保留。交互时分三行输入身份、正文和下一步。`start`、`progress`、`answer` 已带 `--actor` 或 `--actor-b64` 时只填正文和下一步。`begin` 和 `resume --compact --actor <名称>` 生成的续报命令会固定你的身份。
 - `sitrepd enable` 在项目中启用追踪，`init` 只更新指令。`untrack` 仅解绑，`sitrepd disable` 才会关闭追踪，历史保留。可选的 `SessionStart` 和 `Stop` Hook 只做提醒，排查漏报用 `sitrepd doctor`。
 
@@ -26,6 +26,8 @@
 4. 交付了什么，如何验证？
 5. 还有哪些风险，接手的 Agent 下一步该做什么？
 
+Project 是长期维护的仓库或产品，名称严格区分大小写。每个 Task 对应一个可独立验证的交付物。用 `--subtopic` 记录同一任务内的 Stage。轮次间的暂停保持 `running`。`task_scale` 只提示复核。子 Agent 只沿派发分支上报。
+
 简单任务可能只需 2–4 个节点。只为实际排障或并行工作分叉。漏报不代表任务失败。
 
 | 场景 | 上报方式 |
@@ -37,7 +39,7 @@
 | 实测结果 | 用 `progress --parent <method_id>` 只记录实际观察到的结果。准备工作放在方法的结果链之外，避免误判为已有结果。采纳时标 `--outcome adopted`，放弃时标 `--outcome dropped` 并说明原因。 |
 | 修复与风险 | 用 `--parent` 将 `resolve` 挂到成功结果下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。复测已涵盖完整结果时可直接挂到方法下。未解风险保留为开放的 `problem`，交代 `--next`。 |
 | 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
-| 验证与结案 | 测试范围、环境、实现或结果发生有意义的变化时分别记录。完全重复且没有新发现的检查可以合并。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
+| 验证与结案 | 每个交付物单独验证。主 Agent 用 `--evidence` 逐一解决问题。任务仍在运行且没有待答问题时，若用户已授权同项目的下一项交付，使用 `sitrepd rollover`（带 `--expect-task`、`--expect-database`、`--base-version`、`--request-id`）或 `rollover_task` 原子切换。没有后续任务且用户明确验收或结案时才单独执行 `finish`。 |
 | 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过读文件、搜索、列目录、工具调用、审核开始、恢复会话、CI 轮询、原始 JSON 和日志。 |
 
 续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。 分支先取得派发回执，再沿固定任务、分支名、身份和父链上报。压缩或切换会话后，用原服务和任务 ID 执行 `sitrepd resume --compact <task_id>` 或 `get_handoff`，核对未记录结果的方法和未确认的投递。

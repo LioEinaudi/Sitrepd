@@ -145,6 +145,37 @@ pub(crate) fn database_id(dir: &Path) -> Result<String> {
     ))
 }
 
+fn rollover_barrier(
+    queue: Result<Option<Queue>>,
+    db: &str,
+    task: &str,
+) -> Result<Option<Queue>, AppError> {
+    let queue = queue.map_err(|_| pending_delivery())?;
+    if queue.as_ref().is_some_and(|q| {
+        q.interrupted
+            || q.records
+                .iter()
+                .any(|r| &r.entry.database[..32] == db && r.entry.event["task_id"] == task)
+    }) {
+        return Err(pending_delivery());
+    }
+    Ok(queue)
+}
+
+pub(crate) async fn check_rollover(dir: &Path, db: &str, task: &str) -> Result<(), AppError> {
+    rollover_barrier(Queue::lock_preflight(dir).await, db, task).map(drop)
+}
+
+/// Only the service's own queue is visible. Retain the shared lock across
+/// commit, never waiting on a flush that may itself need the store mutex.
+pub(crate) fn inspect_rollover_barrier(
+    dir: &Path,
+    db: &str,
+    task: &str,
+) -> Result<Option<Queue>, AppError> {
+    rollover_barrier(Queue::inspect(dir), db, task)
+}
+
 fn screen(
     root: &Path,
     ep: &Endpoint,

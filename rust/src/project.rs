@@ -72,6 +72,31 @@ pub fn read(root: &Path) -> Result<Option<Config>> {
     Ok(config)
 }
 
+/// An unnamed workspace may still point to a task created with an explicit project.
+/// Never assign a project to an unnamed source or relax local privacy on a retry.
+pub(crate) fn rollover_config(root: &Path) -> Result<Option<Config>, crate::protocol::AppError> {
+    use crate::protocol::AppError;
+    let config = read_settings_checked(root, true)
+        .map_err(|_| AppError::new(400, "INVALID_CONFIG", "Check workspace settings."))?;
+    if let Some(cfg) = &config {
+        if !cfg.enabled {
+            return Err(AppError::new(
+                409,
+                "DISABLED",
+                "Workspace tracking is disabled.",
+            ));
+        }
+        if cfg.privacy.is_some() && cfg.project.is_none() {
+            return Err(AppError::new(
+                400,
+                "INVALID_CONFIG",
+                "Project privacy requires a project.",
+            ));
+        }
+    }
+    Ok(config)
+}
+
 // The editor can repair an incomplete preference or disable tracking.
 // Operational callers always use read() and require a usable policy key.
 fn read_settings(root: &Path) -> Result<Option<Config>> {

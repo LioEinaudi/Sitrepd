@@ -186,6 +186,7 @@ async fn handoff(
 ) -> Result<Value> {
     let id = task["task_id"].as_str().context("Invalid task ID")?;
     let mut out = response(action);
+    crate::boundary::annotate(&mut out, health, &task);
     out["task_id"] = id.into();
     out["bound"] = bound.into();
     out["status"] = task["status"].clone();
@@ -359,6 +360,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
                     "Verify the service and task ID. Untrack only if the binding is obsolete.",
                     root,
                 );
+                crate::boundary::annotate(&mut result, &health, &Value::Null);
                 if !crate::security::unsafe_diagnostic(&p.task_id) {
                     result["task_id"] = json!(p.task_id);
                 }
@@ -378,6 +380,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
             Decision::GoalMismatch => {
                 // Do not offer a report command until ownership is confirmed.
                 let mut out = response("needs_intent");
+                crate::boundary::annotate(&mut out, &health, &current);
                 out["reason"] = "goal_mismatch".into();
                 out["diagnostic"] = "For non-interactive use, replace --prompt in the chosen command with the original goal, --actor and --next. Use --intent parallel for independent concurrent work.".into();
                 out["bound"] = true.into();
@@ -424,6 +427,7 @@ async fn execute(req: Request<'_>, root: &Path, service: Service<'_>) -> Result<
     let flags = resume::location(&client.endpoint, Some(root), true);
     let recover = |action: &str, error: &str, recovery: &str| {
         let mut result = response(action);
+        crate::boundary::annotate(&mut result, &health, &Value::Null);
         result["diagnostic"] = error.into();
         result["task_id"] = json!(id);
         result["commands"] = json!([

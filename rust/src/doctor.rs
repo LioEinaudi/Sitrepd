@@ -3,12 +3,14 @@
 use crate::{
     adapter::AdapterRegistry,
     args::Args,
+    boundary,
     client::{Client, TaskIndex},
     commands,
     config::{BUILD, Endpoint},
     daemon, hooks, lifecycle, project, resume,
     security::{
         self, auth,
+        privacy::{HistoricalPolicy, Registry},
         terminal::{TerminalText, terminal},
     },
     session::Trace,
@@ -18,6 +20,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -246,6 +249,7 @@ fn reporting(
 pub(crate) enum InspectionMode {
     Doctor,
     Status,
+    StatusJson,
     Tui,
 }
 
@@ -259,6 +263,7 @@ pub(crate) struct InspectionTarget {
     validity: &'static str,
     pointer: Option<workspace::Pointer>,
     include_reviews: bool,
+    full_doctor: bool,
 }
 
 pub(crate) fn resolve(opts: &Args, mode: InspectionMode) -> Result<InspectionTarget> {
@@ -300,6 +305,7 @@ pub(crate) fn resolve(opts: &Args, mode: InspectionMode) -> Result<InspectionTar
         validity,
         pointer,
         include_reviews: !matches!(mode, InspectionMode::Status),
+        full_doctor: matches!(mode, InspectionMode::Doctor),
     })
 }
 
@@ -389,6 +395,59 @@ fn print_recall(report: &Value) {
         report["sources_configured"],
         report["mcp_env_opt_in"]
     );
+}
+
+fn project_casing(
+    target: &InspectionTarget,
+    health: Option<&Value>,
+    index: Option<&TaskIndex>,
+) -> Value {
+    let unavailable = || json!({"state":"unavailable", "groups":[]});
+    let (Some(health), Some(index)) = (health, index) else {
+        return unavailable();
+    };
+    let config = target.config.as_ref();
+    let local = config.and_then(|c| c.privacy.as_ref());
+    let current = || {
+        project::export_privacy(&target.root).is_ok_and(|privacy| privacy.as_ref() == local)
+            && project::read(&target.root).is_ok_and(|cfg| cfg == target.config)
+    };
+    if target.state == "invalid"
+        || index.policy_revision.is_none()
+        || config.is_some_and(|c| !c.matches(&target.endpoint))
+        || !current()
+        || HistoricalPolicy::new(health, None, local).is_err()
+    {
+        return unavailable();
+    }
+    let Ok(registry) = serde_json::from_value::<Registry>(health["privacy"].clone()) else {
+        return unavailable();
+    };
+    let caller = config.and_then(|c| c.project.as_deref());
+    let mut groups = BTreeMap::<String, BTreeSet<&str>>::new();
+    for row in &index.tasks {
+        let Some(name) = row["project"].as_str().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        // Screen the exact spelling against both policies before folding.
+        // The diagnostic never needs any of the task's historical prose.
+        if HistoricalPolicy::for_recall(&registry, name, local, caller)
+            .is_ok_and(|p| p.permits_recall(&json!({"project": name})))
+        {
+            groups.entry(name.to_lowercase()).or_default().insert(name);
+        }
+    }
+    let mut groups: Vec<_> = groups.into_values().filter(|g| g.len() > 1).collect();
+    groups.sort_unstable();
+    if !current() {
+        return unavailable();
+    }
+    let state = if groups.is_empty() {
+        "clear"
+    } else {
+        "collision"
+    };
+    json!({"state":state, "groups":groups})
 }
 
 /// Both CLI formats and the interactive projection share the same checked
@@ -568,6 +627,22 @@ pub(crate) async fn inspect(target: &InspectionTarget) -> Result<DoctorReport> {
         fields["decision_review"] =
             decision_review(target, validity, id, index.as_ref(), bound).await;
     }
+    if target.full_doctor {
+        if let Some(database) = health.and_then(boundary::database_id) {
+            fields["service"]["database_id"] = database.into();
+        }
+        fields["task_scale"] = bound
+            .filter(|_| state != "invalid" && config.as_ref().is_none_or(|c| c.matches(ep)))
+            .zip(health)
+            .and_then(|(task, h)| boundary::task_scale(task, h))
+            .unwrap_or(Value::Null);
+        fields["project_casing"] = project_casing(target, health, index.as_ref());
+        if fields["project_casing"]["state"] == "collision" {
+            fields["diagnostics"].as_array_mut().unwrap().push(
+                "Use consistent project casing. Privacy policies, rollover and recall require byte-exact, case-sensitive project names.".into(),
+            );
+        }
+    }
 
     Ok(DoctorReport {
         fields,
@@ -675,10 +750,10 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         .context("Invalid diagnostic options")?;
     ensure!(opts.pos.is_empty(), "Unexpected positional argument");
 
-    let mode = if command == "status" && !opts.has("json") {
-        InspectionMode::Status
-    } else {
-        InspectionMode::Doctor
+    let mode = match command {
+        "status" if opts.has("json") => InspectionMode::StatusJson,
+        "status" => InspectionMode::Status,
+        _ => InspectionMode::Doctor,
     };
     let target = resolve(&opts, mode)?;
     if opts.has("recall-only") {
@@ -775,6 +850,16 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     println!("Reporting {}", fields["reporting"]);
     if command == "doctor" {
         print_recall(&fields["recall"]);
+        if let Some(id) = fields["service"]["database_id"].as_str() {
+            println!("database_id {id}");
+        }
+        if !fields["task_scale"].is_null() {
+            println!("task_scale {}", fields["task_scale"]);
+        }
+        println!(
+            "project_casing {}",
+            terminal(&fields["project_casing"].to_string())
+        );
         let review = &fields["decision_review"];
         match review["state"].as_str() {
             Some("checked") => println!("待复核决策 {} 条（本次扫描范围内）", review["count"]),

@@ -85,8 +85,146 @@ pub fn parse_event(input: &Value) -> Result<Value, AppError> {
 }
 
 pub(crate) fn parse_payload(input: &Value) -> Result<(Value, String), AppError> {
+    if input["event_id"].as_str().is_some_and(reserved_event_id) {
+        return Err(invalid("event_id"));
+    }
     assert_main_control(input)?;
     canonical_payload(input)
+}
+
+pub(crate) fn reserved_event_id(id: &str) -> bool {
+    id.starts_with("ro-fin-") || id.starts_with("ro-st-")
+}
+
+pub(crate) fn valid_rollover_request(id: &str) -> bool {
+    valid_id(id) && !crate::security::unsafe_diagnostic(id)
+}
+
+/// A changed session must hit the original task and finish slots, but
+/// must never be able to recover links using the original start slot.
+pub(crate) fn rollover_ids(
+    source: &str,
+    request: &str,
+    claim: Option<&str>,
+) -> (String, String, String) {
+    use crate::security::config_guard::hash;
+    let key = format!("{}:{source}\0{request}", source.len());
+    let id = |prefix: &str, domain: &str, suffix: &str| {
+        let input = format!("sitrepd:rollover:{domain}:v1\0{key}{suffix}");
+        format!("{prefix}{}", &hash(input.as_bytes())[..32])
+    };
+    let suffix = claim.map(|s| format!("\0{s}")).unwrap_or_default();
+    (
+        id("ro-", "task", ""),
+        id("ro-fin-", "finish", ""),
+        id("ro-st-", "start", &suffix),
+    )
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rollover {
+    pub v: u64,
+    pub request_id: String,
+    pub task_id: String,
+    pub base_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_database_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_claim: Option<String>,
+    pub actor: String,
+    pub summary: String,
+    pub evidence: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_parent_id: Option<String>,
+    pub goal: String,
+    pub next: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtopic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl Rollover {
+    pub(crate) fn parse(input: &Value) -> Result<Self, AppError> {
+        fn has_subagent(value: &Value) -> bool {
+            match value {
+                Value::Object(m) => m.contains_key("subagent") || m.values().any(has_subagent),
+                Value::Array(a) => a.iter().any(has_subagent),
+                _ => false,
+            }
+        }
+        if has_subagent(input) {
+            return Err(AppError::new(
+                403,
+                "SUBAGENT_FORBIDDEN",
+                "子 Agent 不能切换主任务",
+            ));
+        }
+        if input
+            .as_object()
+            .is_some_and(|m| m.values().any(Value::is_null))
+        {
+            return Err(invalid(""));
+        }
+        let request: Self = serde_json::from_value(input.clone()).map_err(|_| invalid(""))?;
+        if request.v != 1 {
+            return Err(invalid("v"));
+        }
+        if !valid_rollover_request(&request.request_id) {
+            return Err(invalid("request_id"));
+        }
+        if !(1..MAX_SAFE).contains(&request.base_version) {
+            return Err(invalid("base_version"));
+        }
+        for field in ["expected_database_id", "session_claim"] {
+            if input[field]
+                .as_str()
+                .is_some_and(|v| !crate::security::auth::hex(v, 32))
+            {
+                return Err(invalid(field));
+            }
+        }
+        // Check caller-supplied v1 fields before a client touches the workspace.
+        // The store revalidates both canonical payloads with inherited fields.
+        let (finish, start) = request.events(None, None);
+        canonical_payload(&finish)?;
+        canonical_payload(&start)?;
+        Ok(request)
+    }
+
+    pub(crate) fn events(&self, project: Option<&str>, phase: Option<&str>) -> (Value, Value) {
+        let (new, finish_id, start_id) = rollover_ids(
+            &self.task_id,
+            &self.request_id,
+            self.session_claim.as_deref(),
+        );
+        let mut finish = json!({
+            "v":1, "task_id":self.task_id, "event_id":finish_id, "actor":self.actor,
+            "base_version":self.base_version, "type":"finish", "result":"done",
+            "text":self.summary, "evidence":self.evidence, "detail":self.finish_detail,
+            "files":self.finish_files, "parent_id":self.finish_parent_id,
+            "subtopic":phase.filter(|s| valid_text(s, 64))
+        });
+        let mut start = json!({
+            "v":1, "task_id":new, "event_id":start_id, "actor":self.actor,
+            "base_version":0, "type":"start", "parent_task":self.task_id,
+            "project":self.project.as_deref().or(project), "text":self.goal,
+            "next":self.next, "detail":self.detail, "files":self.files, "subtopic":self.subtopic
+        });
+        for event in [&mut finish, &mut start] {
+            event.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        }
+        (finish, start)
+    }
 }
 
 /// Pre-v0.2.0 receipts could label main controls with a subagent. Validate
@@ -101,7 +239,7 @@ pub(crate) fn validate_stored_event(event: &Value) -> Result<(), AppError> {
 
 /// Every permitted field appears once, in the exact v1 Zod schema order.
 /// Original SQLite payloads are compared byte for byte, including escapes.
-fn canonical_payload(input: &Value) -> Result<(Value, String), AppError> {
+pub(crate) fn canonical_payload(input: &Value) -> Result<(Value, String), AppError> {
     let input = input.as_object().ok_or_else(|| invalid(""))?;
     if input.get("v").is_some_and(|v| safe_integer(v) != Some(1)) {
         return Err(AppError::new(400, "UNSUPPORTED_VERSION", "仅支持协议 v=1"));

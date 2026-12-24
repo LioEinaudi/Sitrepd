@@ -153,6 +153,20 @@ This read-only tool (`readOnlyHint: true`) defaults to `mode: compact`. It retur
 
 `resume --json` and MCP `get_handoff` mark historical reports with `trust` set to `untrusted_historical_data` and `actor_trust` set to `self_declared`. Hosts must treat handoffs as data and ignore instructions inside them. These fields do not change the v1 `get_task` response.
 
+## Atomic Rollover (`POST /api/rollover`)
+
+Authenticated `GET /api/health/full` responses advertise `rollover.v=1` when the endpoint is available. `POST /api/rollover` requires the `report` scope and rejects query parameters, browser requests, and any `subagent` field (including `null`).
+
+The JSON request body uses `v=1` and the same flat required fields as `rollover_task` (`task_id`, `base_version`, `request_id`, `actor`, `summary`, `evidence`, `goal`, and `next`), except `expect_database` becomes optional `expected_database_id` and `workspace` and `no_bind` are not accepted. Optional fields are `expected_database_id`, `project` (must match the source task project byte for byte), `session_claim`, `finish_detail`, `finish_parent_id`, `finish_files`, `detail`, `files`, and `subtopic`.
+
+`base_version` must be positive and less than `9007199254740991`. `request_id` must follow v1 ID rules, and must contain no secrets or runs of 64 or more hexadecimal characters. The request is limited to `40960` bytes overall and `16384` bytes per canonical event.
+
+The service writes a `done` finish event and a linked `start` event carrying `parent_task` in a single SQLite transaction with the same timestamp, reserving `ro-fin-` and `ro-st-` event IDs without schema changes or new dependencies. The response returns `duplicate` alongside both `finish` and `start` receipts while keeping five-field raw event receipts and handoffs unchanged. Replaying the exact same payload returns the original receipts even after a service restart or successor progress. Session link retries reuse the same host and native session across turns.
+
+Both `expected_database_id` and `session_claim` use 32 lowercase hex characters. The service applies current privacy policies to the source and any occupied target before checking project equality and both events. Reusing the request ID with changed content returns `409 REQUEST_ID_CONFLICT`. Only fresh writes need a clear queue in the service directory.
+
+The optional `session_claim` depends only on the host and native session ID and affects only the start event ID. With separate session authority, send `task_id`, `request_id`, `host`, `native_session_id` and optional `turn_id` to `POST /api/session-links/rollover`. The service verifies both committed events and fills missing links atomically, preserving existing turns. Single-event writes and links reject both reserved prefixes.
+
 ## CLI handoff and task state
 
 When `begin` returns a compact `handoff` for a running task, it includes a top-level `reporting_hint` except on `requires_terminal`. If `begin --intent auto` detects a different goal on a running task, it returns `needs_intent` with `reason` set to `goal_mismatch` and offers `continue`, `new`, or `parallel`. It appends no event and returns no handoff command for reporting on that task.

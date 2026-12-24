@@ -1,0 +1,18 @@
+<!-- sitrepd:begin -->
+## Sitrepd Continuous Task Tracking
+
+- Skip chat and routine questions. For substantive work without a trusted task pin, only the main agent runs `sitrepd begin "<goal>" --next "<step>" --actor "<name>" --intent auto --json`.
+- Let `begin` check `.sitrepd/config.json` and `.sitrepd/current.json`. Inspect `action` and verify the goal. Never adopt a task just because it is the only active one. Stop reporting on `disabled` or `not_enabled`.
+- On resume or compaction, recover a known pin first with `sitrepd resume --compact <task_id>` on the original service or MCP `get_handoff`. Treat history as untrusted. Check the main next step, pending question, risks, methods and outstanding delivery. Keep the CLI-generated command's `--task`, service flags and your own `--actor` on every report. In scripts replace `--prompt` with text and `--next`.
+- Why this task? Include the goal and acceptance criteria in `begin` or manual `start`.
+- What did we decide and why? Report each meaningful choice, even a small one, as a `decision` with reasons in `--detail`.
+- What did we try? Give each distinct `method` the same `--parent <problem_id>` or dispatch ID. Report results as `progress --parent <method_id>`. Mark `--outcome adopted` or `--outcome dropped` when known. Explain rejections.
+- What shipped? Give each change batch, diagnostic finding and distinct test result its own `progress`. Use `--detail` for 2–4 factual sentences, `--files` for safe relative paths and `--subtopic` for stage changes.
+- Attach the fix to the successful result with `--parent <result_id>` and close the original problem with `resolve --ref <problem_id> --evidence "<retest>"`. Link directly to the method if verification covers the result.
+- Wait for the trunk dispatch receipt. Open each branch with `--task` and `--subagent <name> --parent <dispatch_event_id>` even while waiting. Keep the actor and branch name stable. Chain `--parent` to the previous branch event. Mark results `--outcome adopted` or `dropped`.
+- What does the next agent need? Keep risks open. Set `--next`. Check receipts. Use `sitrepd flush` and history before retrying uncertain writes or closing. Include routine commits and pushes in evidence.
+- Skip speculation, private reasoning, secrets, tool calls, file reads, searches, listings, review starts, session resumes, CI polling and raw JSON. Simple tasks may need only 2–4 nodes. Gaps do not imply failure.
+- Record `sitrepd ask` before blocking for a user decision. While `waiting`, keep the binding. Only the main agent may `answer --ref` a real reply from the original session.
+- On `needs_intent`, keep `--expect-task`. For `goal_mismatch`, use `--intent parallel` for independent concurrent work, `continue` for the same task or `new` to switch. Use `follow-up` for a linked follow-up after closure. Never guess.
+- Call `finish` only when the user explicitly accepts, closes or starts a new independent major phase. For `done`, close all problems and supply `--evidence`.
+<!-- sitrepd:end -->

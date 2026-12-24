@@ -333,6 +333,21 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 Starting against a restored directory generates fresh scoped credentials. Verify task versions, latest events, and history on the restore port before pointing host adapters or workspace pointers at the restored directory and port. Read cursors, UI language (`sitrepd:lang`), and module preferences live in browser storage.
 
+## Rollover Retries and Recovery
+
+Keep the source task, database ID, version and request ID from the original call. The client makes at most three attempts with identical content and never changes `base_version`. Rollover does not auto-start the service or write to the offline queue. When the original write succeeded, replaying the exact same payload returns the original receipts even after a service restart or successor progress. Session link retries must reuse the same host and native session across turns.
+
+When `DELIVERY_UNCONFIRMED` is returned, reconcile the outcome against service history using the eight coordinates in the error payload (`request_id`, `previous_task_id`, `task_id`, `base_version`, `expected_database_id`, `finish_event_id`, `start_event_id`, and `session_claim`) before deciding whether to retry.
+
+Use the receipt or error code to decide how to recover.
+
+- `PENDING_DELIVERY` signals a busy, pending, or corrupt queue. Inspect history and run `sitrepd flush` before retrying.
+- `BINDING_NOT_SYNCED` means the rollover committed on the server while local binding lagged. Use the returned receipts and run `sitrepd use <successor>`.
+- `DUPLICATE_NOT_REBOUND` confirms a duplicate replay left an absent or unrelated local binding unchanged.
+- `REQUEST_ID_CONFLICT` means the same `request_id` was sent with a different payload. Do not reuse the ID for a modified request.
+- `DATABASE_CHANGED`, `ENDPOINT_MISMATCH`, and `SERVICE_UNAVAILABLE` indicate a stale database ID, pointer endpoint drift, an offline service, or a different data directory. Re-verify the target service before retrying.
+- For `BINDING_CHANGED` or `MISSING_BINDING`, verify the intended source before a fresh write. On `SESSION_LINK_NOT_SYNCED`, retry in the original host and native session, even on a later turn.
+
 ## Outbox Storage, Maintenance, and Transport Recovery
 
 Pending semantic facts are stored unencrypted in the owner-private `<data_dir>/outbox/` directory using Unix `0700` directory and `0600` file permissions or a private Windows DACL. Keep `<data_dir>` outside repositories. Enqueue and replay require safe storage outside repositories, high-confidence secret and credential-shaped value checks, and project plus authenticated policy checks.

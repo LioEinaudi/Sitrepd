@@ -73,6 +73,23 @@ All 8 screenshots across English and Chinese (4 per language) were captured in C
 - **CLI & MCP Integration ([`tests/cli.test.ts`](../tests/cli.test.ts), [`tests/integration.test.ts`](../tests/integration.test.ts))** — Verifies full default replay and ranged incremental replay, receipts, extended v1 fields, restart resilience, version/ID conflicts, idempotency, and final QA state. [`tests/fixtures/legacy.ndjson`](../tests/fixtures/legacy.ndjson) validates backward compatibility with legacy `ask`/`answer` events omitting extended fields.
 - **Load, HTTP & Storage ([`tests/load.test.ts`](../tests/load.test.ts), [`tests/http.test.ts`](../tests/http.test.ts), [`tests/store.test.ts`](../tests/store.test.ts))** — Two clients interleave writes across 10 tasks × 100 events with **1,000 successes, 0 failures, 0 extra POSTs**. Read-back verifies contiguous sequences per task. Additional tests cover strict schema validation, `start` `project`/`parent_task` validation (`409 INVALID_PARENT_TASK` for cross-project or missing parent tasks), unmigrated `user_version=1` legacy snapshots, invalid `parent_id`, `failed`/`cancelled` closures, dropped HTTP receipts, bounded retries, transaction rollback, SQLite lock wait, and cold backup restore.
 
+## Rollover and Diagnostics Verification
+
+The rollover tests inject failures on the second write to each database and replay after a restart or a change of turn. Browser checks cover a rejected transition, linked tasks and refresh. Diagnostic tests cover 49/50 events and 23/24 trunk stages.
+
+Run the indexed history query-plan check to verify `EXPLAIN QUERY PLAN` against 500 tasks and 10,000 events.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml indexed_large_history -- --nocapture
+```
+
+Run the full unit, integration, and browser suites with the standard repository commands.
+
+```sh
+npm test
+npm run test:browser
+```
+
 ## Recall Verification
 
 Focused checks cover Rust recall queries, auth scopes, paired browser rejection, workspace and policy changes, database replacement, staleness suppression, malicious responses, MCP tool combinations, and concurrency.

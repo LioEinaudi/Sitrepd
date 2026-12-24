@@ -39,7 +39,10 @@ pub fn conflict(batch: &Batch, state: &State) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return true;
     };
-    let normalized = text.replace("\r\n", "\n");
+    let normalized = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n");
     normalized != std::str::from_utf8(BUNDLE).unwrap().replace("\r\n", "\n")
         && !SHIPPED_SKILLS.contains(&hash(normalized.as_bytes()).as_str())
 }
@@ -69,13 +72,22 @@ pub fn plan(batch: &mut Batch, hosts: &[&str], remove: bool) -> Result<Vec<PathB
             batch.change(state, None);
             "remove"
         } else {
+            let mut contents = Vec::new();
+            if state
+                .bytes
+                .as_deref()
+                .is_some_and(|old| old.starts_with("\u{feff}".as_bytes()))
+            {
+                contents.extend_from_slice("\u{feff}".as_bytes());
+            }
+            contents.extend_from_slice(BUNDLE);
             let status = match state.bytes.as_deref() {
-                Some(b) if b == BUNDLE => "up-to-date",
+                Some(b) if b == contents => "up-to-date",
                 Some(_) => "updated",
                 None => "installed",
             };
-            batch.record(&name, Some(BUNDLE));
-            batch.change(state, Some(BUNDLE.to_vec()));
+            batch.record(&name, Some(&contents));
+            batch.change(state, Some(contents));
             status
         };
         batch.report(format!("{status} {}", path.display()));
@@ -137,6 +149,19 @@ mod tests {
             SHIPPED_BLOCKS
                 .contains(&"92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4")
         );
+        for (text, history) in [
+            (
+                include_str!("../../tests/fixtures/pre-rollover-block.txt"),
+                SHIPPED_BLOCKS.as_slice(),
+            ),
+            (
+                include_str!("../../tests/fixtures/pre-rollover-skill.txt"),
+                SHIPPED_SKILLS.as_slice(),
+            ),
+        ] {
+            let digest = hash(text.replace("\r\n", "\n").as_bytes());
+            assert!(history.contains(&digest.as_str()));
+        }
     }
 
     #[test]

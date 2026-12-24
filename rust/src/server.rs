@@ -33,7 +33,7 @@ use crate::{
     assets,
     config::{self, Endpoint},
     daemon::{Registration, stale_seconds},
-    protocol::{AppError, MAX_BYTES, MAX_SAFE, valid_id},
+    protocol::{AppError, MAX_BYTES, MAX_SAFE, Rollover, valid_id},
     recall, replay, session,
     store::Store,
 };
@@ -114,6 +114,26 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
             ));
         }
     }
+    if req.uri().path() == "/api/rollover" {
+        if req.uri().query().is_some() {
+            return Err(AppError::new(
+                400,
+                "INVALID_QUERY",
+                "切换任务不接受查询参数",
+            ));
+        }
+        if headers.iter().any(|(name, value)| {
+            // Native fetch clients also set Sec-Fetch-Mode: cors.
+            (name.as_str().starts_with("sec-fetch-")
+                && !(name == "sec-fetch-mode" && value == "cors"))
+                || matches!(
+                    name.as_str(),
+                    "cookie" | "x-sitrepd-tab" | "x-sitrepd-web-auth" | "origin"
+                )
+        }) {
+            return Err(AppError::new(403, "READ_ONLY", "浏览器只读"));
+        }
+    }
     let origin = headers.get(header::ORIGIN);
     let site = headers.get("sec-fetch-site");
     let web_post = req.method() == Method::POST && browser_route(req.uri().path());
@@ -159,16 +179,21 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
 }
 
 async fn bounded_body(request: Request) -> Result<axum::body::Bytes, AppError> {
-    let too_large = || AppError::new(413, "PAYLOAD_TOO_LARGE", "单条简报不能超过 16 KiB");
+    let (limit, message) = if request.uri().path() == "/api/rollover" {
+        (40 * 1024, "切换任务请求不能超过 40 KiB")
+    } else {
+        (MAX_BYTES, "单条简报不能超过 16 KiB")
+    };
+    let too_large = || AppError::new(413, "PAYLOAD_TOO_LARGE", message);
     if request
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_BYTES as u64)
+        .is_some_and(|n| n > limit as u64)
     {
         return Err(too_large());
     }
-    timeout(REQUEST_TIMEOUT, to_bytes(request.into_body(), MAX_BYTES))
+    timeout(REQUEST_TIMEOUT, to_bytes(request.into_body(), limit))
         .await
         .map_err(|_| AppError::new(408, "REQUEST_TIMEOUT", "请求超时"))?
         .map_err(|_| too_large())
@@ -198,6 +223,11 @@ async fn json_body(request: Request) -> Result<Value, AppError> {
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
             .map_err(|_| AppError::new(400, "INVALID_JSON", "请提交 UTF-8 JSON"))?;
     Ok(value)
+}
+
+async fn rollover_body(req: Request) -> Result<Value, AppError> {
+    privacy::decode_object(&json_bytes_body(req).await?)
+        .ok_or_else(|| AppError::new(400, "INVALID_JSON", "请提交无重复键的 JSON 对象"))
 }
 
 fn task_query(url: &Url, encoded: &str) -> Result<(String, u64), AppError> {
@@ -516,6 +546,12 @@ impl Server {
                     self.keys.reject_credentials(&body)?;
                     self.query(move |s| session::link(&dir, s, body)).await?
                 }
+                Method::POST if raw == "/api/session-links/rollover" => {
+                    let body = rollover_body(req).await?;
+                    self.keys.reject_credentials(&body)?;
+                    self.query(move |s| session::link_rollover(&dir, s, body))
+                        .await?
+                }
                 Method::GET => {
                     let lookup = session::Lookup::parse(uri)?;
                     self.with_store(move |s| lookup.execute(&dir, s, trace))
@@ -543,6 +579,25 @@ impl Server {
                     .lock()
                     .await
                     .browser(&path, &headers, self.port);
+            }
+            if raw == "/api/rollover" {
+                self.require(req.headers(), &[Scope::Report])?;
+                if self.seeded {
+                    return Err(AppError::new(403, "READ_ONLY", "演示数据只读。"));
+                }
+                let hint = req
+                    .headers()
+                    .get("x-sitrepd-privacy")
+                    .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+                let body = rollover_body(req).await?;
+                self.keys.reject_credentials(&body)?;
+                let request = Rollover::parse(&body)?;
+                let dir = self.dir.clone();
+                let startup = self.database_id.clone().unwrap_or_default();
+                let receipt = self
+                    .query(move |s| s.rollover(&dir, &startup, &request, hint.as_deref()))
+                    .await?;
+                return Ok(json_response(&receipt));
             }
             if raw == "/api/events" {
                 self.require(req.headers(), &[Scope::Report])?;
@@ -658,6 +713,7 @@ impl Server {
                 let mut full = self.health.clone();
                 let store = self.store.lock().await;
                 full["privacy"] = store.privacy.metadata();
+                full["rollover"] = json!({"v":1});
                 let configured =
                     recall_configured(&store.privacy, &self.dir, self.database_id.as_deref());
                 full["recall"] =
@@ -839,16 +895,14 @@ pub async fn serve(args: &[String]) -> Result<()> {
     // Establish identity on both sides of opening SQLite. On a fresh
     // service, close the creation handle before SQLite takes its locks.
     let database = endpoint.data_dir.join("sitrepd.sqlite");
-    if recall_enabled && crate::workspace::entry(&database)?.is_none() {
+    if crate::workspace::entry(&database)?.is_none() {
         crate::workspace::guard_options()
             .create_new(true)
             .open(&database)
             .context(START_ERROR)?;
     }
-    let before = recall_enabled
-        .then(|| crate::outbox::database_id(&endpoint.data_dir))
-        .transpose()
-        .context(START_ERROR)?;
+    let before = crate::outbox::database_id(&endpoint.data_dir).ok();
+    ensure!(!recall_enabled || before.is_some(), START_ERROR);
     let mut store = match Store::open(&database, true) {
         Err(e) if e.code == "STORE_BUSY" => {
             bail!("数据目录已被其他服务占用，请复用已有服务或指定其他 --data-dir。")
@@ -856,7 +910,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         result => result.context(START_ERROR)?,
     };
     let database_id = crate::outbox::database_id(&endpoint.data_dir).ok();
-    ensure!(!recall_enabled || before == database_id, START_ERROR);
+    ensure!(before == database_id, START_ERROR);
     let keys = Keys::init(&endpoint.data_dir, trace.enabled).context(START_ERROR)?;
     store.privacy = Registry::load(&endpoint.data_dir, floor).context(START_ERROR)?;
     let english = lang == Some("en");
@@ -870,7 +924,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
         .context(START_ERROR)?;
     let public = json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"build":config::BUILD,"demo":demo,"auth_v":2,"read_auth":!seed});
     ensure!(
-        !recall_enabled || database_id == crate::outbox::database_id(&endpoint.data_dir).ok(),
+        database_id == crate::outbox::database_id(&endpoint.data_dir).ok(),
         START_ERROR
     );
     let mut health = json!({

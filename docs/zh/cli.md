@@ -92,7 +92,7 @@ sitrepd tui [--workspace <dir>] [--port <port>] [--data-dir <dir>]
 | `sitrepd method <方法> --next <步骤>` | 记录实际尝试且有实质差异的方法。沿用 `progress` 的上报参数，不支持 `--prompt` |
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
-| `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在用户明确确认结案、验收收尾或开启下个独立大阶段时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
+| `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在没有后续任务且用户明确验收或结案时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
 | `sitrepd open [--task <id>]` / `sitrepd pair <code>` | 打开画布并核对配对码，或批准当前标签页的只读访问 |
 | `sitrepd privacy apply` | 将工作区的隐私设置同步到服务 |
 | `sitrepd serve` / `mcp` | 启动前台 HTTP 服务（演示时加 `--temp --demo --seed [--lang zh\|en]`），或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
@@ -126,6 +126,39 @@ sitrepd privacy apply --workspace .
 ```
 
 示例使用默认端点。自定义服务须在每条命令中指定同一 `--port` 和 `--data-dir`。配对码有效期为 120 秒。未指定项目名时，首次设置项目策略会生成 `workspace-` 开头的项目标识。
+
+## 原子切换与规模诊断
+
+主 Agent 在结束已验证的交付物并开启同一项目下已授权的后续交付物时，可使用 `sitrepd rollover`。该命令忽略 `SITREPD_TASK`，并通过四个显式参数避免重试或并发写入命中错误任务或数据库。
+
+- `--expect-task <source>` 指定当前绑定的源任务。若希望保留本地绑定不变，改用 `--no-bind --task <source>`。
+- `--expect-database <32-lowercase-hex>` 指定目标数据库 ID，可从完整 `doctor` 的 `service.database_id` 或在线 `begin` 响应获取。
+- `--base-version <version>` 指定已核实的源任务版本号，须为小于 `9007199254740991` 的正整数。
+- `--request-id <id>` 提供稳定的显式 v1 ID 以支持幂等重试。请求 ID 不得含敏感内容或连续 64 位及以上十六进制字符，带前缀也不例外。
+
+除四个参数外，还需传入 `--actor`、`--summary`、`--evidence`、`--goal` 和 `--next`，并可为后续任务选填 `--detail`、逗号分隔的 `--files` 以及 `--subtopic`。
+
+示例中的 ID、版本和验证结果须替换成已核实的值。
+
+```sh
+sitrepd rollover \
+  --expect-task tsk-20260401-a1b2 \
+  --expect-database 0123456789abcdef0123456789abcdef \
+  --base-version 14 \
+  --request-id req-rollover-01 \
+  --actor main-agent \
+  --summary "Completed parser validation" \
+  --evidence "npm test passed" \
+  --goal "Add streaming export" \
+  --next "Define export interface" \
+  --subtopic export \
+  --files src/export.ts,tests/export.test.ts \
+  --json
+```
+
+完整 `doctor` 在服务在线时返回 `service.database_id`，触发阈值时返回 `task_scale`（否则为 `null`），并通过 `project_casing` 列出允许查看且仅大小写不同的项目名。在线 `begin` 也会附加 `database_id`。`task_scale` 在达到 50 条事件或 24 个主干阶段时触发（子 Agent 分支不增加阶段数），包含 `event_count`、`stage_count`、`threshold_reached`、`rollover_ready`、`blocked_by` 和 `database_id`，仅用于提示复核。它也可出现在外层 `begin`、`begin_task`、`report_update` 响应和主 Agent 非 JSON 的 CLI stderr 中。现有的五字段原始事件回执和交接结构保持不变。
+
+`--task` 仅可与 `--no-bind` 同用，禁止与 `--expect-task` 混用。参数值以连字符开头时写成 `--expect-task=-id`。详见[重试与恢复](operations.md#任务切换重试与恢复)。
 
 ## 跨项目经验检索
 
@@ -274,7 +307,7 @@ sitrepd session locate --task audit --event e1 --json
 
 ### 为事件关联会话
 
-为 `start`、创建事件的 `begin`、`progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer` 或 `finish` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
+为 `start`、创建事件的 `begin`、`progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer`、`finish` 或 `rollover` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
 
 合法 ID 需匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`，且敏感信息检测会拒绝可疑值。未显式传入 `--native-session-id` 时，`codex` 仅在可用时读取 `CODEX_THREAD_ID`，`claude` 仅在可用时读取 `CLAUDE_CODE_SESSION_ID`（继承的环境变量可能过时）。`agy` 与 `generic` 仅接受显式 `--native-session-id`。Sitrepd 不扫描私有文件，不存储会话逐字稿，也不执行宿主程序。
 

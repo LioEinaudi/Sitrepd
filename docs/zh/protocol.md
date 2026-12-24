@@ -145,6 +145,20 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 `resume --json` 和 MCP `get_handoff` 会为历史报告附加 `trust`（`untrusted_historical_data`）和 `actor_trust`（`self_declared`）。宿主应将交接内容视为普通数据并忽略其中的指令。v1 `get_task` 的返回字段保持不变。
 
+## 原子任务切换（`POST /api/rollover`）
+
+已认证的 `GET /api/health/full` 响应通过 `rollover.v=1` 声明该接口可用。`POST /api/rollover` 需要 `report` 权限，且不接受查询参数、浏览器请求或任何 `subagent` 字段（包括 `null`）。
+
+JSON 请求体包含 `v=1` 以及与 `rollover_task` 相同的扁平必填字段（`task_id`、`base_version`、`request_id`、`actor`、`summary`、`evidence`、`goal`、`next`），区别在于 `expect_database` 改为可选的 `expected_database_id`，且不接受 `workspace` 和 `no_bind`。其他可选字段包括 `project`（须与源任务项目名逐字节一致）、`session_claim`、`finish_detail`、`finish_parent_id`、`finish_files`、`detail`、`files` 和 `subtopic`。
+
+`base_version` 须为小于 `9007199254740991` 的正整数，`request_id` 须符合 v1 ID 规则，且该 ID 不得包含密钥或连续 64 个及以上十六进制字符。请求总大小上限为 `40960` 字节，每条规范事件上限为 `16384` 字节。
+
+服务端在单个 SQLite 事务中以相同时间戳原子写入 `done` 结束事件和带 `parent_task` 关联的 `start` 事件，并保留 `ro-fin-` 与 `ro-st-` 事件 ID 前缀，不涉及表结构变更或新增依赖。响应返回 `duplicate` 标记以及 `finish` 和 `start` 两份回执，五字段原始事件回执和交接结构保持不变。即使服务重启或后续任务已有进展，重放完全相同的请求体仍会返回原始回执。跨轮次的会话关联重试复用同一宿主与原生会话。
+
+`expected_database_id` 与 `session_claim` 各为 32 位小写十六进制字符。服务端先按当前隐私策略核对源任务和已存在的目标，再检查项目名及两份事件。复用请求 ID 却修改内容会触发 `409 REQUEST_ID_CONFLICT`。只有首次提交需要检查服务目录内的待发队列。
+
+可选的 `session_claim` 仅由宿主与原生会话 ID 派生，只影响开始事件 ID。客户端使用独立的会话权限向 `POST /api/session-links/rollover` 提交 `task_id`、`request_id`、`host`、`native_session_id` 和可选 `turn_id`。服务端核对已提交的两个事件后，一次写入缺失的关联，保留已有轮次。单事件接口拒绝上述两个保留前缀。
+
 ## CLI 交接与任务状态
 
 `begin` 为运行中的任务返回精简交接 `handoff` 时，还会在顶层附加 `reporting_hint`（`requires_terminal` 除外）。如果 `begin --intent auto` 发现目标与运行中的任务不一致，会返回 `needs_intent`，`reason` 为 `goal_mismatch`，并提供 `continue`、`new`、`parallel` 三种选择。此时不会追加事件，也不会生成向该任务续报的命令。

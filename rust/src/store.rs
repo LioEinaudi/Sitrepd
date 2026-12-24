@@ -11,6 +11,7 @@ mod decision_reviews;
 mod history;
 pub(crate) mod recall;
 mod reminders;
+mod rollover;
 
 const SCHEMA: &str = "
           CREATE TABLE tasks (
@@ -103,7 +104,7 @@ impl Store {
         raw: &Value,
         hint: Option<&str>,
     ) -> Result<Value, AppError> {
-        let (mut event, payload) = parse_payload(raw)?;
+        let (event, payload) = parse_payload(raw)?;
         let task = event["task_id"].as_str().ok_or_else(AppError::internal)?;
         let id = event["event_id"].as_str().ok_or_else(AppError::internal)?;
         let tx = self
@@ -146,26 +147,18 @@ impl Store {
         let seq = version as i64 + 1;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let receipt = json!({"task_id": task, "event_id": id, "seq": seq, "version": seq, "duplicate": false});
-        event["seq"] = seq.into();
-        event["received_at"] = Value::from(now.as_str());
-        let state = advance(previous, event)?;
-        let serialized = serde_json::to_string(&state).map_err(|_| AppError::internal())?;
-        tx.prepare_cached(
-            "INSERT INTO events(task_id, seq, event_id, received_at, payload) VALUES(?, ?, ?, ?, ?)",
-        )?.execute(params![state.task_id, seq, state.last_event["event_id"].as_str(), now, payload])?;
-        tx.prepare_cached(
-            "INSERT INTO tasks(task_id, updated_at, snapshot) VALUES(?, ?, ?)
-             ON CONFLICT(task_id) DO UPDATE SET
-                 updated_at = excluded.updated_at, snapshot = excluded.snapshot",
-        )?
-        .execute(params![state.task_id, now, serialized])?;
+        let state = persist(&tx, previous, event, &payload, &now)?;
         tx.commit()?;
-        self.order.record(&state.task_id, seq);
+        self.remember(state);
+        Ok(receipt)
+    }
+
+    fn remember(&mut self, state: Snapshot) {
+        self.order.record(&state.task_id, state.version as i64);
         self.cache.insert(
             state.task_id,
             Recovery::Phase(state.version, state.subtopic.flatten()),
         );
-        Ok(receipt)
     }
 
     pub(crate) fn committed_event(
@@ -236,9 +229,10 @@ impl Store {
     }
 
     pub fn list(&mut self) -> Result<Value, AppError> {
-        let mut stmt = self
-            .db
-            .prepare_cached("SELECT snapshot FROM tasks ORDER BY updated_at DESC, task_id")?;
+        let mut stmt = self.db.prepare_cached(
+            "SELECT snapshot FROM tasks ORDER BY updated_at DESC,
+                 (json_extract(snapshot, '$.status') IN ('running','waiting')) DESC, task_id ASC",
+        )?;
         let mut rows = stmt.query([])?;
         let mut tasks = Vec::new();
         while let Some(row) = rows.next()? {
@@ -248,6 +242,37 @@ impl Store {
         }
         Ok(Value::Array(tasks))
     }
+}
+
+fn persist(
+    tx: &rusqlite::Transaction<'_>,
+    previous: Option<Snapshot>,
+    mut event: Value,
+    payload: &str,
+    now: &str,
+) -> Result<Snapshot, AppError> {
+    let seq = previous.as_ref().map_or(1, |s| s.version as i64 + 1);
+    event["seq"] = seq.into();
+    event["received_at"] = Value::from(now);
+    let state = advance(previous, event)?;
+    let serialized = serde_json::to_string(&state).map_err(|_| AppError::internal())?;
+    tx.prepare_cached(
+        "INSERT INTO events(task_id, seq, event_id, received_at, payload) VALUES(?, ?, ?, ?, ?)",
+    )?
+    .execute(params![
+        state.task_id,
+        seq,
+        state.last_event["event_id"].as_str(),
+        now,
+        payload
+    ])?;
+    tx.prepare_cached(
+        "INSERT INTO tasks(task_id, updated_at, snapshot) VALUES(?, ?, ?)
+         ON CONFLICT(task_id) DO UPDATE SET
+             updated_at = excluded.updated_at, snapshot = excluded.snapshot",
+    )?
+    .execute(params![state.task_id, now, serialized])?;
+    Ok(state)
 }
 
 fn check_parent(db: &Connection, task: &str, event: &Value) -> Result<(), AppError> {
@@ -302,13 +327,15 @@ fn stored_event(row: &Row<'_>) -> Result<Value, AppError> {
     Ok(Value::Object(event))
 }
 
+const SNAPSHOT_SQL: &str = "SELECT snapshot FROM tasks WHERE task_id = ?";
+
 fn snapshot(
     db: &Connection,
     cache: &mut HashMap<String, Recovery>,
     task: &str,
 ) -> Result<Option<Snapshot>, AppError> {
     let text: Option<String> = db
-        .prepare_cached("SELECT snapshot FROM tasks WHERE task_id = ?")?
+        .prepare_cached(SNAPSHOT_SQL)?
         .query_row([task], |row| row.get(0))
         .optional()?;
     text.as_deref()

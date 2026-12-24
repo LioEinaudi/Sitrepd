@@ -187,6 +187,9 @@ async fn report(client: &Client, mut args: Value) -> Result<Value> {
     if result.delivery == crate::client::DeliveryOutcome::ConfirmedWithWarning {
         result.receipt["warning"] = "SUBTOPIC_NOT_SYNCED".into();
     }
+    if let Some(scale) = crate::boundary::reported(client, &health, &result.receipt).await {
+        result.receipt["task_scale"] = scale;
+    }
     Ok(result.receipt)
 }
 
@@ -194,6 +197,13 @@ async fn dispatch(client: &Client, name: &str, args: Value) -> Result<Value> {
     match name {
         "begin_task" => begin::begin_task(&args, &root(args.get("workspace"))?, client).await,
         "report_update" => report(client, args).await,
+        "rollover_task" => {
+            let request = crate::rollover::Input::parse(&args)?;
+            let dir = root(args.get("workspace"))?;
+            request
+                .execute(&dir, Some(&client.endpoint), &Default::default())
+                .await
+        }
         "get_handoff" => handoff(client, &args).await,
         _ => unreachable!(),
     }
@@ -245,6 +255,9 @@ pub(super) async fn call(client: &Client, name: &str, args: Value) -> CallToolRe
         Err(err) => {
             // Never serialize an arbitrary I/O error, its context, or a server
             // response body. Preserve retry coordinates for ambiguous writes.
+            if let Some(retry) = err.downcast_ref::<crate::rollover::DeliveryError>() {
+                return super::failure(json!({"error":retry.error()}), Some(retry.source_id()));
+            }
             let retry = err.downcast_ref::<commands::Unconfirmed>();
             let error = if let Some(retry) = retry {
                 retry.error()

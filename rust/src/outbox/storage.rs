@@ -51,7 +51,7 @@ pub(crate) struct Queue {
     dir: PathBuf,
     pub(super) records: Vec<Record>,
     bytes: usize,
-    interrupted: bool,
+    pub(super) interrupted: bool,
 }
 
 fn validate(dir: &Path) -> Result<()> {
@@ -168,6 +168,16 @@ impl Queue {
     }
 
     pub(super) async fn lock(data: &Path, create: bool) -> Result<Option<Self>> {
+        Self::lock_inner(data, create, true).await
+    }
+
+    // A rollover takes the writer lock for its preflight, but must never
+    // create a missing guard or collect an interrupted publication.
+    pub(super) async fn lock_preflight(data: &Path) -> Result<Option<Self>> {
+        Self::lock_inner(data, false, false).await
+    }
+
+    async fn lock_inner(data: &Path, create: bool, recover: bool) -> Result<Option<Self>> {
         let dir = data.join("outbox");
         if !create && workspace::entry(&dir)?.is_none() {
             return Ok(None);
@@ -178,14 +188,18 @@ impl Queue {
         }
         let pinned = pin_dir(&dir)?;
         let path = dir.join("guard");
-        let guard = write_guard(&dir, &pinned, &path)?;
+        let guard = if recover {
+            write_guard(&dir, &pinned, &path)?
+        } else {
+            auth::open_regular(&path)?.context("missing guard")?
+        };
         same_handle(&path, &guard)?;
         for _ in 0..500 {
             match guard.try_lock() {
                 Ok(()) => {
                     same_dir(&dir, &pinned)?;
                     same_handle(&path, &guard)?;
-                    return Self::load(dir, guard, true).map(Some);
+                    return Self::load(dir, guard, recover).map(Some);
                 }
                 Err(TryLockError::WouldBlock) => {
                     tokio::time::sleep(Duration::from_millis(20)).await
@@ -196,7 +210,8 @@ impl Queue {
         bail!("OUTBOX_BUSY")
     }
 
-    fn load(dir: PathBuf, guard: File, exclusive: bool) -> Result<Self> {
+    fn load(dir: PathBuf, guard: File, recover: bool) -> Result<Self> {
+        ensure!(matches!(guard.metadata()?.len(), 0 | 8));
         let mut bytes = 0;
         let mut records = Vec::new();
         let mut stage = None;
@@ -250,7 +265,7 @@ impl Queue {
             bytes,
             interrupted: stage.is_some(),
         };
-        if exclusive && let Some((path, file)) = stage {
+        if recover && let Some((path, file)) = stage {
             queue.check()?;
             same_handle(&path, &file)?;
             fs::remove_file(path)?;

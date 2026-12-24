@@ -9,7 +9,7 @@ import { chromium, type Locator, type Page, type Response } from 'playwright';
 import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 import { noiseEvents } from './noise.js';
-import { executable, launch as launchService } from './backend.js';
+import { bearer, executable, launch as launchService } from './backend.js';
 import type { ReportEvent } from '../web/types.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -2329,6 +2329,57 @@ test('the project map follows a newly cancelled branch and respects manual zoom 
   await submit(others.at(-1)!);
   await projectCard(page, 'docs-localize').locator('.project-issues').waitFor();
   assert.deepEqual(await camera(page), manual);
+});
+
+test('project map follows a committed rollover, isolates case variants and survives reload', async t => {
+  const { newPage, submit, dataDir, url, approve, detailRequests } = await setup(t, 1800, false);
+  const first = { v: 1, actor: 'lead', type: 'start', task_id: 'importer', project: 'Catalog',
+    text: 'Import products', next: 'Check totals', event_id: 'open', base_version: 0 } as const;
+  await submit(first, { ...first, task_id: 'private', project: 'catalog', text: 'Unrelated project' });
+  const page = await newPage(1440, false, '/?project=Catalog', 'en-US');
+  const source = projectCard(page, first.task_id);
+  await source.waitFor();
+  // Only the native test client issues writes. The browser stays paired for reads.
+  const rollover = (extra = {}) => fetch(url + '/api/rollover', {
+    method: 'POST',
+    headers: { ...bearer(dataDir, 'report'), 'content-type': 'application/json',
+      'x-sitrepd-privacy': '{"policy":"strict","allow_detail":false}' },
+    body: JSON.stringify({ v: 1, task_id: first.task_id, base_version: 1, actor: first.actor, request_id: 'index',
+      summary: 'Imported products', evidence: 'Counts match', goal: 'Build search index', next: 'Check query latency', ...extra }),
+  });
+  const denied = await rollover({ detail: 'Restricted detail' });
+  assert.equal((await denied.json()).error.code, 'PRIVACY_BLOCKED');
+  const mismatch = await rollover({ project: 'catalog' });
+  assert.equal((await mismatch.json()).error.code, 'INVALID_PARENT_TASK');
+  await page.reload();
+  await approve(page);
+  await source.waitFor();
+  assert.equal(await source.getAttribute('data-status'), 'running');
+  assert.equal(await page.locator('.project-node').count(), 1);
+  assert.equal(await page.locator('#links path').count(), 0);
+  const response = await rollover();
+  assert.equal(response.status, 200);
+  const { start } = await response.json();
+  const successor = projectCard(page, start.task_id);
+  const verify = async () => {
+    await successor.waitFor();
+    assert.equal(await page.locator('.project-node').count(), 2);
+    assert.equal(await source.getAttribute('data-status'), 'done');
+    assert.match(await source.locator('.project-evidence').innerText(), /Counts match/);
+    assert.equal(await successor.getAttribute('data-status'), 'running');
+    assert.match(await successor.innerText(), /Build search index/);
+    assert.equal(await edge(page, first.task_id, start.task_id).count(), 1);
+    assert.equal(await projectCard(page, 'private').count(), 0);
+    assert.doesNotMatch(await page.locator('#canvas-stage').innerText(), /Unrelated project|Restricted detail/);
+    assert.deepEqual(detailRequests, []);
+  };
+  await verify();
+  await page.reload();
+  await approve(page);
+  await verify();
+  await successor.locator('.project-open').click();
+  await node(page, start.event_id).waitFor();
+  assert.ok(detailRequests.every(path => path === '/api/tasks/' + start.task_id));
 });
 
 test('项目树只读列表摘要，支持任务分叉、预览、下钻、面包屑、Esc 和跨层已读', async t => {

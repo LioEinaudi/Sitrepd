@@ -332,6 +332,21 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 针对恢复目录启动服务会自动生成新的分权凭据。先在恢复端口核对任务版本、最后一条简报和关联历史，再将宿主适配器或工作区指针指向恢复后的目录与端口。已读游标、界面语言（`sitrepd:lang`）和模块偏好保存在浏览器本地存储中。
 
+## 任务切换重试与恢复
+
+保留首次请求的源任务、数据库 ID、版本和请求 ID。客户端在原服务上最多发送三次相同请求，始终保留 `base_version`。切换任务不会自动启动服务，也不会写入离线队列。若首次写入已经成功，即使服务重启或后续任务已有进展，重放相同请求体仍会返回原始回执。跨轮次的会话关联重试须复用同一宿主与原生会话。
+
+收到 `DELIVERY_UNCONFIRMED` 时，先依据错误载荷中的八项坐标（`request_id`、`previous_task_id`、`task_id`、`base_version`、`expected_database_id`、`finish_event_id`、`start_event_id`、`session_claim`）与服务端历史核对结果，再决定是否重试。
+
+根据回执或错误码决定如何恢复。
+
+- `PENDING_DELIVERY` 表示队列正忙、存在待发项或已损坏，先检查历史并运行 `sitrepd flush` 再重试。
+- `BINDING_NOT_SYNCED` 表示服务端已完成交接但本地绑定未同步，可结合返回的回执运行 `sitrepd use <successor>`。
+- `DUPLICATE_NOT_REBOUND` 表示重复重放未改动缺失或无关的本地绑定。
+- `REQUEST_ID_CONFLICT` 表示相同 `request_id` 携带了不同的请求体，切勿在修改参数后复用该 ID。
+- `DATABASE_CHANGED`、`ENDPOINT_MISMATCH` 和 `SERVICE_UNAVAILABLE` 分别对应数据库 ID 过期、指针端点漂移、服务离线或指向其他数据目录，须重新核实目标服务后再重试。
+- `BINDING_CHANGED` 或 `MISSING_BINDING` 表示首次写入前绑定已变化或缺失，先核实源任务。收到 `SESSION_LINK_NOT_SYNCED` 时，保留原宿主和原生会话重放，跨轮次也能补齐关联。
+
 ## 待补报队列存储、维护与传输恢复
 
 待补报的语义事实以未加密形式保存在属主私有的 `<data_dir>/outbox/` 目录中，Unix 使用 `0700`/`0600` 权限，Windows 使用私有 DACL。`<data_dir>` 必须位于代码仓库之外。入队和重放前，客户端会核对目录安全性、项目设置和已认证服务的隐私策略，并拒绝疑似密钥或凭证。

@@ -67,6 +67,23 @@
 - [CLI](../../tests/cli.test.ts)核对默认完整回放和分批续播。[MCP 集成](../../tests/integration.test.ts)逐条核对回执、扩展字段、重启、冲突、幂等与最终验收。[旧版样例](../../tests/fixtures/legacy.ndjson)保留不传扩展字段的提问与答复流程。
 - [并发测试](../../tests/load.test.ts)使用两个客户端交叉写入 10 项任务，每项 100 条。成功 1,000 次，失败 0 次，额外 POST 0 次。逐任务读回并核对连续序号。[HTTP](../../tests/http.test.ts)和[存储测试](../../tests/store.test.ts)覆盖严格字段校验、`start` 的 `project`/`parent_task` 校验（跨项目或缺失父任务返回 `409 INVALID_PARENT_TASK`）、未迁移 `user_version=1` 旧快照、无效父节点、失败和取消、丢回执、回滚、锁等待与冷备恢复。
 
+## 任务切换与诊断验证
+
+测试分别在两个数据库的第二次写入时注入故障，并验证重启与跨轮次重放。浏览器检查被拒绝的切换、任务关联与刷新。规模诊断覆盖 49/50 条事件和 23/24 个主干阶段。
+
+运行大历史索引测试，可在 500 个任务和 10,000 条事件的规模下检查 `EXPLAIN QUERY PLAN`。
+
+```sh
+cargo test --manifest-path rust/Cargo.toml indexed_large_history -- --nocapture
+```
+
+运行完整测试套件与浏览器测试可使用仓库标准命令。
+
+```sh
+npm test
+npm run test:browser
+```
+
 ## 检索功能验证
 
 专项检查覆盖 Rust 检索逻辑、认证作用域、配对浏览器拒绝、工作区与策略变更、数据库替换、陈旧结果抑制、恶意响应处理、MCP 工具组合以及并发场景。

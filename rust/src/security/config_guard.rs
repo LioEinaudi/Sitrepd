@@ -22,20 +22,22 @@ const GLOBAL_BACKUPS: &str = ".local/share/sitrepd/skill-backups";
 // SHA-256 of fenced blocks, including both marker strings and using LF.
 // v0.3.0/v0.3.1, v0.4.0 and PR #28. The block at 6981c2a is byte-for-byte
 // identical to v0.4.0, unlike the bundled Skill. See the init upgrade test.
-pub(crate) const SHIPPED_BLOCKS: [&str; 4] = [
+pub(crate) const SHIPPED_BLOCKS: [&str; 5] = [
     "c575fca9e39216c65097143576d9cad91087adb1e910b13bfdad25e64642e8bb",
     "dc4028f6d061b60db6d6d0cf78448507f58137c64c37f9bcd6c7443dd78f2b8b",
     "8f2a2cf3016d47c9b78971ead61435a4d289a02121776d5994903d2c1b4cf2c2",
     "92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4", // v0.5.0 / v0.5.1
+    "6acb07da7a934636fd099bd7965255c389ab2882d1aac96744a6ada36b283259",
 ];
 
 // Exact LF bytes in v0.3.0/v0.3.1, v0.4.0, 6981c2a and PR #28.
-pub(crate) const SHIPPED_SKILLS: [&str; 5] = [
+pub(crate) const SHIPPED_SKILLS: [&str; 6] = [
     "68b9fe5d63174bb087c73d598a1d412539c32031d8f015707a7a104a2c2ffc3f",
     "d0c9d9469bcbf652e431c0245a4ff92908411703ee95fb79266e1f7c3c057f1e",
     "3d72a872d079f0f44a34fb52787f8d1aefa3f4d60a036e826842601524e6282f",
     "095ba33a94fd126ae3e8617e394fc578d060ae7c4dc096374fd8e4810b06227c",
     "2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe", // v0.5.0 / v0.5.1
+    "b24452b381030bd3284e17af53540a58d80a72eec237007aed046ee1a16f74aa",
 ];
 
 pub fn hash(bytes: &[u8]) -> String {
