@@ -10,7 +10,10 @@ import { interleaved } from './interleaved.js';
 import { mcpFixture, readTask } from './mcp-fixture.js';
 import { noiseEvents } from './noise.js';
 import { bearer, executable, launch as launchService } from './backend.js';
-import type { ReportEvent } from '../web/types.js';
+import { buildTree } from '../web/tree.js';
+import { layoutTree } from '../web/layout.js';
+import { composeProject, layoutProject } from '../web/project.js';
+import type { ReportEvent, TaskSummary } from '../web/types.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
 const sample = fixture('demo/fusion.ndjson');
@@ -29,6 +32,8 @@ const moduleIds = (page: Page) => page.locator('#hud-top-right [data-module]:vis
 const mark = (page: Page) => page.locator('#hud-top-left button#unread');
 const unread = (page: Page, count: number) => mark(page).filter({ hasText: `+${count} 新节点` }).waitFor();
 const settled = (page: Page) => page.locator('#canvas-stage[data-zoom]:not([data-moving])').waitFor();
+const projectSettled = (page: Page) =>
+  page.locator('#canvas-stage[data-zoom]:not([data-moving]):not([data-project-animating])').waitFor();
 const lod = (page: Page, level: 'far' | 'mid' | 'near') => page.locator(`#canvas-stage[data-lod="${level}"]:not([data-moving])`).waitFor();
 const escape = (page: Page) => page.keyboard.press('Escape');
 
@@ -820,8 +825,9 @@ test('56 节点长任务的小地图按阶段和语义缩略，点击及拖动�
   // The first update after the subagent handoff stays visible, the remaining 40 share one marker.
   assert.equal(await page.locator('.cluster-toggle[data-count="40"]').count(), 1);
   assert.equal(await map.locator('.map-node').count(), 17);
+  const condensed = await camera(page);
   await page.locator('#view-mode [data-mode=full]').click();
-  await assertLatestCentered(page, node(page, 'e15'));
+  assert.deepEqual(await camera(page), condensed);
   assert.equal(await map.locator('.map-node').count(), 56);
   assert.equal(await map.locator('.map-node[data-outcome=adopted]').count(), 3);
   assert.equal(await map.locator('.map-node[data-outcome=dropped]').count(), 2);
@@ -978,16 +984,17 @@ for (const width of [320, 390, 1440]) {
     assert.deepEqual(await mode.allInnerTexts(), ['Compact', 'Full']);
     await activate(page.locator('#spotlight'));
     assert.equal(await active.innerText(), 'Compact');
+    const view = await camera(page);
     await activate(page.locator('#view-mode [data-mode=full]'));
     assert.equal(await active.innerText(), 'Full');
-    await assertLatestCentered(page, node(page, 'e50'));
+    assert.deepEqual(await camera(page), view);
     assert.equal(await page.locator('#spotlight').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(await ids(), original);
     assert.equal(await page.locator('.cluster-toggle').count(), 0);
     const fullWidth = await checkHistoryLayout(page, 50);
     assert.ok(condensedWidth < fullWidth * .6, `${condensedWidth} / ${fullWidth}`);
     await activate(page.locator('#view-mode [data-mode=condensed]'));
-    await assertLatestCentered(page, latestGroup);
+    assert.deepEqual(await camera(page), view);
     assert.deepEqual(await ids(), retained);
     assert.equal(await mark(page).innerText(), '+50 new ✓');
     await activate(mark(page));
@@ -1978,7 +1985,8 @@ async function projectSettings(page: Page, projectExpansion: 'none' | 'remember'
 
 const projectSlot = (page: Page, id: string) => page.locator('#project-slots .project-slot[data-task-id="' + id + '"]');
 const slotHeader = (page: Page, id: string) => page.locator('#project-headers .project-slot-header[data-task-id="' + id + '"]');
-const expand = (page: Page, id: string) => projectCard(page, id).locator('.project-expand');
+const expand = (page: Page, id: string) =>
+  projectCard(page, id).locator('.project-expand').or(slotHeader(page, id).locator('.project-expand'));
 
 async function applyCanvasOptions(page: Page, choices: Record<string, string | boolean>) {
   await page.locator('#settings').click();
@@ -1989,6 +1997,597 @@ async function applyCanvasOptions(page: Page, choices: Record<string, string | b
   }
   await page.locator('#apply').click();
 }
+
+// Instrument the shipped modules in Chromium, keeping the production API unchanged.
+async function instrumentProject(page: Page) {
+  await projectSettings(page);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.route(/\/(layout|project)\.js$/, async route => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/function (placeTree|composeProject)\([^{]+\{/,
+      '$& performance.mark("$1");');
+    await route.fulfill({ response, body });
+  });
+}
+
+async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number) {
+  return page.evaluate(async ({ fullWidth, reverseAt }) => {
+    const byId = (id: string) => document.getElementById(id)!;
+    const stage = byId('canvas-stage'), world = byId('canvas-world');
+    const owner = document.querySelector<HTMLElement>('.project-node[data-task-id=middle]')!;
+    const upstream = document.querySelector('.project-node[data-task-id=before] .project-open')!;
+    const downstream = document.querySelector<HTMLElement>('.project-node[data-task-id=next]')!;
+    const unaffected = document.querySelector('.task-tiles[data-task-id=next] .node')!;
+    const path = document.querySelector('.project-link[data-from=middle]')!;
+    const toggle = () => document.querySelector<HTMLButtonElement>(
+      ':is(.project-node, .project-slot-header)[data-task-id=middle] .project-expand')!.click();
+    const count = (name: string) => performance.getEntriesByName(name).length;
+    const layouts = () => count('placeTree') + count('composeProject');
+    const initial = count('placeTree');
+    const frame = window.requestAnimationFrame.bind(window);
+    const work: number[] = [];
+    let placements = 0, replacements = 0, moving = false;
+    const observer = new MutationObserver(() => { moving = true; });
+    observer.observe(stage, { attributes: true, attributeFilter: ['data-moving'] });
+    const restore = ['tiles', 'frames', 'links', 'project-slots'].map(id => {
+      const layer = byId(id);
+      const replace = layer.replaceChildren.bind(layer);
+      layer.replaceChildren = (...args) => { replacements++; replace(...args); };
+      return () => { layer.replaceChildren = replace; };
+    });
+    window.requestAnimationFrame = cb => frame(now => {
+      const before = layouts(), start = performance.now();
+      const active = !!stage.dataset.projectAnimating;
+      cb(now);
+      if (active) {
+        owner.getBoundingClientRect();
+        work.push(performance.now() - start);
+        placements += layouts() - before;
+      }
+    });
+    const sample = () => {
+      const { x, y, width, height } = owner.getBoundingClientRect();
+      const group = document.querySelector('.task-edges[data-task-id=middle]');
+      const clip = group?.getAttribute('clip-path')?.match(/#([^)]+)/)?.[1];
+      const rect = clip && byId(clip).querySelector('rect');
+      return {
+        time: performance.now(), matrix: getComputedStyle(world).transform,
+        active: stage.dataset.projectAnimating === 'true', state: owner.dataset.state,
+        moving: !!stage.dataset.moving, x, y, width, height, top: downstream.getBoundingClientRect().top,
+        clipWidth: rect ? rect.width.baseVal.value : 0, clipHeight: rect ? rect.height.baseVal.value : 0,
+        path: path.getAttribute('d'), retained: owner.isConnected && path.isConnected && upstream.isConnected && unaffected.isConnected,
+      };
+    };
+    let ready: { time: number; path: string | null } | undefined;
+    const arrival = new MutationObserver(() => {
+      if (owner.dataset.state === 'ready') ready ??= { time: performance.now(), path: path.getAttribute('d') };
+    });
+    arrival.observe(owner, { attributes: true, attributeFilter: ['data-state'] });
+    const samples = [sample()];
+    const expanding = !owner.matches('.project-slot');
+    let reversal = -1;
+    toggle();
+    const deadline = performance.now() + 6000;
+    do {
+      await new Promise(frame);
+      const pose = sample();
+      samples.push(pose);
+      if (reverseAt && reversal < 0 && pose.state === 'ready' &&
+          parseFloat(owner.style.width) >= fullWidth * reverseAt) {
+        reversal = samples.length - 1;
+        toggle();
+        samples.push(sample());
+        continue;
+      }
+      if (!pose.active && (!expanding || reversal >= 0 || pose.state === 'ready')) break;
+    } while (performance.now() < deadline);
+    arrival.disconnect();
+    observer.disconnect();
+    window.requestAnimationFrame = frame;
+    restore.forEach(fn => fn());
+    return {
+      samples, reversal, placements, replacements, moving, ready,
+      measured: initial > 0 && count('composeProject') > 0, newLayouts: count('placeTree') - initial,
+      p95: work.sort((a, b) => a - b)[Math.ceil(work.length * .95) - 1],
+    };
+  }, { fullWidth, reverseAt });
+}
+
+test('vertical project animates shell, clips and handoffs independently of the camera and reverses in flight', async t => {
+  const { submit, newPage, client } = await setup(t, 1800, false);
+  const reports = Array.from({ length: 100 }, (_, i): ReportEvent => ({
+    v: 1, task_id: 'middle', actor: 'lead', type: 'progress', text: 'Check ' + i,
+    event_id: 'check-' + i, base_version: i + 1, next: 'Verify', subtopic: 'Checks',
+  }));
+  await submit(noiseEvents('before')[0], noiseEvents('middle')[0], ...reports, noiseEvents('next')[0]);
+  const detail = await readTask(client, 'middle');
+  const skeleton = layoutProject([{ ...detail, open_problems: 0, closed_problems: 0, stage_count: 2 }]);
+  const { width, height } = composeProject(skeleton,
+    new Map([['middle', layoutTree(buildTree(detail.events)).bounds]])).slots.get('middle')!;
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', instrumentProject);
+  await projectCard(page, 'next').waitFor();
+  await settled(page);
+  await expand(page, 'next').click();
+  await page.locator('.project-slot[data-state=ready]').waitFor();
+  await projectSettled(page);
+  await page.locator('#view-mode [data-mode=full]').click();
+  await projectSettled(page);
+  const view = await fitOverview(page);
+  // Let the loading placeholder finish before delivering the first real layout.
+  await page.route('**/api/tasks/middle?after_seq=0', async route => {
+    const response = await route.fetch();
+    await page.locator('.project-slot[data-state=loading]').waitFor();
+    await projectSettled(page);
+    await route.fulfill({ response });
+  }, { times: 1 });
+  for (const action of ['expand', 'collapse', .25, .5, .75]) {
+    const reverse = typeof action === 'number';
+    const trace = await traceExpansion(page, width, reverse ? action : undefined);
+    const { samples, reversal, placements, replacements, p95 } = trace;
+    const first = samples[0], last = samples.at(-1)!;
+    // Detail arrival starts at the settled placeholder. Collapse continues
+    // past that height all the way to the smaller summary card.
+    const loading = samples.find(s => s.state === 'loading' && !s.active);
+    const lower = action === 'collapse' ? last : loading ?? first;
+    const upper = reverse ? samples[reversal] ?? first : action === 'collapse' ? first : last;
+    const middle = samples.filter(s => s.active && s.width > lower.width + .1 && s.width < upper.width - .1 &&
+      s.height > lower.height + .1 && s.height < upper.height - .1);
+    const widths = new Set(middle.map(s => s.width)).size;
+    const paths = new Set(middle.map(s => s.path)).size;
+    const matrices = new Set(samples.map(s => s.matrix)).size;
+    const clips = new Set(middle.map(s => s.clipWidth)).size;
+    const started = action === 'expand' ? trace.ready! : first;
+    const duration = Math.round(last.time - started.time);
+    t.diagnostic('Project motion ' + JSON.stringify({ action, widths, clips, paths, matrices, duration, p95, placements, replacements }));
+    assert.ok(trace.measured && !trace.moving && !last.active);
+    assert.equal(matrices, 1);
+    assert.equal(placements, 0);
+    assert.equal(replacements, 0);
+    assert.ok(trace.newLayouts <= (action === 'collapse' ? 0 : 1));
+    assert.ok(samples.every(s => s.retained && !s.moving && s.x === first.x && s.y === first.y));
+    assert.deepEqual(await camera(page), view);
+    if (reverse) {
+      assert.ok(reversal > 0 && samples[reversal].active);
+      const peak = samples[reversal];
+      assert.ok(peak.width > first.width && peak.width < width * view.zoom);
+      assert.equal(peak.width, samples[reversal + 1].width);
+      assert.equal(peak.height, samples[reversal + 1].height);
+      assert.ok(samples.slice(reversal).every(s => s.width <= peak.width + .1));
+    } else {
+      assert.ok(widths >= 4 && clips >= 4 && paths >= 4 && duration >= 200);
+      assert.ok(new Set(middle.map(s => s.height)).size >= 4);
+      assert.ok(new Set(middle.map(s => s.clipHeight)).size >= 4);
+      const sign = action === 'expand' ? 1 : -1;
+      for (const key of ['width', 'height', 'top', 'clipWidth', 'clipHeight'] as const) {
+        const sequence = key.startsWith('clip') ? middle : samples;
+        for (const [i, s] of sequence.entries()) if (i) {
+          assert.ok(sign * (s[key] - sequence[i - 1][key]) >= -.1, key + ' must be monotonic');
+        }
+      }
+    }
+    if (action === 'expand') {
+      assert.ok(loading);
+      assert.equal(trace.ready?.path, loading.path);
+      assert.equal(last.state, 'ready');
+      assert.equal(await page.locator('.task-tiles[data-task-id=middle] .node').count(), 101);
+      approx(last.width, width * view.zoom);
+      approx(last.height, height * view.zoom);
+      approx(last.top - first.top, last.height - first.height);
+    } else {
+      approx(last.width, 320 * view.zoom);
+      approx(last.height, 216 * view.zoom);
+      assert.equal(await page.locator(':is(.task-tiles, .task-frames, .task-edges)[data-task-id=middle]').count(), 0);
+    }
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const instant = await traceExpansion(page, width);
+  assert.ok(instant.samples.every(s => !s.active));
+  approx(instant.samples.at(-1)!.width, width * view.zoom);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // Delay a different task until after collapse. Its loading notice has no
+  // execution layer to cross-fade with the restored task summary.
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/tasks/before?after_seq=0', async route => {
+    await pending;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await expand(page, 'before').evaluate((button: HTMLElement) => button.click());
+    await page.locator('.project-node[data-task-id=before][data-state=loading]').waitFor();
+    await projectSettled(page);
+    const summaryOpacity = await expand(page, 'before').evaluate((button: HTMLElement) => {
+      button.click();
+      return getComputedStyle(document.querySelector('.project-node[data-task-id=before] .project-open')!).opacity;
+    });
+    assert.equal(summaryOpacity, '1');
+  } finally { release(); }
+  await projectSettled(page);
+  assert.equal(await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('.project-slot-header[data-task-id=middle] .project-expand')!.click();
+    const animating = document.querySelector('[data-project-animating]') !== null;
+    document.getElementById('lock')!.click();
+    return animating && !document.querySelector(
+      '[data-project-animating], .project-node, .project-slot-header, .task-edges, clipPath, .task-tiles, .task-frames');
+  }), true);
+});
+
+async function checkHandoff(page: Page, from: string, to: string, exit?: string, entry?: string) {
+  const route = edge(page, from, to);
+  assert.equal(await route.count(), 1);
+  const geometry = await route.evaluate((el, { from, to, exit, entry }) => {
+    const path = el as SVGPathElement;
+    const target = (task: string, event?: string) => document.querySelector(event
+      ? '.node[data-task-id="' + task + '"][data-event-id="' + event + '"]'
+      : '.project-node[data-task-id="' + task + '"]')!;
+    const source = target(from, exit), dest = target(to, entry);
+    const blocked = [...document.querySelectorAll('.project-node, .node, .cluster, .stage-label')]
+      .filter(n => n !== source && n !== dest && !(n.matches('.project-node') &&
+        [from, to].includes(n.getAttribute('data-task-id')!)))
+      .map(n => n.getBoundingClientRect());
+    const matrix = path.getScreenCTM()!;
+    const at = (d: number) => path.getPointAtLength(d).matrixTransform(matrix);
+    const length = path.getTotalLength();
+    const start = at(0), end = at(length);
+    const a = source.getBoundingClientRect(), b = dest.getBoundingClientRect();
+    let hits = 0;
+    for (let distance = 1; distance < length; distance += 2) {
+      const p = at(distance);
+      if (blocked.some(r => p.x > r.left && p.x < r.right && p.y > r.top && p.y < r.bottom)) hits++;
+    }
+    return {
+      deltas: [start.x - a.left - a.width / 2, start.y - a.bottom,
+        end.x - b.left - (entry ? 0 : b.width / 2), end.y - b.top - (entry ? b.height / 2 : 0)],
+      marker: path.getAttribute('marker-end'), hits,
+    };
+  }, { from, to, exit, entry });
+  assert.equal(geometry.marker, 'url(#handoff-arrow)');
+  assert.equal(geometry.hits, 0, from + ' → ' + to);
+  for (const delta of geometry.deltas) approx(delta, 0);
+}
+
+test('project handoffs join visible endpoints across folding, filtered terminals, branches and explicit recovery', async t => {
+  const { submit, newPage } = await setup(t, 1800, false);
+  const tasks = [
+    ['upstream', undefined, 'done'], ['active', 'upstream'], ['failed', 'active', 'failed'],
+    ['cancelled', 'active', 'cancelled'], ['retry', 'failed'], ['resume', 'cancelled'],
+  ] as const;
+  for (const [task_id, parent_task, result] of tasks) {
+    const base = { task_id, v: 1, actor: 'lead', text: 'Review', next: 'Verify' } as const;
+    await submit({ ...base, type: 'start', event_id: 'open', project: 'Routing', parent_task, base_version: 0 },
+      { ...base, type: 'progress', event_id: 'check', base_version: 1 });
+    if (result) await submit({ task_id, v: 1, actor: 'lead', type: 'finish', text: 'Complete',
+      result, evidence: 'Verified', event_id: 'terminal', base_version: 2 });
+    if (task_id === 'active') await submit(
+      { ...base, type: 'decision', event_id: 'trunk', base_version: 2 },
+      { ...base, type: 'progress', event_id: 'late', parent_id: 'check', subagent: 'peer', base_version: 3 });
+  }
+  const page = await newPage(1440, false, '/?project=Routing', 'en-US', async tab => {
+    await projectSettings(tab, 'none', 'fit');
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+  });
+  await projectCard(page, 'resume').waitFor();
+  const toggle = async (id: string) => {
+    const opening = !await projectSlot(page, id).count();
+    await expand(page, id).evaluate((button: HTMLElement) => button.click());
+    if (opening) await page.locator('.project-slot[data-task-id=' + id + '][data-state=ready]').waitFor();
+    assert.equal(await page.locator('[data-project-animating]').count(), 0);
+  };
+  assert.equal(await page.locator('#links > .project-handoffs:not([clip-path]) > path.project-link').count(), 5);
+  const check = (exit?: string, entry?: string) => checkHandoff(page, 'upstream', 'active', exit, entry);
+  await check();
+  await toggle('upstream');
+  await check('terminal');
+  await toggle('active');
+  await check('terminal', 'open');
+  await toggle('upstream');
+  await check(undefined, 'open');
+  await toggle('upstream');
+  for (const id of ['failed', 'cancelled', 'retry', 'resume']) await toggle(id);
+  await fitOverview(page);
+  await check('terminal', 'open');
+  for (const [dead, child] of [['failed', 'retry'], ['cancelled', 'resume']]) {
+    await checkHandoff(page, 'active', dead, 'trunk', 'open');
+    await checkHandoff(page, dead, child, 'terminal', 'open');
+    assert.match((await edge(page, 'active', dead).getAttribute('class'))!, /dead-end/);
+    assert.match((await edge(page, dead, child).getAttribute('class'))!, /recovery/);
+  }
+  const left = await box(slotHeader(page, 'failed')), right = await box(slotHeader(page, 'cancelled'));
+  assert.ok(separate(left, right));
+  approx(left.y, right.y);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    await page.locator('html[data-theme=' + colorScheme + ']').waitFor();
+    const appearance = await page.evaluate(() => {
+      const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+      const outer = style('.project-node.project-slot'), inner = style('.stage-frame > svg rect');
+      const link = style('.project-link[data-from=upstream]'), recovery = style('.project-link.recovery');
+      return {
+        border: [outer.borderTopStyle, outer.borderTopWidth, outer.borderRadius], shadow: outer.boxShadow,
+        stage: [inner.strokeWidth, inner.strokeDasharray, inner.boxShadow], color: link.stroke, width: parseFloat(link.strokeWidth),
+        recovery: [recovery.stroke, recovery.strokeDasharray],
+      };
+    });
+    assert.deepEqual(appearance.border, ['solid', '2px', '24px']);
+    assert.notEqual(appearance.shadow, 'none');
+    assert.deepEqual(appearance.stage, ['1px', '4px, 5px', 'none']);
+    assert.ok(appearance.width >= 2.6 && appearance.width <= 3);
+    assert.equal(appearance.color, colorScheme === 'light' ? 'rgb(67, 56, 202)' : 'rgb(129, 140, 248)');
+    assert.deepEqual(appearance.recovery, [colorScheme === 'light' ? 'rgb(180, 83, 9)' : 'rgb(251, 191, 36)', '8px, 6px']);
+  }
+  await typeButton(page).click();
+  await typeOption(page, 'start').uncheck();
+  await typeOption(page, 'finish').uncheck();
+  await escape(page);
+  await check('check', 'check');
+  await checkHandoff(page, 'active', 'failed', 'trunk', 'check');
+  assert.equal(await page.locator('#minimap .map-slot').count(), tasks.length);
+  assert.equal(await page.locator('#minimap .map-node').count(), await page.locator('.node').count());
+  await checkViewport(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator('#canvas-stage[data-layout=compact]').waitFor();
+  await fitOverview(page);
+  await checkViewport(page);
+  await check('check', 'check');
+  await checkHandoff(page, 'active', 'cancelled', 'trunk', 'check');
+});
+
+async function stableFold(page: Page, button: Locator) {
+  // A detail capsule changes identity to the card of its first member.
+  const card = button.locator('..');
+  const before = await camera(page);
+  const anchor = await box(card);
+  const state = await button.getAttribute('aria-expanded');
+  await button.press('Enter');
+  await projectSettled(page);
+  assert.notEqual(await button.getAttribute('aria-expanded'), state);
+  const after = await box(card);
+  approx(after.x, anchor.x);
+  approx(after.y, anchor.y);
+  assert.deepEqual(await camera(page), before);
+}
+
+test('project controls preserve latest, fit and manual views including a partial card at the edge', async t => {
+  const { submit, newPage } = await setup(t, 1800, false);
+  const owner = 'owner';
+  const peer = { v: 1, actor: 'lead', task_id: 'peer', type: 'start', project: 'Tracking', parent_task: 'anchor',
+    text: 'Check peer', next: 'Continue', event_id: 'open', base_version: 0 } as const;
+  await submit(noiseEvents('anchor')[0], ...noiseEvents(owner), peer);
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    await projectSettings(tab);
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+  });
+  await assertLatestCentered(page, projectCard(page, 'peer'));
+  const pan = async (dx: number) => {
+    await page.mouse.move(1320, 220);
+    await page.mouse.down();
+    await page.mouse.move(1320 + dx, 220, { steps: 5 });
+    await page.mouse.up();
+  };
+  const ready = page.locator('.project-slot[data-state=ready]');
+  for (const view of ['latest', 'fit', 'manual']) {
+    if (view === 'fit') await fitOverview(page);
+    if (view === 'manual') {
+      await page.locator('#zoom-in').click();
+      await pan(-56);
+    }
+    const held = await camera(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/tasks/owner?after_seq=0', async route => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      await expand(page, owner).press('Enter');
+      await page.locator('.project-slot[data-state=loading]').waitFor();
+      assert.deepEqual(await camera(page), held);
+      assert.ok(await expand(page, owner).evaluate(el => el === document.activeElement));
+    } finally { release(); }
+    await ready.waitFor();
+    assert.deepEqual(await camera(page), held);
+    for (const toggle of [page.locator('.cluster-toggle[data-first=e36]'), node(page, 'e03').locator('.branch-toggle')]) {
+      await stableFold(page, toggle);
+      await stableFold(page, toggle);
+    }
+    if (view === 'latest') {
+      await typeButton(page).click();
+      await typeOption(page, 'start').uncheck();
+      const frame = await box(page.locator('.task-frames .stage-frame').first());
+      approx(frame.x - (await box(projectSlot(page, owner))).x, 32 * held.zoom);
+      await typeOption(page, 'start').check();
+      await escape(page);
+      assert.deepEqual(await camera(page), held);
+    }
+    for (const density of ['global', 'per-task']) {
+      if (density === 'per-task') await applyCanvasOptions(page, { 'density-control': density });
+      const group = page.locator(density === 'global' ? '#view-mode' : '.slot-density');
+      for (const mode of ['full', density === 'global' ? 'condensed' : 'compact']) {
+        await group.locator('[data-mode=' + mode + ']').press('Enter');
+        assert.equal(await page.locator('.cluster').count(), mode === 'full' ? 0 : 2);
+        assert.deepEqual(await camera(page), held);
+      }
+    }
+    await applyCanvasOptions(page, { 'density-control': 'global' });
+    await slotHeader(page, owner).locator('.project-preview').click();
+    await page.locator('#hud-panel[data-preview]').waitFor();
+    await escape(page);
+    await slotHeader(page, owner).click({ button: 'right' });
+    await page.locator('#hud-panel[data-preview]').waitFor();
+    await escape(page);
+    await expand(page, owner).press('Enter');
+    assert.deepEqual(await camera(page), held);
+    assert.equal(await projectSlot(page, owner).count(), 0);
+    assert.ok(await expand(page, owner).evaluate(el => el === document.activeElement));
+    await checkViewport(page);
+  }
+  await page.locator('#zoom-value').click();
+  const start = await camera(page);
+  // Leave just six pixels of the sibling inside the safe viewport after collapse.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const interrupted = await page.evaluate(() => {
+    document.getElementById('zoom-in')!.click();
+    const stage = document.getElementById('canvas-stage')!;
+    const moving = !!stage.dataset.moving;
+    document.querySelector<HTMLElement>('.project-node[data-task-id=owner] .project-expand')!.click();
+    return moving && !stage.dataset.moving && !!stage.dataset.projectAnimating;
+  });
+  assert.ok(interrupted);
+  await ready.waitFor();
+  await projectSettled(page);
+  assert.deepEqual(await camera(page), start);
+  await pan(44 + 6 - (start.x + 368 + 320));
+  const partial = await camera(page);
+  await expand(page, owner).click();
+  await projectSettled(page);
+  assert.deepEqual(await camera(page), partial);
+  approx((await box(projectCard(page, 'peer'))).right, 50, 2);
+  assert.ok((await box(projectCard(page, owner))).right < 0);
+
+  await expand(page, owner).evaluate((button: HTMLElement) => button.click());
+  await ready.waitFor();
+  await projectSettled(page);
+  await node(page, 'e35').locator('.node-open').press('Enter');
+  await page.locator('#node-inspector').waitFor();
+  await settled(page);
+  await escape(page);
+  const deep = await camera(page);
+  assert.ok(deep.x + 688 * deep.zoom < 0);
+  const panFrames = await page.evaluate(async () => {
+    const stage = document.getElementById('canvas-stage')!;
+    const world = document.getElementById('canvas-world')!;
+    document.querySelector<HTMLButtonElement>('.project-slot-header .project-expand')!.click();
+    const frames = [];
+    do {
+      await new Promise(requestAnimationFrame);
+      const { a, e } = new DOMMatrix(getComputedStyle(world).transform);
+      frames.push({ zoom: a, x: e, moving: !!stage.dataset.moving, active: !!stage.dataset.projectAnimating });
+    } while (stage.dataset.moving || stage.dataset.projectAnimating);
+    return frames;
+  });
+  assert.ok(panFrames.every(s => s.zoom === deep.zoom && (!s.active || !s.moving && s.x === deep.x)));
+  assert.ok(new Set(panFrames.filter(s => s.moving).map(s => s.x)).size > 1);
+  assert.ok((await camera(page)).x > deep.x);
+  assert.ok((await box(projectCard(page, owner))).right > 44);
+  t.diagnostic('Stationary controls in 3 views, partial sibling 6px, recovery ' +
+    JSON.stringify({ zoom: deep.zoom, panFrames: panFrames.filter(s => s.moving).length }));
+
+  await expand(page, owner).press('Enter');
+  await ready.waitFor();
+  await projectSettled(page);
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('.project-slot-header .project-expand')!.click();
+    document.querySelector<HTMLElement>('.project-node[data-task-id=anchor] .project-open')!.click();
+  });
+  await page.locator('#canvas-stage[data-level=task] .node').waitFor();
+  assert.equal(await page.locator('[data-project-animating], .project-node, .project-slot-header, .task-edges, .task-tiles').count(), 0);
+});
+
+test('remembered multi-task entry waits for earlier geometry once and releases camera control on interaction', async t => {
+  const { submit, newPage, approve } = await setup(t, 1800, false);
+  await submit(...noiseEvents('earlier').slice(0, 5), ...noiseEvents('current').slice(0, 8));
+  for (const mode of ['latest', 'fit'] as const) {
+    const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+      await projectSettings(tab, 'remember', mode);
+      await tab.emulateMedia({ reducedMotion: 'reduce' });
+    });
+    await node(page, 'e08').waitFor();
+    await expand(page, 'earlier').press('Enter');
+    const earlier = page.locator('.project-slot[data-task-id=earlier]');
+    await page.locator('.project-slot[data-task-id=earlier][data-state=ready]').waitFor();
+    for (const action of ['entry', 'zoom', 'density']) {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/api/tasks/earlier?after_seq=0', async route => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      let held: Awaited<ReturnType<typeof camera>> | undefined;
+      try {
+        await page.reload();
+        await approve(page);
+        await node(page, 'e08').waitFor();
+        assert.equal(await earlier.getAttribute('data-state'), 'loading');
+        if (action === 'zoom') await page.locator('#zoom-in').click();
+        if (action === 'density') await page.locator('#view-mode [data-mode=full]').click();
+        if (action !== 'entry') held = await camera(page);
+      } finally { release(); }
+      await page.locator('.project-slot[data-task-id=earlier][data-state=ready]').waitFor();
+      if (held) assert.deepEqual(await camera(page), held);
+      else if (mode === 'latest') await assertLatestCentered(page, node(page, 'e08'));
+      else assert.deepEqual(await camera(page), await fitOverview(page));
+    }
+    await page.context().close();
+  }
+});
+
+test('a reversing project collapse accepts a new detail and live delta at the presented pose', async t => {
+  const { submit, newPage } = await setup(t, 1800, false);
+  const events = noiseEvents('active');
+  await submit(...events.slice(0, 8), noiseEvents('later')[0]);
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    await projectSettings(tab);
+    await tab.emulateMedia({ reducedMotion: 'no-preference' });
+    await tab.clock.install({ time: new Date('2026-01-01') });
+  });
+  const toggle = () => expand(page, 'active').evaluate((button: HTMLElement) => button.click());
+  const width = () => projectCard(page, 'active').evaluate((shell: HTMLElement) => parseFloat(shell.style.width));
+  const active = page.locator('[data-project-animating=true]');
+  const collapsed = await width();
+  await toggle();
+  await node(page, 'e08').waitFor();
+  await projectSettled(page);
+  const full = await width();
+  const view = await camera(page);
+  // Freeze the presented pose while real requests finish, independent of network latency.
+  await page.clock.pauseAt(new Date('2026-01-02'));
+  const retained = await page.locator('.task-tiles').elementHandle();
+  await toggle();
+  await page.clock.runFor(96);
+  const partial = await width();
+  assert.ok(partial > collapsed && partial < full);
+  assert.ok(await retained.evaluate(el => el.hasAttribute('inert')));
+  await toggle();
+  await node(page, 'e08').waitFor();
+  assert.equal(await width(), partial);
+  assert.ok(await retained.evaluate(el => el.isConnected && !el.hasAttribute('inert')));
+  await page.clock.runFor(64);
+  const reversing = await width();
+  assert.ok(partial < reversing && reversing < full);
+  // Insert a new offscreen row while the large-map animation is culling DOM writes.
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    const index = await response.json();
+    const last = index.tasks.find((task: TaskSummary) => task.task_id === 'later');
+    for (let i = 1; i <= 200; i++) {
+      const started_at = new Date(Date.parse(last.started_at) + i * 1000).toISOString();
+      index.tasks.push({ ...last, task_id: 'added-' + i, started_at, parent_task: i === 1 ? 'later' : 'added-' + (i - 1) });
+    }
+    await route.fulfill({ response, json: index });
+  });
+  await submit(...events.slice(8, 11));
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await node(page, 'e11').waitFor();
+  const added = projectCard(page, 'added-200');
+  await added.waitFor({ state: 'attached' });
+  assert.ok(await added.evaluate((el: HTMLElement) => parseFloat(el.style.top) > innerHeight));
+  assert.equal(await width(), reversing);
+  assert.equal(await active.count(), 1);
+  await page.clock.runFor(80);
+  const advanced = await width();
+  assert.ok(advanced > reversing);
+  // A single late frame must advance the clip without snapping to the end.
+  await page.clock.fastForward(320);
+  assert.ok(await width() > advanced);
+  assert.equal(await active.count(), 1);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await projectSettled(page);
+  assert.ok(await width() > full);
+  assert.deepEqual(await camera(page), view);
+  assert.equal(await page.locator('.task-tiles .node').count(), 11);
+});
 
 test('project density changes keep keyboard focus and seed only new slots from history preferences', async t => {
   const { submit, newPage, detailRequests } = await setup(t, 1800, false);
@@ -2002,6 +2601,15 @@ test('project density changes keep keyboard focus and seed only new slots from h
   const full = page.locator('#view-mode [data-mode=full]');
   await assertLatestCentered(page, page.locator('.cluster[data-capsule-id="@d:e36"]'));
   assert.deepEqual(detailRequests, ['/api/tasks/recent']);
+  const focusAcrossPoll = async (button: Locator, sibling: string) => {
+    assert.equal(await button.getAttribute('aria-pressed'), 'false');
+    await button.focus();
+    await submit(noiseEvents(sibling)[0]);
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await projectCard(page, sibling).waitFor();
+    assert.ok(await button.evaluate(el => document.activeElement === el));
+  };
+  await focusAcrossPoll(full, 'global-peer');
   await page.locator('#zoom-in').click();
   const manual = await camera(page);
   await applyCanvasOptions(page, {
@@ -2014,12 +2622,15 @@ test('project density changes keep keyboard focus and seed only new slots from h
   await page.locator('.project-slot[data-task-id=older][data-state=ready]').waitFor();
   assert.equal(await mode(a, 'full').getAttribute('aria-pressed'), 'true');
   assert.equal(await mode(b, 'compact').getAttribute('aria-pressed'), 'true');
-  await fitOverview(page);
+  assert.deepEqual(await camera(page), manual);
+  await focusAcrossPoll(mode(b, 'full'), 'task-peer');
+  const overview = await fitOverview(page);
   for (const [value, key] of [['full', 'Enter'], ['compact', 'Space']]) {
     const button = mode(b, value);
     await button.press(key);
     assert.equal(await button.getAttribute('aria-pressed'), 'true');
     assert.ok(await button.evaluate(el => document.activeElement === el));
+    assert.deepEqual(await camera(page), overview);
     assert.equal(await last(), null);
   }
   await applyCanvasOptions(page, { 'history-view': 'remember' });
@@ -2040,7 +2651,7 @@ test('project density changes keep keyboard focus and seed only new slots from h
   assert.equal(await page.locator('.cluster').count(), 2);
   assert.equal(detailRequests.length, 2);
 
-  await projectCard(page, b).locator('.project-open').press('Enter');
+  await slotHeader(page, b).locator('.project-open').press('Enter');
   await page.locator('#canvas-stage[data-level=task] .node[data-event-id=e50]').waitFor();
   assert.deepEqual(await camera(page), await fitOverview(page));
   assert.equal(await full.getAttribute('aria-pressed'), 'true');
@@ -2316,41 +2927,48 @@ test('inline project keeps duplicate event, branch and capsule identities separa
   });
   await projectCard(page, b).waitFor();
   const controls = page.locator('#view-mode:visible, #node-filter:visible, #spotlight:visible');
-  const positions = () => page.locator('.project-node').evaluateAll(cards => cards.map(el =>
-    [(el as HTMLElement).offsetLeft, (el as HTMLElement).offsetTop]));
-  const initial = await positions();
   assert.equal(await controls.count(), 0);
   assert.deepEqual(detailRequests, []);
-  await fitOverview(page);
+  const before = await fitOverview(page);
+  const older = await box(projectCard(page, a)), recent = await box(projectCard(page, b));
   await projectCard(page, b).locator('.project-preview').click();
   await page.locator('#hud-panel[data-preview] .project-expand').click();
   const cluster = (id: string) => page.locator(`.cluster[data-task-id="${id}"][data-capsule-id="@d:e36"]`);
-  await assertLatestCentered(page, cluster(b));
+  await cluster(b).waitFor();
+  assert.deepEqual(await camera(page), before);
+  approx((await box(projectSlot(page, b))).x, recent.x);
   assert.equal(await controls.count(), 3);
-  await fitOverview(page);
   await expand(page, a).click();
-  await assertLatestCentered(page, cluster(a));
+  await cluster(a).waitFor();
+  assert.deepEqual(await camera(page), before);
   assert.equal(await controls.count(), 3);
   for (const id of ['replay', 'replay-stage', 'topic-rail', 'unread', 'modules']) {
     assert.ok(await page.locator('#' + id).isHidden(), id);
   }
-  assert.deepEqual(await positions(), initial);
+  assert.equal(await page.locator('#project-slots > article.project-node.project-slot').count(), 2);
   assert.equal(page.url(), url + '/?project=Tracking');
   const first = await box(projectSlot(page, a));
-  assert.ok(first.bottom < (await box(projectSlot(page, b))).y);
+  const second = await box(projectSlot(page, b));
+  approx(first.x, older.x);
+  approx(first.y, older.y);
+  approx(second.x, recent.x);
+  approx(second.y - recent.y, first.height - older.height);
+  assert.ok(first.bottom < second.y);
   assert.ok(first.width > 1440);
-  assert.equal(await page.locator('.slot-link[data-task-id]:not([marker-end])').count(), 2);
+  assert.equal(await page.locator('.project-handoffs > .project-link.handoff').count(), 1);
+  assert.equal(await edge(page, a, b).count(), 1);
   assert.equal(await page.locator('.stage-frame[data-task-id]').count(), 6);
   assert.deepEqual(await edge(page, 'e01', 'e02').evaluateAll(edges => edges.map(e => e.getAttribute('data-task-id')).sort()),
     [a, b].sort());
   await page.locator('#spotlight').click();
-  assert.deepEqual(await page.locator('.spotlight .slot-link').evaluateAll(links =>
-    links.map(link => getComputedStyle(link).opacity)), ['1', '1']);
+  assert.deepEqual(await page.locator('.spotlight .project-link').evaluateAll(links =>
+    links.map(link => getComputedStyle(link).opacity)), ['1']);
   await page.locator('#spotlight').click();
   await page.locator('#view-mode [data-mode=full]').click();
   assert.equal(await page.locator('.cluster').count(), 0);
   await page.locator('#view-mode [data-mode=condensed]').click();
   assert.equal(await page.locator('.cluster').count(), 4);
+  assert.deepEqual(await camera(page), before);
   const tab = await page.context().newPage();
   await tab.goto(url + '/icon.svg');
   await tab.evaluate(() => localStorage.setItem('sitrepd:canvas-settings',
@@ -2392,10 +3010,11 @@ test('inline project keeps duplicate event, branch and capsule identities separa
   assert.equal(await node(page, 'e04').getAttribute('data-task-id'), b);
   assert.equal(detailRequests.length, 2);
   const selected = await box(item(b, 'e02'));
-  await expand(page, a).press('Enter');
+  const inspecting = await camera(page);
+  await expand(page, a).evaluate((button: HTMLElement) => button.click());
   const moved = await box(item(b, 'e02'));
-  approx(moved.y, selected.y);
-  assert.ok(moved.y >= 0 && moved.bottom <= 900);
+  assert.ok(moved.y < selected.y);
+  assert.deepEqual(await camera(page), inspecting);
   assert.equal(await page.locator('#node-inspector').getAttribute('data-task-id'), b);
   await page.clock.pauseAt(new Date('2026-01-02'));
   await page.locator('#replay-node').click();
@@ -2457,7 +3076,7 @@ test('inline project remembers opaque selections and explicit collapse, recovers
   await node(page, 'e01').locator('.node-open').click();
   assert.equal(await page.evaluate(() => {
     document.getElementById('lock')!.click();
-    return !!document.querySelector('.project-node, .project-slot, .project-slot-header, .slot-link, .node, #node-inspector[data-task-id]') ||
+    return !!document.querySelector('.project-node, .project-slot-header, .project-link, .task-edges, .node, #node-inspector[data-task-id]') ||
       /cache:live|cache:trial|Tracking|Enable project tracking/.test(document.body.innerHTML + JSON.stringify([localStorage, sessionStorage]));
   }), false);
 });
@@ -2521,8 +3140,10 @@ test('inline project headers follow horizontal pans and stay clickable at deskto
     await activate(header.locator('.project-expand'));
     assert.equal(await projectSlot(page, taskId).count(), 0);
     assert.equal(await expand(page, taskId).getAttribute('aria-expanded'), 'false');
+    const collapsed = await camera(page);
     await activate(expand(page, taskId));
-    await assertLatestCentered(page, node(page, 'e18'));
+    await node(page, 'e18').waitFor();
+    assert.deepEqual(await camera(page), collapsed);
     const overview = await fitOverview(page);
     if (touch) {
       assert.ok(overview.zoom < .22);
@@ -2767,6 +3388,7 @@ test('320px decision reviews follow later project work on a closed task and stay
   });
   const open = projectCard(page, 'docs-move').locator('.project-open');
   await open.waitFor();
+  await fitOverview(page);
   assert.deepEqual([requests, detailRequests], [[], []]);
   await Promise.all([page.waitForResponse(reviewPath), open.tap()]);
   const button = moduleButton(page, 'decisions');
@@ -2895,7 +3517,7 @@ test('decision reviews on demand reject malformed, obsolete and unauthorized bat
   } finally {
     release();
   }
-  await projectCard(page, task.task_id).locator('.project-open').click();
+  await slotHeader(page, task.task_id).locator('.project-open').click();
   await node(page, 'cache').waitFor();
   await fitOverview(page);
   assert.equal(await page.locator(reviewMarkers).count(), 0);
@@ -3940,7 +4562,7 @@ test('detail capsules reconnect investigations, reveal decisions and keep live a
   assert.equal(await edge(page, 'd10', '@d:d11').count(), 1);
   assert.equal(await edge(page, '@d:d11', 'd15').count(), 1);
   const initial = await camera(page);
-  await trunk.press('Enter');
+  await stableFold(page, trunk);
   assert.ok(await trunk.evaluate(el => document.activeElement === el));
   assert.deepEqual(await camera(page), initial);
   await trunk.press('Space');
@@ -3959,15 +4581,20 @@ test('detail capsules reconnect investigations, reveal decisions and keep live a
   await playPause(page).click();
   assert.equal(await mode('full').getAttribute('aria-pressed'), 'true');
   await replayRange(page).fill('6');
+  const replayView = await camera(page);
+  await mode('condensed').click();
+  assert.deepEqual(await camera(page), replayView);
+  await mode('full').click();
+  assert.deepEqual(await camera(page), replayView);
   await mode('condensed').click();
   assert.equal(await page.locator('.cluster.playhead .cluster-title').innerText(), 'Check 6');
   assert.equal(await trunk.getAttribute('data-count'), '5');
   assert.equal(await page.locator('#replay-count').innerText(), '6 / 15');
-  await trunk.click();
+  await stableFold(page, trunk);
   await checkReplay(page, 6, 15);
   await replayRange(page).fill('8');
   await replayRange(page).fill('6');
-  await trunk.press('Space');
+  await stableFold(page, trunk);
   await replayRange(page).fill('7');
   assert.equal(await trunk.getAttribute('aria-expanded'), 'false');
   await replayRange(page).fill('15');
@@ -4114,11 +4741,12 @@ test('saved filters focus the latest visible report and mode changes respect fol
   await assertLatestCentered(page, node(page, 'e14'));
   const full = page.locator('#view-mode [data-mode=full]');
   const compact = page.locator('#view-mode [data-mode=condensed]');
+  const initial = await camera(page);
   await full.click();
-  await assertLatestCentered(page, node(page, 'e14'));
+  assert.deepEqual(await camera(page), initial);
   await node(page, 'e08').locator('.branch-toggle').click();
   await compact.click();
-  await assertLatestCentered(page, node(page, 'e08'));
+  assert.deepEqual(await camera(page), initial);
   const stage = page.locator('.subtopic-go[data-index="0"]');
   await stage.click();
   const selected = await camera(page);
@@ -4132,7 +4760,7 @@ test('saved filters focus the latest visible report and mode changes respect fol
   assert.deepEqual(await camera(page), selected);
   await escape(page);
   await compact.click();
-  await assertLatestCentered(page, node(page, 'e14'));
+  assert.deepEqual(await camera(page), selected);
   assert.equal(await page.locator('.subtopic-go[aria-pressed=true]').count(), 0);
 });
 

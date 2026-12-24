@@ -1,5 +1,11 @@
-/* Project map. Coordinates come from layoutProject in canvas units. */
-#canvas-edges .project-link.dead-end { stroke-dasharray: 6 7; opacity: .75 }
+/* Task handoffs cross the space between rows, outside the execution clips. */
+#canvas-edges .project-link {
+  stroke: var(--indigo); stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round;
+}
+#canvas-edges .project-link.dead-end { stroke: var(--sub); stroke-dasharray: 6 7 }
+#canvas-edges .project-link.recovery { stroke: var(--amber); stroke-dasharray: 8 6 }
+#handoff-arrow { stroke: none; fill: var(--indigo); fill: context-stroke }
+
 .project-node {
   position: absolute; border: 1px solid var(--line); border-radius: 21px;
   background: var(--paper); box-shadow: var(--shadow);
@@ -63,7 +69,6 @@
   position: absolute; right: 94px; bottom: 11px; width: 84px; height: 30px; padding: 0;
   font-weight: 600; color: var(--sky); background: color-mix(in srgb, currentColor 9%, transparent);
 }
-.project-node .project-expand[aria-expanded=true] { color: var(--ink); background: var(--hover) }
 .project-node .project-expand:hover { box-shadow: inset 0 0 0 1px currentColor }
 
 @media (max-width: 560px) {
@@ -85,28 +90,51 @@
   .project-node .project-expand { right: 71px; bottom: 7px; width: 62px; height: 26px; font-size: 11px }
 }
 
-/* The shell zooms with its nodes. The control bar is projected in CSS pixels. */
-.project-slot {
-  position: absolute; display: grid; place-content: center; justify-items: center; gap: 10px;
-  padding-top: 54px; border: 1px solid var(--dash); border-radius: 24px;
-  background: color-mix(in srgb, var(--paper) 40%, transparent); color: var(--sub); pointer-events: none;
+/* The shell and its execution groups zoom together. Only the controls and
+   individual tiles handle pointer input, leaving open space for panning. */
+[data-level=project] .project-node:is(.project-slot, [data-collapsing]) {
+  --band: 56px;
+  border: 2px solid color-mix(in srgb, var(--tone) 46%, var(--rim)); border-radius: 24px;
+  background:
+    linear-gradient(color-mix(in srgb, var(--tone) 8%, transparent) 0 var(--band), transparent var(--band)),
+    color-mix(in srgb, var(--tone) 2%, var(--paper));
+  box-shadow: var(--shadow), 0 12px 32px -8px var(--halo);
 }
+@media (max-width: 560px) {
+  [data-level=project] .project-node:is(.project-slot, [data-collapsing]) { --band: 48px }
+}
+.project-node[data-collapsing] > * { opacity: var(--summary, 0) }
+.project-slot {
+  display: grid; place-content: center; justify-items: center; gap: 10px;
+  padding-top: var(--band); color: var(--sub); pointer-events: none;
+}
+.task-tiles, .task-frames {
+  position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none;
+}
+.task-tiles :is(.node, .cluster) { pointer-events: auto }
+[data-level=project] .stage-frame > svg {
+  fill: color-mix(in srgb, var(--bg) 65%, transparent); stroke: var(--dash); box-shadow: none;
+}
+[data-level=project] .stage-frame > svg rect { stroke-width: 1; stroke-dasharray: 4 5 }
 .project-slot-action { pointer-events: auto }
-#canvas-edges .slot-link { stroke: var(--sky); stroke-width: 2.4 }
-.map-slot { fill: var(--frame); stroke: var(--sky); stroke-width: .75 }
+.map-slot { fill: var(--frame); stroke: var(--tone); stroke-width: 1 }
+
+/* Headers are projected in screen pixels, including at overview zoom. */
 #project-headers { position: absolute; inset: 0; pointer-events: none }
 .project-slot-header {
   position: absolute; height: 38px; pointer-events: auto; cursor: default; container-type: inline-size;
-  border: 1px solid var(--rim); border-radius: 12px; background: var(--glass); box-shadow: var(--shadow);
-  padding: 3px 5px 3px 10px; gap: 6px; white-space: nowrap; font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--tone) 18%, var(--rim)); border-radius: 12px;
+  background: var(--glass); box-shadow: var(--shadow);
+  padding: 3px 5px; gap: 4px; white-space: nowrap; font-size: 13px;
 }
 .project-slot-header :is(.mono, .slot-goal, .slot-stats) { overflow: hidden; text-overflow: ellipsis }
 .project-slot-header .mono { max-width: 40% }
-.project-slot-header .running { color: var(--sky) }
+.project-slot-header .dot { color: var(--tone) }
 .slot-goal { flex: 1; color: var(--sub) }
 .slot-stats { margin-inline: auto 8px; font-variant-numeric: tabular-nums }
 .slot-density { gap: 1px; background: var(--hover); border-radius: 8px }
 .project-slot-header button { height: 30px; padding: 0 9px; font-weight: 600 }
+.project-slot-header .project-preview { width: 30px; padding: 0; color: var(--sub) }
 .slot-density button { font-size: 12px; padding-inline: 6px }
 .slot-density [aria-pressed=true] { background: var(--paper); box-shadow: 0 1px 3px var(--halo); color: var(--sky) }
 .project-slot-header .project-open, .preview-actions .project-expand { color: var(--sky) }
@@ -125,5 +153,10 @@
 @container (max-width: 225px) {
   .project-slot-header .dot { display: none }
   .project-slot-header .mono { font-size: 11px }
-  .project-slot-header:has(.slot-density) button { font-size: 10px; padding-inline: 1px; letter-spacing: -.45px }
+  .project-slot-header .project-preview { width: 22px; padding: 0 }
+  .project-slot-header:has(.slot-density) button {
+    font-size: clamp(10px, 6cqw, 11px); padding-inline: 1px; letter-spacing: -.2px;
+  }
+  .project-slot-header:has(.slot-density) .project-open { font-size: 0; gap: 0 }
+  .project-slot-header:has(.slot-density) .project-open::after { content: '↗'; font-size: 15px }
 }

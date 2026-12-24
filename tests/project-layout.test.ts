@@ -18,7 +18,8 @@ test('任务树按开工时间连接未指定父任务的节点，不因最近�
   assert.deepEqual(tasks.map(t => t.task_id), ['publish', 'import', 'verify']);
   assert.deepEqual(edges.map(e => [e.from.task.task_id, e.to.task.task_id]),
     [['import', 'verify'], ['verify', 'publish']]);
-  for (const tile of tiles.values()) assert.equal(tile.height, bounds.height);
+  for (const tile of tiles.values()) assert.equal(tile.width, bounds.width);
+  assert.deepEqual([...tiles.values()].map(tile => tile.y), [0, 290, 580]);
   assert.equal(layoutProject([]).bounds.width, 0);
   assert.equal(layoutProject([]).latest, undefined);
 });
@@ -45,7 +46,7 @@ test('项目树更新时间相同时优先较晚开工的任务，再按任务 I
   }
 });
 
-test('显式父任务优先于时间顺序，失败和取消的实验没有出边，缺失前置任务的分支仍可见', () => {
+test('显式父任务优先于时间顺序，失败的实验可显式接续，缺失前置任务的分支仍可见', () => {
   const tasks = [
     summary('cancelled', 4, 'start', 'cancelled'), summary('main', 1, 'start'),
     summary('failed', 5, undefined, 'failed'), summary('next', 6),
@@ -55,9 +56,10 @@ test('显式父任务优先于时间顺序，失败和取消的实验没有出�
     const { tiles, edges, bounds } = layoutProject(tasks, narrow);
     assert.equal(tiles.size, tasks.length);
     assert.deepEqual(edges.map(e => [e.from.task.task_id, e.to.task.task_id]), [
-      ['start', 'main'], ['start', 'cancelled'], ['start', 'failed'], ['start', 'next'],
+      ['start', 'main'], ['start', 'cancelled'], ['start', 'failed'], ['start', 'next'], ['failed', 'retry'],
     ]);
-    for (const { from, to } of edges) assert.ok(from.x + from.width < to.x);
+    assert.deepEqual(edges.map(e => e.recovery), [false, false, false, false, true]);
+    for (const { from, to } of edges) assert.ok(from.y + from.height < to.y);
     const visible = [...tiles.values()];
     for (const [i, a] of visible.entries()) {
       assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.width <= bounds.width && a.y + a.height <= bounds.height);
@@ -68,16 +70,50 @@ test('显式父任务优先于时间顺序，失败和取消的实验没有出�
   }
 });
 
-test('深层接续保持主干水平，连续分叉复用同一行而不叠加高度', () => {
+test('按时间接续的五个任务沿同一列向下排列', () => {
+  const tasks = Array.from({ length: 5 }, (_, i) => summary(String(i), i));
+  for (const narrow of [false, true]) {
+    const { tiles, bounds } = layoutProject(tasks, narrow);
+    const pitch = narrow ? 206 : 290;
+    assert.deepEqual([...tiles.values()].map(t => [t.x, t.y]), tasks.map((_, i) => [0, i * pitch]));
+    assert.deepEqual(bounds, { x: 0, y: 0, width: narrow ? 228 : 320, height: 4 * pitch + (narrow ? 170 : 216) });
+  }
+});
+
+test('失败和取消都不充当隐式前置任务，只有显式恢复路径可从终点出发', () => {
+  for (const status of ['failed', 'cancelled'] as const) {
+    const { edges } = layoutProject([summary('main', 1), summary('stop', 2, undefined, status),
+      summary('next', 3), summary('retry', 4, 'stop'), summary('last', 5)]);
+    assert.deepEqual(edges.map(e => [e.from.task.task_id, e.to.task.task_id, e.explicit, e.recovery]), [
+      ['main', 'stop', false, false], ['main', 'next', false, false],
+      ['stop', 'retry', true, true], ['next', 'last', false, false],
+    ]);
+  }
+});
+
+test('自引用、循环和缺失父任务不丢失或重叠节点', () => {
+  const tasks = [summary('a', 0, 'b'), summary('b', 1, 'c'), summary('c', 2, 'a'),
+    summary('lone', 3, 'lone'), summary('missing', 4, 'other'), summary('child', 5, 'b')];
+  const { rows, tiles, edges } = layoutProject(tasks);
+  assert.equal(rows.flat().length, tasks.length);
+  assert.equal(new Set([...tiles.values()].map(tile => [tile.x, tile.y].join())).size, tasks.length);
+  assert.deepEqual(edges.map(e => [e.from.task.task_id, e.to.task.task_id]), [['b', 'a'], ['c', 'b'], ['b', 'child']]);
+  assert.deepEqual(layoutProject(tasks.toReversed()).tiles, tiles);
+});
+
+test('深层接续保持主干垂直，连续分叉复用同一列而不叠加宽度', () => {
   const tasks = [summary('0', 0)];
   for (let i = 1; i <= 1000; i++) {
     const parent = String(i - 1);
     tasks.push(summary('branch-' + i, 2 * i - 1, parent, 'cancelled'), summary(String(i), 2 * i, parent));
   }
-  const { tiles, bounds, edges } = layoutProject(tasks);
-  assert.equal(edges.length, tasks.length - 1);
-  assert.ok(bounds.height < 3 * tiles.get('0')!.height);
-  for (const tile of tiles.values()) {
-    assert.equal(tile.y === 0, tile.task.status === 'done');
+  for (const narrow of [false, true]) {
+    const { tiles, bounds, edges } = layoutProject(tasks, narrow);
+    assert.equal(edges.length, tasks.length - 1);
+    assert.deepEqual(bounds, { x: 0, y: 0, width: narrow ? 484 : 688, height: narrow ? 206170 : 290216 });
+    for (const tile of tiles.values()) {
+      assert.equal(tile.x, tile.task.status === 'done' ? 0 : narrow ? 256 : 368);
+      assert.equal(tile.y, tile.depth * (narrow ? 206 : 290));
+    }
   }
 });

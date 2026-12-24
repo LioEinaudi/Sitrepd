@@ -8,13 +8,19 @@ The embedded web UI provides a read-only browser view organized into three level
 
 Opening `/?project=<name>` expands the most recently updated running or waiting task by default. If none is active, the map expands the most recently updated task. By default, both views center the latest visible report at **100% zoom**, skipping hidden node types. If that report is grouped or folded, the canvas centers its **+N details** card or the head of its branch.
 
-Expand several tasks to compare histories without moving their summary cards. Header actions follow each history as you pan or zoom. **Fit** can zoom out to 5% on large project maps. With panels closed, `Esc` fits the map and keeps your tasks expanded. Use **Compact**, **Full**, node type filters and spotlight across expanded histories. If a filter hides every node in a task, choose **Reset All** to restore all types. Inspect any node on the map and use the arrow keys to navigate within that task. **Replay from here** opens its Execution Canvas at the selected report.
+On the **Project Task Map**, read tasks from top to bottom and the steps inside each task from left to right. Parallel tasks sit side by side. Expanding a card keeps its top-left corner fixed and moves lower rows down as needed. A solid border surrounds the task, fine dashed frames mark stages, and the task controls stay in view as you pan across its history.
 
-Live updates follow the latest visible card until you navigate elsewhere. If you pan or zoom, the view stays where you left it. If you select a stage or choose **Fit**, updates keep that stage or the whole graph in view. To see the overview, choose **Fit**, double-click empty space or press `Esc` with all panels closed.
+Follow the indigo arrows from a task’s finish or latest main report to the next task’s start. If a filter hides an endpoint, the arrow uses a visible report on the main path. Collapsed tasks and histories with no suitable report use the card itself. Muted dashed arrows lead to abandoned branches. A dashed amber arrow marks an explicit continuation from a failed or cancelled task.
+
+The starting view applies once after the initial histories load. Panning, zooming or changing the layout first cancels that adjustment. Expanding or collapsing tasks, loading details, toggling **+N details**, folding branches and switching **Compact** / **Full** globally or per task keep your view steady. If you collapse a task and no cards or nodes remain in view, the canvas pans back to that card at the same zoom. The 260 ms expansion and collapse animation can reverse in progress. With reduced motion enabled, changes take effect immediately.
+
+**Fit** can zoom out to 5% on expanded maps. With panels closed, `Esc` fits the map without collapsing tasks. Node type filters and spotlight apply across open tasks. If a filter hides every node in a task, choose **Reset All** to restore all types. The inspector’s arrow keys stay within the current task. **Replay from here** opens its Execution Canvas at the selected report.
+
+On the Execution Canvas, live updates follow the latest visible card until you navigate elsewhere. If you pan or zoom, the view stays where you left it. If you select a stage or choose **Fit**, updates keep that stage or the whole graph in view. To see the overview, choose **Fit**, double-click empty space or press `Esc` with all panels closed.
 
 | Surface | Interaction |
 |---|---|
-| **Project Task Map (L1)** | **Expand ▾** shows the execution history below its task. **Collapse ▴** hides it. **Focus ↗** opens the task’s **Execution Canvas** (L2). Click the eye button or right-click a card to preview its summary. |
+| **Project Task Map (L1)** | **Expand ▾** shows the history inside the task card. **Collapse ▴** hides it. **Focus ↗** opens the task’s **Execution Canvas** (L2). Click the eye button or right-click the card or its expanded header to preview a summary. |
 | **Execution Canvas (L2)** | Drag blank space to pan, scroll wheel zooms around cursor, and two-finger pinch zooms on touchscreens (`22%–220%`). Double-click blank space to fit the full graph. |
 | **Nodes & Node Inspector (L3)** | Click a node to inspect **Summary** (`text`), optional **Description** (`detail`), self-reported `files` (rendered as plain text), duration, and `next`, or copy verification `evidence`. Inside a branching node's comparison list, click an option or sub-agent title to jump to its start or click its result to jump to the endpoint. |
 | **Deep Links & Standalone Window** | Use `/?project=<name>` for a Project Task Map, `/?project=<name>&task=<id>` for a task canvas, or legacy `/?task=<id>` (`task` always takes precedence, and tasks without a project belong to **Standalone**). A local web manifest lets Chrome and Edge install the app as a standalone desktop window without promising offline caching. |
@@ -105,7 +111,7 @@ At #7, the canvas, inspector and module histories show only what reports #1–7 
 Replay counts hidden reports too. If the current report is hidden, the controls show its number, for example **#3 hidden**. Changing node types updates the canvas immediately, preserves the replay position and endpoint, and carries over to the live view.
 
 - Press `Space` to play or pause, `,` to step back and `.` to step forward. Drag the slider to pause and seek. Play at the end rewinds.
-- Pan, zoom or use the minimap to stop following. Resume or recenter to follow again. On phones, open **⋯** for pacing, idle skipping and recentering.
+- Switching between **Compact** and **Full**, panning, zooming or using the minimap pauses automatic following. Resume or recenter to follow again. On phones, open **⋯** for pacing, idle skipping and recentering.
 - **Event order** defaults to 900 ms per report at 1×. **Real time** uses gaps between server receipts. **Skip idle** compresses gaps over 10 seconds to 700 ms by default. Both modes support 0.5×, 1×, 2× and 4× after compression. A gap alone says nothing about agent activity.
 
 Polling continues. Playback stops at the last report available on entry. **+N live** shows arrivals alongside the live total. **Return to Live** (**Live** on mobile) restores your live view mode and resumes following the latest visible report at 100% zoom, including reports that arrived during replay.

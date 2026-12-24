@@ -34,7 +34,7 @@ A local-first execution canvas and structured handoff CLI for Claude Code, Codex
 </picture>
 
 <p align="center">
-  <em><strong>L1 · Project Task Map</strong> — Choose <strong>Expand ▾</strong> on several cards to compare their histories below the map. Use <strong>Collapse ▴</strong> to hide a history or <strong>Focus ↗</strong> to open that task’s Execution Canvas.</em>
+  <em><strong>L1 · Project Task Map</strong> — Tasks now flow from top to bottom, with parallel tasks side by side. Use <strong>Expand ▾</strong> and <strong>Collapse ▴</strong> to compare histories inside their cards, or <strong>Focus ↗</strong> to open one task’s Execution Canvas. The screenshot shows the previous horizontal layout.</em>
 </p>
 
 ## Why Sitrepd?

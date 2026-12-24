@@ -1,7 +1,7 @@
 import type { View } from './camera.js';
 import type { Box, layoutTree } from './layout.js';
 import type { CanvasSettings } from './preferences.js';
-import { deadEnd, projectTone, type layoutProject, type composeProject } from './project.js';
+import { deadEnd, projectTone, type ProjectLayout } from './project.js';
 import { tone } from './tiles.js';
 import { icon } from './ui.js';
 
@@ -134,10 +134,10 @@ export class Minimap {
     this.sync();
   }
 
-  draw(scene: ReturnType<typeof layoutTree | typeof layoutProject>,
-      slots?: ReturnType<typeof composeProject>['slots'],
+  draw(scene: ReturnType<typeof layoutTree> | ProjectLayout,
       views?: ReadonlyMap<string, { scene: ReturnType<typeof layoutTree> }>) {
     const { tiles, bounds } = scene;
+    const slots = 'slots' in scene ? scene.slots : undefined;
     this.clear();
     if (!tiles.size) return;
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
@@ -154,18 +154,18 @@ export class Minimap {
     };
     if ('frames' in scene) for (const frame of scene.frames) drawRect(frame, 'map-frame');
     for (const box of tiles.values()) {
-      const rect = drawRect(box, 'map-node');
       if ('node' in box) {
+        const rect = drawRect(box, 'map-node');
         rect.dataset.tone = tone(box.node);
         if (box.node.outcome) rect.dataset.outcome = box.node.outcome;
       } else {
+        const rect = drawRect(box, slots?.has(box.task.task_id) ? 'map-slot' : 'map-node');
         rect.dataset.taskId = box.task.task_id;
         rect.dataset.tone = projectTone(box.task.status);
         if (deadEnd(box)) rect.dataset.outcome = 'dropped';
       }
     }
     if (slots && views) for (const [id, slot] of slots) {
-      drawRect(slot, 'map-slot').dataset.taskId = id;
       const inner = views.get(id)!.scene;
       for (const frame of inner.frames) drawRect(frame, 'map-frame', slot.origin).dataset.taskId = id;
       for (const box of inner.tiles.values()) {
