@@ -199,6 +199,7 @@ class TaskGroup {
 // presentation ownership separate, and invalidate it synchronously on exit.
 class ProjectMotion {
   readonly shells = new Map<string, HTMLElement>();
+  readonly summaries = new WeakMap<HTMLElement, string>();
   readonly anchors = new Map<string, HandoffAnchors>();
   private groups = new Map<string, TaskGroup>();
   private handoffs = svg('g');
@@ -1012,6 +1013,11 @@ export class TreeCanvas {
       const task = box.task, id = task.task_id;
       const slot = slots.get(id);
       const shell = motion.shell(id);
+      const unread = task.version - seen(task);
+      const language = document.documentElement.lang;
+      // A fresh index may contain new objects for identical summaries.
+      const summary = slot ? undefined : JSON.stringify([task, unread, language]);
+      if (summary && motion.summaries.get(shell) === summary) continue;
       shell.classList.toggle('project-slot', !!slot);
       shell.classList.toggle('dead-end', task.status === 'failed' || task.status === 'cancelled');
       shell.dataset.status = task.status;
@@ -1024,11 +1030,12 @@ export class TreeCanvas {
       if (!slot) {
         delete shell.dataset.state;
         shell.removeAttribute('aria-busy');
-        const summary = projectTile(box, task.version - seen(task), project.open, project.preview, project.toggle);
-        shell.append(summary);
+        motion.summaries.set(shell, summary!);
+        shell.append(projectTile(box, unread, project.open, key => project.preview(key), key => project.toggle(key)));
         shell.querySelector('.project-expand')!.setAttribute('aria-controls', shell.id);
         continue;
       }
+      motion.summaries.delete(shell);
       const view = views.get(id)!;
       const state = project.slots.get(id)?.error ? 'error' : !view.detail ? 'loading' :
         view.scene.tiles.size ? 'ready' : 'empty';
@@ -1050,7 +1057,7 @@ export class TreeCanvas {
       headers.set(id, header);
       bars.append(header);
       const group = motion.group(id);
-      if (group.scene !== view.scene || group.language !== document.documentElement.lang) {
+      if (group.scene !== view.scene || group.language !== language) {
         const nodes = document.createDocumentFragment(), frames = document.createDocumentFragment();
         const links: SVGPathElement[] = [];
         this.paintExecution(view, nodes, frames, links, id);
@@ -1058,7 +1065,7 @@ export class TreeCanvas {
         group.tiles.replaceChildren(nodes);
         group.edges.replaceChildren(...links);
         group.scene = view.scene;
-        group.language = document.documentElement.lang;
+        group.language = language;
         group.anchors = undefined;
       } else {
         for (const card of group.tiles.children as HTMLCollectionOf<HTMLElement>) {

@@ -2015,6 +2015,7 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
     const byId = (id: string) => document.getElementById(id)!;
     const stage = byId('canvas-stage'), world = byId('canvas-world');
     const owner = document.querySelector<HTMLElement>('.project-node[data-task-id=middle]')!;
+    const upstream = document.querySelector('.project-node[data-task-id=before] .project-open')!;
     const downstream = document.querySelector<HTMLElement>('.project-node[data-task-id=next]')!;
     const unaffected = document.querySelector('.task-tiles[data-task-id=next] .node')!;
     const path = document.querySelector('.project-link[data-from=middle]')!;
@@ -2054,7 +2055,7 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
         active: stage.dataset.projectAnimating === 'true', state: owner.dataset.state,
         moving: !!stage.dataset.moving, x, y, width, height, top: downstream.getBoundingClientRect().top,
         clipWidth: rect ? rect.width.baseVal.value : 0, clipHeight: rect ? rect.height.baseVal.value : 0,
-        path: path.getAttribute('d'), retained: owner.isConnected && path.isConnected && unaffected.isConnected,
+        path: path.getAttribute('d'), retained: owner.isConnected && path.isConnected && upstream.isConnected && unaffected.isConnected,
       };
     };
     const samples = [sample()];
