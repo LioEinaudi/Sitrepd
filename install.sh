@@ -12,7 +12,7 @@ usage() {
 Install Sitrepd from verified GitHub Release binaries.
 
 Usage examples
-  sh install.sh --version v0.5.1
+  sh install.sh --version v0.6.0
   sh install.sh --dir /usr/local/bin
   sh install.sh --version "$TAG" --verify-attestation
 

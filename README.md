@@ -77,7 +77,7 @@ The installers check release archives against `SHA256SUMS.txt`. Prebuilt binarie
 
 Prebuilt Linux GNU binaries require **glibc >= 2.39** on both `x86_64` and ARM64. Check with `LC_ALL=C getconf GNU_LIBC_VERSION` before installing. For older hosts, see the [Linux compatibility notes and source build steps](docs/operations.md#linux-gnu).
 
-The commands below install `v0.5.1`. If you are upgrading, [stop the service and back up your data](docs/hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
+The commands below install `v0.6.0`. If you are upgrading, [stop the service and back up your data](docs/hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
 
 #### Pinned installer scripts
 
@@ -86,17 +86,17 @@ Download and inspect the pinned script before running it.
 macOS and Linux
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.sh
 less install.sh
-sh install.sh --version v0.5.1
+sh install.sh --version v0.6.0
 ```
 
 Windows PowerShell
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.5.1
+.\install.ps1 -Version v0.6.0
 ```
 
 The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installation stops before extraction if `gh` is unavailable or attestation checks fail.
@@ -110,7 +110,7 @@ Download the release archive and adjacent `SHA256SUMS.txt` into a fresh director
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.5.1
+  tag=v0.6.0
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"
