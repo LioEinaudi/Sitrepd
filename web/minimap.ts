@@ -1,11 +1,18 @@
 import type { View } from './camera.js';
 import type { Box, layoutTree } from './layout.js';
+import type { CanvasSettings } from './preferences.js';
 import { deadEnd, projectTone, type layoutProject, type composeProject } from './project.js';
 import { tone } from './tiles.js';
 import { icon } from './ui.js';
 
 const width = 172, height = 96, pad = 10;
 const clamp = (n: number, max: number) => Math.min(max - 5, Math.max(5, n));
+
+type MinimapMode = CanvasSettings['minimapMode'];
+
+export function minimapVisible(mode: MinimapMode, compact: boolean, manualOverride?: boolean) {
+  return manualOverride ?? (mode === 'always' || (mode === 'auto' && !compact));
+}
 
 function setBox(rect: SVGRectElement, x: number, y: number, w: number, h: number) {
   function set(name: string, value: number) {
@@ -24,7 +31,8 @@ export class Minimap {
   private viewport = this.map.querySelector<SVGRectElement>('.map-viewport')!;
   private toggle = document.getElementById('minimap-toggle')!;
   private compact = matchMedia('(max-width: 639px)');
-  private visible = !this.compact.matches;
+  private mode: MinimapMode = 'auto';
+  private manualOverride?: boolean;
   private view: View = { x: 0, y: 0, zoom: 1 };
   private scale = 1;
   private left = 0;
@@ -33,22 +41,33 @@ export class Minimap {
   constructor(private move: (x: number, y: number, animate: boolean) => void) {
     this.toggle.prepend(icon('map'));
     this.toggle.onclick = () => {
-      this.visible = !this.visible;
+      this.manualOverride = !this.effectiveVisible();
       this.sync();
     };
     this.compact.onchange = () => {
-      this.visible = !this.compact.matches;
-      this.sync();
+      if (this.mode === 'auto') this.setMode('auto', true);
     };
     this.gestures();
     this.sync();
   }
 
+  setMode(mode: MinimapMode, clearOverride = false) {
+    if (mode === this.mode && !clearOverride) return;
+    this.mode = mode;
+    this.manualOverride = undefined;
+    this.sync();
+  }
+
+  private effectiveVisible() {
+    return minimapVisible(this.mode, this.compact.matches, this.manualOverride);
+  }
+
   private sync() {
     const empty = !this.scene.hasChildNodes();
+    const visible = !empty && this.effectiveVisible();
     this.toggle.toggleAttribute('disabled', empty);
-    this.map.toggleAttribute('hidden', empty || !this.visible);
-    this.toggle.setAttribute('aria-pressed', String(!empty && this.visible));
+    this.map.toggleAttribute('hidden', !visible);
+    this.toggle.setAttribute('aria-pressed', String(visible));
     this.update(this.view);
   }
 
@@ -162,7 +181,7 @@ export class Minimap {
   // The scene only changes on layout. Camera frames move a single rectangle.
   update(view: View) {
     this.view = view;
-    if (!this.visible || !this.scene.hasChildNodes()) return;
+    if (!this.effectiveVisible() || !this.scene.hasChildNodes()) return;
     const ratio = this.scale / view.zoom;
     const x = this.left - view.x * ratio, y = this.top - view.y * ratio;
     const left = clamp(x, width), top = clamp(y, height);

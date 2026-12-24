@@ -45,6 +45,7 @@ type Load = (seq: number | undefined, signal: AbortSignal) => Promise<Reminder[]
 // The HUD and inspector are mutually exclusive. Retain only the open view,
 // reusing its slot across language changes and invalidating pending reads on close.
 export function setupReminders(load: Load) {
+  let enabled = true;
   let active: { seq?: number; slot: HTMLElement; items: Reminder[]; request: AbortController } | undefined;
 
   function clear() {
@@ -54,6 +55,7 @@ export function setupReminders(load: Load) {
   }
 
   function show(seq?: number) {
+    if (!enabled) return;
     if (active && active.seq === seq) {
       render(active.slot, active.items);
       return active.slot;
@@ -71,13 +73,17 @@ export function setupReminders(load: Load) {
   }
 
   function refresh() {
-    if (!active) return;
+    if (!enabled || !active) return;
     const { slot, seq } = active;
     clear();
-    slot.replaceWith(show(seq));
+    slot.replaceWith(show(seq)!);
   }
 
-  return { show, clear, refresh, isOpen: () => !!active };
+  function setEnabled(value: boolean) {
+    enabled = value;
+    if (!enabled) clear();
+  }
+  return { show, clear, refresh, setEnabled, get enabled() { return enabled; }, isOpen: () => !!active };
 }
 
 export type Reminders = ReturnType<typeof setupReminders>;

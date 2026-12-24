@@ -1944,7 +1944,7 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
   await page.locator('#settings').click();
   await page.getByRole('checkbox', { name: '问答', exact: true }).check();
   await language.click();
-  assert.equal(await page.locator('#settings-title').innerText(), 'Module settings');
+  assert.equal(await page.locator('#settings-title').innerText(), 'Canvas Settings');
   assert.ok(await page.getByRole('checkbox', { name: 'Q&A', exact: true }).isChecked());
   await page.locator('#apply').click();
   await checkViewport(page);
@@ -1980,6 +1980,173 @@ const projectSlot = (page: Page, id: string) => page.locator('#project-slots .pr
 const slotHeader = (page: Page, id: string) => page.locator('#project-headers .project-slot-header[data-task-id="' + id + '"]');
 const expand = (page: Page, id: string) => projectCard(page, id).locator('.project-expand');
 
+async function applyCanvasOptions(page: Page, choices: Record<string, string | boolean>) {
+  await page.locator('#settings').click();
+  for (const [name, value] of Object.entries(choices)) {
+    const control = page.locator('#setting-' + name);
+    if (typeof value === 'boolean') await control.setChecked(value);
+    else await control.selectOption(value);
+  }
+  await page.locator('#apply').click();
+}
+
+test('project density changes keep keyboard focus and seed only new slots from history preferences', async t => {
+  const { submit, newPage, detailRequests } = await setup(t, 1800, false);
+  const a = 'older', b = 'recent';
+  await submit(noiseEvents(a)[0], ...noiseEvents(b));
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US',
+    tab => tab.emulateMedia({ reducedMotion: 'reduce' }));
+  const last = () => page.evaluate(() => JSON.parse(localStorage.getItem('sitrepd:last-history-view')!));
+  const mode = (task: string, value: string) => slotHeader(page, task).locator('.slot-density [data-mode=' + value + ']');
+  const compact = page.locator('#view-mode [data-mode=condensed]');
+  const full = page.locator('#view-mode [data-mode=full]');
+  await assertLatestCentered(page, page.locator('.cluster[data-capsule-id="@d:e36"]'));
+  assert.deepEqual(detailRequests, ['/api/tasks/recent']);
+  await page.locator('#zoom-in').click();
+  const manual = await camera(page);
+  await applyCanvasOptions(page, {
+    'density-control': 'per-task', 'history-view': 'full', 'entry-camera': 'fit', 'project-expansion': 'none',
+  });
+  assert.deepEqual(await camera(page), manual);
+  assert.ok(await compact.isHidden());
+  assert.equal(await mode(b, 'compact').getAttribute('aria-pressed'), 'true');
+  await expand(page, a).press('Enter');
+  await page.locator('.project-slot[data-task-id=older][data-state=ready]').waitFor();
+  assert.equal(await mode(a, 'full').getAttribute('aria-pressed'), 'true');
+  assert.equal(await mode(b, 'compact').getAttribute('aria-pressed'), 'true');
+  await fitOverview(page);
+  for (const [value, key] of [['full', 'Enter'], ['compact', 'Space']]) {
+    const button = mode(b, value);
+    await button.press(key);
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    assert.ok(await button.evaluate(el => document.activeElement === el));
+    assert.equal(await last(), null);
+  }
+  await applyCanvasOptions(page, { 'history-view': 'remember' });
+  await mode(b, 'compact').press('Space');
+  assert.equal(await last(), null);
+  await mode(b, 'full').press('Enter');
+  assert.deepEqual(await last(), { v: 1, mode: 'full' });
+  assert.equal(await page.locator('.cluster').count(), 0);
+  // Another tab can move the controls while a slot button has keyboard focus.
+  await page.evaluate(() => {
+    const key = 'sitrepd:canvas-settings';
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), densityControl: 'global' }));
+    dispatchEvent(new StorageEvent('storage', { key }));
+  });
+  assert.equal(await page.locator('.slot-density').count(), 0);
+  assert.ok(await compact.evaluate(el => document.activeElement === el));
+  assert.equal(await compact.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.cluster').count(), 2);
+  assert.equal(detailRequests.length, 2);
+
+  await projectCard(page, b).locator('.project-open').press('Enter');
+  await page.locator('#canvas-stage[data-level=task] .node[data-event-id=e50]').waitFor();
+  assert.deepEqual(await camera(page), await fitOverview(page));
+  assert.equal(await full.getAttribute('aria-pressed'), 'true');
+  await compact.click();
+  const remembered = { v: 1, mode: 'compact' };
+  assert.deepEqual(await last(), remembered);
+  await page.locator('#replay').click();
+  assert.equal(await full.getAttribute('aria-pressed'), 'true');
+  await compact.click();
+  assert.equal(await compact.getAttribute('aria-pressed'), 'true');
+  await full.click();
+  assert.deepEqual(await last(), remembered);
+  await returnLive(page).click();
+  assert.equal(await compact.getAttribute('aria-pressed'), 'true');
+  await applyCanvasOptions(page, { 'history-view': 'full' });
+  assert.equal(await compact.getAttribute('aria-pressed'), 'true');
+  await page.locator('#project-back').click();
+  await projectCard(page, b).waitFor();
+  assert.equal(await page.locator('.project-slot').count(), 0);
+  assert.equal(detailRequests.length, 3);
+  await applyCanvasOptions(page, { 'project-expansion': 'remember' });
+  assert.equal(await page.locator('.project-slot').count(), 0);
+  await expand(page, b).press('Enter');
+  await node(page, 'e50').waitFor();
+  assert.equal(await full.getAttribute('aria-pressed'), 'true');
+  await compact.click();
+  await full.click();
+  assert.deepEqual(await last(), remembered);
+});
+
+test('remote remembered slots follow only the active project and preserve manual framing', async t => {
+  const { submit, newPage, url, detailRequests } = await setup(t, 1800, false);
+  await submit(...noiseEvents('recent').slice(0, 8));
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    await projectSettings(tab, 'remember', 'fit');
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+  });
+  await node(page, 'e08').waitFor();
+  assert.deepEqual(await camera(page), await fitOverview(page));
+  await expand(page, 'recent').press('Enter');
+  const empty = await page.evaluate(() => localStorage.getItem('sitrepd:project-expanded')!);
+  await expand(page, 'recent').press('Enter');
+  await node(page, 'e08').waitFor();
+  const expanded = await page.evaluate(() => localStorage.getItem('sitrepd:project-expanded')!);
+  const peer = await page.context().newPage();
+  await peer.goto(url + '/icon.svg');
+  await page.bringToFront();
+  await page.locator('#zoom-in').click();
+  const manual = await camera(page);
+  const sync = (raw: string) => peer.evaluate(value => localStorage.setItem('sitrepd:project-expanded', value), raw);
+  await page.evaluate(() => window.addEventListener('storage', () => { document.body.dataset.synced = 'true'; }, { once: true }));
+  await sync(JSON.stringify({ v: 1, projects: { ['p:' + 'a'.repeat(43)]: [] } }));
+  await page.locator('body[data-synced]').waitFor();
+  assert.ok(await node(page, 'e08').isVisible());
+  await sync(empty);
+  await projectSlot(page, 'recent').waitFor({ state: 'detached' });
+  assert.deepEqual(await camera(page), manual);
+  await sync(expanded);
+  await node(page, 'e08').waitFor();
+  assert.deepEqual(await camera(page), manual);
+  assert.equal(detailRequests.length, 3);
+});
+
+test('temporary minimap choices survive redraw and replay until the policy or auto breakpoint changes', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...sample.slice(0, 2));
+  const page = await newPage(640, false, '/', 'en-US');
+  const map = page.locator('#minimap');
+  const toggle = page.locator('#minimap-toggle');
+  const saved = () => page.evaluate(() => localStorage.getItem('sitrepd:canvas-settings'));
+  const resize = (width: number) => page.setViewportSize({ width, height: 900 });
+  await map.waitFor();
+  await toggle.click();
+  assert.equal(await saved(), null);
+  await resize(639);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await resize(640);
+  await map.waitFor();
+  await applyCanvasOptions(page, { 'minimap-mode': 'hidden' });
+  assert.ok(await map.isHidden());
+  assert.equal(await map.locator('.map-node').count(), 2);
+  const settings = await saved();
+  await toggle.click();
+  await resize(390);
+  await page.locator('#lang-toggle').click();
+  await submit(sample[2]);
+  await node(page, 'e03').waitFor();
+  assert.ok(await map.isVisible());
+  await page.locator('#replay').click();
+  assert.ok(await map.isVisible());
+  await returnLive(page).click();
+  assert.equal(await saved(), settings);
+  await applyCanvasOptions(page, { 'minimap-mode': 'always' });
+  assert.ok(await map.isVisible());
+  await toggle.click();
+  await resize(1440);
+  assert.ok(await map.isHidden());
+  await applyCanvasOptions(page, { 'minimap-mode': 'auto' });
+  assert.ok(await map.isVisible());
+  await toggle.click();
+  await page.locator('#settings').click();
+  await page.locator('#reset').click();
+  await page.locator('#apply').click();
+  assert.ok(await map.isVisible());
+});
+
 test('inline project keeps slow reads alive across index polls and fetches deltas only for expanded tasks', async t => {
   const { submit, newPage, detailRequests } = await setup(t, 1800, false);
   const id = 'cache:live';
@@ -2008,6 +2175,8 @@ test('inline project keeps slow reads alive across index polls and fetches delta
     assert.equal(await expand(page, id).getAttribute('aria-expanded'), 'true');
     await page.locator('#zoom-in').click();
     manual = await camera(page);
+    await applyCanvasOptions(page, { 'project-expansion': 'none' });
+    assert.equal(await expand(page, id).getAttribute('aria-expanded'), 'true');
     await page.waitForResponse('**/api/tasks');
   } finally {
     release();
@@ -2375,6 +2544,66 @@ async function reminderWorkspace(t: TestContext) {
   return { page, requests, submit, source, target, detailRequests };
 }
 
+test('disabling historical hints aborts reads and re-enabling fetches once for the current live surface', async t => {
+  const { page, requests, submit, target } = await reminderWorkspace(t);
+  const problems = moduleButton(page, 'problems');
+  const record = page.locator('#hud-panel .record[data-jump=slow]');
+  const panel = page.locator('#node-inspector[data-event-id=slow]');
+  const history = page.locator('.reminders');
+  const enable = (value: boolean) => applyCanvasOptions(page, { 'show-reminders': value });
+  const path = '/api/reminders/cache%3Alive?version=2';
+  // Hold the first response until its AbortSignal fires, then deliver it anyway.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = async (url, init) => {
+      if (!String(url).startsWith('/api/reminders/')) return send(url, init);
+      window.fetch = send;
+      const response = send(url, { ...init, signal: undefined });
+      await new Promise(resolve => init!.signal!.addEventListener('abort', resolve, { once: true }));
+      document.body.dataset.aborted = String(init!.signal!.reason.name);
+      return response;
+    };
+  });
+  const loading = page.waitForResponse('**/api/reminders/**');
+  await problems.click();
+  await loading;
+  await enable(false);
+  await page.locator('body[data-aborted=AbortError]').waitFor();
+  assert.ok(await record.isVisible());
+  assert.equal(await history.count(), 0);
+  await record.click();
+  await panel.waitFor();
+  await problems.click();
+  await record.waitFor();
+  assert.deepEqual(requests, [path]);
+  await enable(true);
+  await page.locator('#hud-panel .reminders').waitFor();
+  assert.deepEqual(requests, [path, path]);
+  await enable(false);
+  assert.equal(await history.count(), 0);
+  await record.click();
+  await panel.waitFor();
+  await submit({ ...target, type: 'progress', event_id: 'retry', base_version: 2, text: 'Retry timeout' });
+  await node(page, 'retry').waitFor();
+  assert.deepEqual(requests, [path, path]);
+  await enable(true);
+  await panel.locator('.reminders').waitFor();
+  assert.deepEqual(requests, [path, path, '/api/reminders/cache%3Alive?version=3&problem_seq=2']);
+  await enable(false);
+  assert.equal(await history.count(), 0);
+  await escape(page);
+  await enable(true);
+  assert.equal(requests.length, 3);
+  await problems.click();
+  await history.waitFor();
+  await page.locator('#settings').click();
+  await page.getByRole('checkbox', { name: 'Problems', exact: true }).uncheck();
+  await page.locator('#apply').click();
+  assert.ok(await page.locator('#hud-panel').isHidden());
+  assert.equal(await history.count(), 0);
+  assert.equal(requests.length, 4);
+});
+
 test('320px Problems and problem inspection load untrusted history only on demand outside replay', async t => {
   const { page, requests, submit, target, detailRequests } = await reminderWorkspace(t);
   const button = moduleButton(page, 'problems');
@@ -2534,6 +2763,22 @@ test('320px decision reviews follow later project work on a closed task and stay
   assert.equal(await card.locator('.original').innerText(), 'Match by article ID');
   assert.ok(await card.evaluate(el => el.scrollWidth === el.clientWidth));
   await checkViewport(page);
+  await page.locator('#settings').click();
+  await page.getByLabel('Q&A', { exact: true }).check();
+  await page.locator('#apply').click();
+  for (const language of ['en', 'zh-CN']) {
+    assert.equal(await page.locator('html').getAttribute('lang'), language);
+    for (const width of [2000, 1440, 1100, 930, 760, 759, 640, 540, 460, 390, 380, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
+      await checkViewport(page);
+      assert.equal(await page.locator('#hud-top-right > .square:visible').count(), 5);
+      assert.deepEqual(await moduleIds(page), ['problems', 'decisions', 'requests']);
+      assert.equal(await button.locator('.mono').textContent(), '6 · ⚠ 1');
+      assert.ok(await page.locator('#modules').evaluate(el => el.scrollWidth <= el.clientWidth), language + width);
+    }
+    await page.locator('#lang-toggle').click();
+  }
+  await page.setViewportSize({ width: 320, height: 900 });
   await button.tap();
   assert.equal(await record.locator('.review-pill').innerText(), 'Needs review');
   assert.equal(await page.locator('#hud-panel .record').count(), 6);
@@ -4176,4 +4421,210 @@ test('Chromium replay keeps 5k scrubs and 10k playback incremental within frame 
     await checkReplay(page, size - 250, size);
     await page.context().close();
   }
+});
+
+test('Canvas Settings stages all eight preferences across languages, cancels and resets only its own records', async t => {
+  const { newPage, submit, approve, url } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(1440, false, '/', 'en-US');
+  const open = () => page.locator('#settings').click();
+  const dialog = page.locator('#settings-dialog');
+  const save = () => page.locator('#apply').click();
+  const language = page.locator('#lang-toggle');
+  const choices = () => dialog.locator('select').evaluateAll(rows => rows.map(row => (row as HTMLSelectElement).value));
+  const modules = () => dialog.locator('#preferences input').evaluateAll(rows => rows.map(row => (row as HTMLInputElement).checked));
+  const reminders = dialog.locator('#setting-show-reminders');
+  const storage = () => page.evaluate(() => Object.fromEntries(Object.entries(localStorage)));
+  const values = ['none', 'fit', 'remember', 'per-task', 'hidden', '20'];
+  const baseline = ['latest', 'latest', 'compact', 'global', 'auto', '5'];
+  await mark(page).click();
+  await page.locator('#theme-toggle').click();
+  await page.locator('#node-types').click();
+  await typeOption(page, 'attempt').uncheck();
+  await escape(page);
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#view-all').click();
+  await page.locator('.tree-pin').first().click();
+  await page.locator('#featured-limit').selectOption('7');
+  await page.locator('#sidebar-toggle').click();
+  const before = await storage();
+  await open();
+  assert.equal(await dialog.locator('h2').innerText(), 'Canvas Settings');
+  assert.equal(await dialog.locator('#setting-featured-limit option').count(), 20);
+  assert.deepEqual(await choices(), [...baseline.slice(0, -1), '7']);
+  assert.equal(await dialog.locator('#setting-featured-status').innerText(), '1 pinned');
+  for (const [i, value] of values.entries()) await dialog.locator('select').nth(i).selectOption(value);
+  await dialog.locator('#setting-featured-auto').click();
+  await page.getByLabel('Q&A', { exact: true }).check();
+  await page.getByLabel('Move Q&A up').click();
+  await dialog.getByLabel('Problems', { exact: true }).uncheck();
+  await reminders.uncheck();
+  assert.deepEqual(await storage(), before);
+  assert.deepEqual(await moduleIds(page), ['problems', 'decisions']);
+  await language.click();
+  assert.equal(await dialog.locator('h2').innerText(), '画布设置');
+  assert.equal(await dialog.locator('#setting-featured-status').innerText(), '自动精选');
+  assert.deepEqual(await choices(), values);
+  assert.deepEqual(await modules(), [false, true, true]);
+  assert.deepEqual(await dialog.locator('#preferences label').allTextContents(), ['问题', '问答', '决策记录']);
+  assert.ok(!await reminders.isChecked());
+  await save();
+  assert.deepEqual(await moduleIds(page), ['requests', 'decisions']);
+  assert.equal(await page.locator('#featured-limit').inputValue(), '20');
+  assert.equal(await page.locator('#featured-status').textContent(), '自动精选');
+  await page.reload();
+  await approve(page);
+  await moduleButton(page, 'requests').waitFor();
+  await page.evaluate(() => {
+    localStorage.setItem('sitrepd:last-history-view', JSON.stringify({ v: 1, mode: 'full' }));
+    localStorage.setItem('sitrepd:project-expanded', JSON.stringify({ v: 1, projects: { ['p:' + 'x'.repeat(43)]: [] } }));
+  });
+  const saved = await storage();
+  for (const action of ['#cancel', '#close', 'Esc']) {
+    await open();
+    assert.deepEqual(await choices(), values);
+    assert.ok(!await reminders.isChecked());
+    await page.locator('#reset').click();
+    assert.deepEqual(await choices(), baseline);
+    assert.deepEqual(await modules(), [true, true, false]);
+    assert.ok(await reminders.isChecked());
+    if (action === 'Esc') await escape(page);
+    else await page.locator(action).click();
+    assert.ok(await dialog.isHidden());
+    assert.equal(await page.locator('#lang-toggle + #theme-toggle').count(), 1);
+    assert.deepEqual(await storage(), saved);
+  }
+
+  // Edit one setting and one module while a peer changes other fields and pins.
+  const peer = await page.context().newPage();
+  await peer.goto(url + '/icon.svg');
+  await page.bringToFront();
+  await open();
+  await dialog.locator('#setting-featured-limit').selectOption('1');
+  await dialog.locator('#setting-entry-camera').selectOption('latest');
+  await dialog.locator('#preferences input').first().check();
+  await peer.evaluate(pins => {
+    const key = 'sitrepd:canvas-settings';
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), minimapMode: 'always' }));
+    localStorage.setItem('sitrepd:featured-trees', pins);
+    localStorage.setItem('sitrepd:modules', JSON.stringify([{ id: 'decisions', visible: false }]));
+  }, before['sitrepd:featured-trees']);
+  await page.locator('#minimap').waitFor();
+  await save();
+  const merged = await storage();
+  assert.deepEqual(JSON.parse(merged['sitrepd:canvas-settings']),
+    { ...JSON.parse(saved['sitrepd:canvas-settings']), entryCamera: 'latest', minimapMode: 'always' });
+  assert.deepEqual(JSON.parse(merged['sitrepd:featured-trees']),
+    { ...JSON.parse(before['sitrepd:featured-trees']), maxTrees: 1 });
+  assert.deepEqual(await moduleIds(page), ['problems']);
+  await open();
+  await page.locator('#reset').click();
+  await save();
+  const restored = await storage();
+  assert.deepEqual(JSON.parse(restored['sitrepd:canvas-settings']), {
+    v: 2, projectExpansion: 'latest', densityControl: 'global', entryCamera: 'latest',
+    defaultHistoryView: 'compact', minimapMode: 'auto', showReminders: true,
+  });
+  assert.deepEqual(JSON.parse(restored['sitrepd:featured-trees']), { v: 1, maxTrees: 5, pins: null });
+  assert.deepEqual(await moduleIds(page), ['problems', 'decisions']);
+  for (const key of ['sitrepd:project-expanded', 'sitrepd:last-history-view']) assert.ok(!(key in restored));
+  for (const key of ['lang', 'theme', 'node-kinds', 'sidebar', 'seen:']) {
+    const entry = Object.keys(saved).find(k => k.startsWith('sitrepd:' + key));
+    assert.ok(entry);
+    assert.equal(restored[entry], saved[entry]);
+  }
+  assert.ok(!JSON.stringify(restored).includes(taskId));
+});
+
+test('the shared controls guide follows its trigger, respects text entry and clears on lock', async t => {
+  const { newPage, submit, approve } = await setup(t);
+  await submit(...sample);
+  const page = await newPage(320, false, '/', 'en-US', tab => tab.setViewportSize({ width: 320, height: 568 }));
+  await mark(page).waitFor();
+  const tools = page.locator('#guide-toggle');
+  const brand = page.locator('#help');
+  const guide = page.locator('#guide');
+  const ask = () => page.keyboard.press('Shift+Slash');
+  const check = async (anchor?: 'tools' | 'brand') => {
+    assert.equal(await guide.isVisible(), !!anchor);
+    if (anchor) assert.equal(await guide.getAttribute('data-anchor'), anchor);
+    assert.equal(await tools.getAttribute('aria-expanded'), String(anchor === 'tools'));
+    assert.equal(await brand.getAttribute('aria-expanded'), String(anchor === 'brand'));
+  };
+  const original = await camera(page);
+  await tools.click();
+  await check('tools');
+  assert.equal(await guide.locator('dt').count(), 8);
+  assert.match(await guide.innerText(), /Compact.*routine updates/);
+  assert.match(await guide.innerText(), /report.token authorizes writes/);
+  assert.ok((await box(guide)).y > (await box(tools)).bottom);
+  await brand.click();
+  await check('brand');
+  assert.ok((await box(guide)).bottom < (await box(brand)).y);
+  await escape(page);
+  await check();
+  assert.ok(await brand.evaluate(el => el === document.activeElement));
+  await ask();
+  await check('tools');
+  await page.locator('#guide-close').click();
+  assert.ok(await tools.evaluate(el => el === document.activeElement));
+  await ask();
+  await ask();
+  await check();
+  assert.deepEqual(await camera(page), original);
+  assert.ok(await mark(page).isVisible());
+  await page.evaluate(() => {
+    for (const init of [{ isComposing: true }, { repeat: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true, ...init }));
+      if (!document.getElementById('guide')!.hidden) throw new Error('Ignored key opened guide');
+    }
+  });
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#query').press('Shift+Slash');
+  await check();
+  await page.locator('#sidebar-toggle').click();
+  await tools.click();
+  await page.locator('#settings').click();
+  await ask();
+  await check();
+  const modal = page.locator('#settings-dialog');
+  const body = page.locator('#settings-body');
+  for (const lang of ['en', 'zh-CN']) {
+    assert.equal(await page.locator('html').getAttribute('lang'), lang);
+    for (const section of [modal, body, modal.locator('footer'), modal.locator('header')]) {
+      const rect = await box(section);
+      assert.ok(rect.x >= 0 && rect.y >= 0 && rect.right <= 320 && rect.bottom <= 568);
+      assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    if (lang === 'en') {
+      await body.evaluate(el => { el.scrollTop = 150; });
+      await page.locator('#lang-toggle').click();
+      assert.equal(await body.evaluate(el => el.scrollTop), 150);
+    }
+  }
+  await escape(page);
+  assert.equal(await tools.getAttribute('aria-label'), '按键说明');
+  assert.match(await tools.getAttribute('title') ?? '', /大白话/);
+  await page.locator('#replay').click();
+  for (const trigger of [tools, brand]) {
+    await trigger.click();
+    assert.match(await guide.innerText(), /精简视图/);
+    assert.match(await guide.innerText(), /自报标签.*report.token.*服务端接收时间/);
+    assert.ok((await box(guide)).bottom <= (await box(page.locator('#transport'))).y);
+    assert.ok(await guide.evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  await page.locator('#lock').click();
+  await ask();
+  await check();
+  assert.ok(await tools.isHidden());
+  await approve(page);
+  await mark(page).waitFor();
+  await page.locator('#settings').click();
+  await page.locator('#setting-entry-camera').selectOption('fit');
+  await page.route('**/api/tasks', route => route.fulfill({ status: 401 }));
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await page.locator('body.locked').waitFor();
+  assert.ok(await modal.isHidden());
+  assert.equal(await page.locator('#lang-toggle + #theme-toggle').count(), 1);
+  assert.equal(await page.evaluate(() => localStorage.getItem('sitrepd:canvas-settings')), null);
 });

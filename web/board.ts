@@ -4,7 +4,7 @@ import { TreeCanvas, type ProjectActions } from './canvas.js';
 import type { DecisionReviews, ReviewMap } from './decision-reviews.js';
 import { paintDecisions } from './decisions.js';
 import { t } from './i18n.js';
-import { markRead, modules, seen, setupNodeKinds, setupPreferences, setupSidebar, setupTheme } from './preferences.js';
+import { canvasSettings, markRead, modules, seen, setupNodeKinds, setupSidebar, setupTheme } from './preferences.js';
 import { NODE_KINDS } from './projection.js';
 import type { Reminders } from './reminders.js';
 import { kindLabel } from './tiles.js';
@@ -25,13 +25,20 @@ const back = byId('project-back');
 const canvas = new TreeCanvas(dismiss);
 let loading = true;
 
-function closePopups() {
-  if (modulePanel.dataset.active) canvas.reminders?.clear();
+function hidePanel(panel: HTMLElement) {
+  panel.hidden = true;
+  document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(b => b.setAttribute('aria-expanded', 'false'));
+}
+
+export function closeTransientPanels() {
   document.getElementById('replay-more')?.setAttribute('aria-expanded', 'false');
-  for (const panel of [taskInfo, guide, modulePanel, typePanel]) {
-    panel.hidden = true;
-    document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(b => b.setAttribute('aria-expanded', 'false'));
-  }
+  for (const panel of [taskInfo, guide, typePanel]) hidePanel(panel);
+}
+
+function closePopups() {
+  closeTransientPanels();
+  if (modulePanel.dataset.active) canvas.reminders?.clear();
+  hidePanel(modulePanel);
   delete modulePanel.dataset.active;
   delete modulePanel.dataset.preview;
   modulePanel.replaceChildren();
@@ -67,7 +74,7 @@ function setupNodeTypes() {
     for (const { label, kind } of choices) label.textContent = kindLabel(kind);
     const title = t('节点类型', 'Node types') + ' · ' + count.textContent;
     typeButton.setAttribute('aria-label', title);
-    typeButton.title = title;
+    typeButton.title = t('勾选要显示的节点类型', 'Choose which types of steps to show');
   }
   const save = setupNodeKinds((visible, resetAll) => {
     canvas.setVisibleNodeKinds(visible, resetAll);
@@ -139,7 +146,7 @@ function dock(snapshot: () => Detail, read: () => number, counters?: Record<stri
       modulePanel.replaceChildren(
         el('div', 'panel-title line', icon(mod.icon), el('h2', '', title), content.actions,
           button('dismiss', t('收起', 'Close ') + title, closePopups, icon('close'))),
-        content.summary, ...(content.history ? [content.history(counters ? undefined : canvas.reminders?.show)] : []));
+        content.summary, ...(content.history ? [content.history(!counters && canvas.reminders?.enabled ? canvas.reminders.show : undefined)] : []));
     }
     if (mod.id === active) populate();
     return trigger;
@@ -440,11 +447,22 @@ export function renderBoard(task: Detail, update: () => void, reset = false) {
   liveLabels(task, read);
 }
 
-export function setupBoard(update: () => void, toProject: () => void, start: (cursor: number) => void,
+export function applyBoardSettings(reset: boolean, modulesChanged: boolean, live?: Detail) {
+  const { minimapMode, showReminders } = canvasSettings();
+  canvas.setMinimapMode(minimapMode, reset);
+  const enabling = showReminders && !canvas.reminders!.enabled;
+  canvas.reminders!.setEnabled(showReminders);
+  if (!live) return;
+  if (modulesChanged || enabling && modulePanel.dataset.active === 'problems') dock(() => live, () => seen(live));
+  if (enabling) canvas.refreshInspector();
+}
+
+export function setupBoard(toProject: () => void, start: (cursor: number) => void,
     reminders: Reminders, reviews: DecisionReviews) {
   canvas.startReplay = start;
   canvas.reminders = reminders;
   canvas.reviews = reviews;
+  applyBoardSettings(false, false);
   const nodeTypes = setupNodeTypes();
   entry.prepend(icon('start'));
   stageEntry.prepend(icon('branch'));
@@ -454,26 +472,45 @@ export function setupBoard(update: () => void, toProject: () => void, start: (cu
     if (cursor) start(cursor);
   };
   back.onclick = toProject;
-  for (const [toggle, panel] of [[byId('help'), guide], [byId('task-summary'), taskInfo]]) {
-    toggle.onclick = () => {
-      if (!panel.hidden) closePopups();
-      else if (panel.hasChildNodes()) openPanel(panel, toggle);
-    };
+  const summary = byId('task-summary');
+  summary.onclick = () => {
+    if (!taskInfo.hidden) closePopups();
+    else if (taskInfo.hasChildNodes()) openPanel(taskInfo, summary);
+  };
+  const tools = byId('guide-toggle');
+  const brand = byId('help');
+  const close = byId('guide-close');
+  function closeGuide() {
+    hidePanel(guide);
+    (guide.dataset.anchor === 'brand' ? brand : tools).focus({ preventScroll: true });
   }
+  function toggleGuide(anchor: 'tools' | 'brand') {
+    if (!guide.hidden && guide.dataset.anchor === anchor) return closeGuide();
+    guide.dataset.anchor = anchor;
+    openPanel(guide, anchor === 'brand' ? brand : tools);
+    guide.scrollTop = 0;
+    close.focus({ preventScroll: true });
+  }
+  tools.onclick = () => toggleGuide('tools');
+  brand.onclick = () => toggleGuide('brand');
+  close.onclick = closeGuide;
+  close.append(icon('close'));
   modulePanel.onclick = e => {
     const id = (e.target as Element).closest<HTMLElement>('[data-jump]')?.dataset.jump;
     if (id) canvas.inspect(id);
   };
-  byId('help').append(icon('help'));
+  brand.append(icon('help'));
   byId('zoom-out').append(icon('minus'));
   byId('zoom-in').append(icon('plus'));
   byId('fit').prepend(icon('expand'));
   const toggle = byId('camera-toggle');
   toggle.append(icon('right'));
   function cameraLabels() {
-    toggle.title = toggle.getAttribute('aria-expanded') === 'true'
-      ? t('收起镜头控件', 'Collapse camera controls') : t('展开镜头控件', 'Expand camera controls');
-    toggle.setAttribute('aria-label', toggle.title);
+    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+    toggle.setAttribute('aria-label', expanded
+      ? t('收起镜头控件', 'Collapse camera controls') : t('展开镜头控件', 'Expand camera controls'));
+    toggle.title = expanded ? t('收起右下角工具栏，腾出空间', 'Hide the bottom-right controls to make room')
+      : t('显示右下角工具栏', 'Show the bottom-right controls');
   }
   toggle.onclick = () => {
     const open = toggle.getAttribute('aria-expanded') !== 'true';
@@ -485,7 +522,8 @@ export function setupBoard(update: () => void, toProject: () => void, start: (cu
   function focusLabels() {
     const label = t('聚焦排障、方法与决策', 'Focus on issues, methods and decisions');
     spot.setAttribute('aria-label', label);
-    spot.title = spot.getAttribute('aria-pressed') === 'true' ? t('取消聚焦', 'Turn off focus') : label;
+    spot.title = spot.getAttribute('aria-pressed') === 'true' ? t('恢复所有节点的亮度', 'Show all steps at full brightness')
+      : t('淡化日常进展，突出问题、方法与决策', 'Dim routine updates to highlight issues, methods and decisions');
   }
   spot.onclick = () => {
     const on = byId('canvas-stage').classList.toggle('spotlight');
@@ -494,21 +532,28 @@ export function setupBoard(update: () => void, toProject: () => void, start: (cu
   };
   const theme = setupTheme();
   const sidebar = setupSidebar(() => { closePopups(); canvas.closeInspector(); });
-  const preferences = setupPreferences(update);
   document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || e.isComposing || e.repeat || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (e.isComposing || e.repeat || e.defaultPrevented || document.body.classList.contains('locked') ||
+        document.querySelector('dialog[open]')) return;
+    if (e.key === '?') {
+      if (e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof Element &&
+          e.target.closest('input,textarea,select,[contenteditable],[role=textbox]'))) return;
+      e.preventDefault();
+      return toggleGuide('tools');
+    }
+    if (e.key !== 'Escape') return;
+    if (!guide.hidden) return closeGuide();
     const more = document.querySelector('#replay-more[aria-expanded=true]');
     if (!typePanel.hidden) {
       closePopups();
       typeButton.focus();
     } else if (more) more.setAttribute('aria-expanded', 'false');
-    else if (!modulePanel.hidden || !taskInfo.hidden || !guide.hidden || !drawer.inert) dismiss();
+    else if (!modulePanel.hidden || !taskInfo.hidden || !drawer.inert) dismiss();
     else canvas.escape(toProject);
   });
   return (task?: Detail, map = false) => {
     theme();
     sidebar();
-    preferences();
     cameraLabels();
     focusLabels();
     nodeTypes();

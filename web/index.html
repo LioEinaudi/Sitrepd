@@ -73,8 +73,12 @@
     <div id="modules" class="line"></div>
     <button id="lang-toggle" class="pill square" aria-label="Switch to Chinese" title="Switch to Chinese">中</button>
     <button id="theme-toggle" class="pill square" aria-label="Switch to dark mode" aria-pressed="false"></button>
-    <button id="settings" class="pill square" aria-label="Module settings" title="Module settings" data-label-zh="模块设置"></button>
-    <button id="lock" class="pill square" aria-label="Lock canvas" title="Lock canvas" data-label-zh="锁定画布" hidden></button>
+    <button id="settings" class="pill square" aria-haspopup="dialog" aria-controls="settings-dialog" aria-label="Canvas Settings" data-label-zh="画布设置"
+      title="Choose how the canvas opens and which controls you see" data-title-zh="设置画布打开方式和要显示的控件"></button>
+    <button id="guide-toggle" class="pill square" type="button" aria-controls="guide" aria-expanded="false" aria-keyshortcuts="?"
+      aria-label="Controls guide" data-label-zh="按键说明" title="Plain-language guide to canvas controls and shortcuts (?)" data-title-zh="查看大白话功能与快捷键说明 (?)">?</button>
+    <button id="lock" class="pill square" aria-label="Lock canvas" data-label-zh="锁定画布"
+      title="Lock this tab and require pairing to reopen it" data-title-zh="锁定当前标签页，再次查看时需要配对" hidden></button>
   </div>
   <section id="pairing" class="floating" aria-labelledby="pair-title" hidden>
     <div class="line pair-brand"><b class="mono">Sitrepd</b></div>
@@ -108,21 +112,42 @@
       <b class="mono">Sitrepd</b><span class="source" data-zh="Agent 自报">Agent reports</span>
     </button>
   </div>
-  <section id="guide" class="floating" hidden>
-    <h2 data-zh="画布操作">Canvas controls</h2>
+  <section id="guide" class="floating" aria-labelledby="guide-title" hidden>
+    <header class="line">
+      <h2 id="guide-title" data-zh="功能与按键说明">Quick guide</h2>
+      <button id="guide-close" type="button" aria-label="Close guide" data-label-zh="关闭说明"></button>
+    </header>
     <dl>
-      <dt data-zh="平移">Pan</dt><dd data-zh="拖动画布空白处">Drag empty space</dd>
-      <dt data-zh="缩放">Zoom</dt><dd data-zh="滚动滚轮或双指捏合">Scroll or pinch</dd>
-      <dt data-zh="详情">Details</dt><dd data-zh="点击节点或模块记录">Click a node or record</dd>
-      <dt data-zh="精简视图">Compact</dt><dd data-zh="点击细节卡片展开，点首条收起">Expand a group, collapse on its first node</dd>
-      <dt data-zh="节点类型">Node types</dt><dd data-zh="勾选要显示的类型，点「恢复全显」显示全部类型">Choose types to show or use Reset All</dd>
-      <dt data-zh="前后漫游">Previous / next</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
-      <dt data-zh="切换并行路径">Switch lanes</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd>
-      <dt data-zh="标为已读">Mark as read</dt><dd data-zh="点击左上角新增数">Click the new count at top left</dd>
-      <dt data-zh="定位">Navigate</dt><dd data-zh="点击或拖动小地图">Click or drag the minimap</dd>
-      <dt data-zh="全图">Fit</dt><dd data-zh="双击空白处">Double-click empty space</dd>
-      <dt data-zh="关闭浮窗 / 全图 / 任务树">Close panel / fit / task map</dt><dd><kbd>Esc</kbd></dd>
-      <dt data-zh="项目与任务">Projects &amp; tasks</dt><dd><kbd>Ctrl / ⌘ B</kbd></dd>
+      <dt data-zh="展开 / 收起任务">Expand / Collapse Tasks</dt>
+      <dd data-zh="展开任务卡片，在下方查看步骤，收起可节省空间，点「专注打开 ↗」单独查看任务。">Expand a task card to see its steps below, collapse it to save space, or click Focus ↗ to open it alone.</dd>
+      <dt data-zh="精简 / 完整">Compact / Full</dt>
+      <dd data-zh="精简视图把日常进展合成「+N 条细节」卡片，完整视图逐条显示。">Compact folds routine updates into “+N details” cards, and Full shows each report separately.</dd>
+      <dt data-zh="节点类型">Node Types</dt>
+      <dd data-zh="勾选想看的节点类型，点「恢复全显」可恢复全部类型。">Choose which report types to show, or select Reset All to bring every type back.</dd>
+      <dt data-zh="排障、方法与决策">Focus</dt>
+      <dd data-zh="开启聚焦，淡化日常进展，让问题、试过的方法、结果和决策更醒目。">Turn on Focus to dim routine updates and highlight problems, methods tried, outcomes and decisions.</dd>
+      <dt data-zh="回放">Replay</dt>
+      <dd>
+        <span data-zh="在单个任务中点「回放」按顺序查看汇报，点「返回实时」退出。">Open Replay in a single task to follow reports in order, then choose Return to Live to exit.</span>
+        <div class="shortcuts">
+          <span><kbd data-zh="空格">Space</kbd> <span data-zh="播放 / 暂停">Play / pause</span></span>
+          <span><kbd>,</kbd> <kbd>.</kbd> <span data-zh="上条 / 下条">Step back / forward</span></span>
+        </div>
+      </dd>
+      <dt data-zh="100% / 全图与小地图">100% / Fit &amp; Minimap</dt>
+      <dd data-zh="点缩放百分比还原到 100%，点「全图」或双击空白处查看全图，点击或拖动小地图移动视角。">Click the zoom percentage for 100%, choose Fit (or double-click empty space) for the whole map, or click or drag the minimap to move around.</dd>
+      <dt data-zh="项目与任务侧栏">Sidebar</dt>
+      <dd data-zh="按 Ctrl / ⌘ B 浏览「精选」或「全部」，可搜索所有项目和任务，或固定常用项。">Press Ctrl / ⌘ B to browse Featured or All, search everything, or pin favorites.</dd>
+      <dt data-zh="手势与快捷键">Gestures &amp; Keys</dt>
+      <dd>
+        <span data-zh="拖动空白处平移，滚动或双指捏合缩放，点击节点看详情。">Drag empty space to pan, scroll or pinch to zoom, and click a node for details.</span>
+        <div class="shortcuts">
+          <span><kbd>←</kbd> <kbd>→</kbd> <span data-zh="前后切换">Previous / next</span></span>
+          <span><kbd>↑</kbd> <kbd>↓</kbd> <span data-zh="切换并行路径">Switch lanes</span></span>
+          <span><kbd>Esc</kbd> <span data-zh="关闭浮窗、查看全图或返回任务树">Close panels, fit or return to the task map</span></span>
+          <span><kbd>?</kbd> <span data-zh="查看说明">Open this guide</span></span>
+        </div>
+      </dd>
     </dl>
     <p data-zh="actor 和 subagent 均为自报标签。report.token 授予写入权限，无法验证作者身份。时间为服务端接收时间。">Agents declare actor and subagent labels. report.token authorizes writes without verifying author identity. Times indicate when the server received reports.</p>
   </section>
@@ -136,8 +161,10 @@
     </button>
     <div id="stage-controls" class="line">
       <div id="view-mode" class="pill" role="group" aria-label="History view" data-label-zh="历史视图" hidden>
-        <button data-mode="condensed" data-zh="精简" aria-pressed="true" aria-controls="tiles">Compact</button>
-        <button data-mode="full" data-zh="完整" aria-pressed="false" aria-controls="tiles">Full</button>
+        <button data-mode="condensed" data-zh="精简" aria-pressed="true" aria-controls="tiles"
+          title="Group routine updates into fewer cards" data-title-zh="把日常进展合并到细节卡片中">Compact</button>
+        <button data-mode="full" data-zh="完整" aria-pressed="false" aria-controls="tiles"
+          title="Show each step on its own card" data-title-zh="每个步骤单独显示一张卡片">Full</button>
       </div>
       <div id="node-filter" hidden>
         <button id="node-types" class="pill" aria-controls="type-panel" aria-expanded="false">
@@ -151,7 +178,8 @@
           <div id="type-options"></div>
         </section>
       </div>
-      <button id="replay" class="pill" aria-label="Replay" title="Replay" data-label-zh="回放" hidden><span data-zh="回放">Replay</span></button>
+      <button id="replay" class="pill" aria-label="Replay" data-label-zh="回放"
+        title="Watch this task unfold from its first report" data-title-zh="从第一条汇报开始回放这个任务" hidden><span data-zh="回放">Replay</span></button>
       <button id="replay-stage" class="pill" aria-label="Replay from this stage" title="Replay from this stage" data-label-zh="从此阶段回放" hidden><span data-zh="从此阶段回放">Replay from this stage</span></button>
       <div id="topic-rail" class="pill">
         <button id="topic-prev" aria-controls="subtopics" hidden>‹</button>
@@ -160,12 +188,15 @@
       </div>
     </div>
     <div class="pill zoom-controls">
-      <button id="minimap-toggle" aria-label="Toggle minimap" aria-pressed="false" aria-controls="minimap" title="Toggle minimap" data-label-zh="切换小地图"></button>
+      <button id="minimap-toggle" aria-label="Toggle minimap" aria-pressed="false" aria-controls="minimap" data-label-zh="切换小地图"
+        title="Show or hide the minimap for now" data-title-zh="临时显示或隐藏小地图"></button>
       <span class="divider"></span>
-      <button id="zoom-out" aria-label="Zoom out" title="Zoom out" data-label-zh="缩小"></button>
-      <button id="zoom-value" class="mono" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" data-label-zh="还原 100% 缩放">100%</button>
-      <button id="zoom-in" aria-label="Zoom in" title="Zoom in" data-label-zh="放大"></button>
-      <span class="divider"></span><button id="fit" aria-label="Fit" data-label-zh="全图"><span data-zh="全图">Fit</span></button>
+      <button id="zoom-out" aria-label="Zoom out" data-label-zh="缩小" title="Zoom out to see more steps" data-title-zh="缩小画布，查看更多步骤"></button>
+      <button id="zoom-value" class="mono" aria-label="Reset zoom to 100%" data-label-zh="还原 100% 缩放"
+        title="Return to 100% for easier reading" data-title-zh="还原到 100%，方便阅读">100%</button>
+      <button id="zoom-in" aria-label="Zoom in" data-label-zh="放大" title="Zoom in to read the details" data-title-zh="放大画布，查看细节"></button>
+      <span class="divider"></span><button id="fit" aria-label="Fit" data-label-zh="全图"
+        title="Show the whole map (or double-click empty space)" data-title-zh="查看全图，也可以双击空白处"><span data-zh="全图">Fit</span></button>
       <button id="camera-toggle" aria-expanded="true" aria-label="Collapse camera controls" title="Collapse camera controls"></button>
     </div>
   </div>
@@ -199,14 +230,69 @@
     <span class="pill" id="replay-idle" role="status" hidden></span>
   </template>
 
-  <dialog aria-labelledby="settings-title">
-    <div class="line">
-      <h2 id="settings-title" data-zh="模块设置">Module settings</h2>
-      <div class="line"><button id="close" aria-label="Close" data-label-zh="关闭" autofocus></button></div>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <header class="line">
+      <h2 id="settings-title" data-zh="画布设置">Canvas Settings</h2>
+      <button id="close" type="button" aria-label="Close" data-label-zh="关闭" autofocus></button>
+    </header>
+    <div id="settings-body">
+      <section>
+        <h3 data-zh="项目与进入视角">Project &amp; Entry</h3>
+        <label for="setting-project-expansion" data-zh="进入项目时">On project entry</label>
+        <select id="setting-project-expansion">
+          <option value="latest" data-zh="仅展开最新/进行中 1 个任务">Expand latest / active 1 task</option>
+          <option value="none" data-zh="全部收起">Collapse all</option>
+          <option value="remember" data-zh="记住上次展开状态">Remember last expanded state</option>
+        </select>
+        <label for="setting-entry-camera" data-zh="初始视角">Starting view</label>
+        <select id="setting-entry-camera">
+          <option value="latest" data-zh="聚焦最新节点 (100%)">Focus latest node (100%)</option>
+          <option value="fit" data-zh="适配全图 (Fit)">Fit full map (Fit)</option>
+        </select>
+      </section>
+      <section>
+        <h3 data-zh="历史视图与控件">History &amp; Controls</h3>
+        <label for="setting-history-view" data-zh="默认历史视图">Default history view</label>
+        <select id="setting-history-view">
+          <option value="compact" data-zh="默认精简">Compact by default</option>
+          <option value="full" data-zh="默认完整">Full by default</option>
+          <option value="remember" data-zh="记住上次选择">Remember last choice</option>
+        </select>
+        <label for="setting-density-control" data-zh="精简 / 完整切换">Compact / Full controls</label>
+        <select id="setting-density-control">
+          <option value="global" data-zh="全局统一（右下角固定栏）">Global unified (bottom-right bar)</option>
+          <option value="per-task" data-zh="各展开任务框吸顶条独立切换">Per-expanded-task sticky header</option>
+        </select>
+        <label for="setting-minimap-mode" data-zh="小地图">Minimap</label>
+        <select id="setting-minimap-mode">
+          <option value="auto" data-zh="自动（宽屏显示）">Auto (wide screens)</option>
+          <option value="always" data-zh="始终显示">Always show</option>
+          <option value="hidden" data-zh="默认隐藏">Hidden by default</option>
+        </select>
+      </section>
+      <section>
+        <h3 data-zh="侧边栏">Sidebar</h3>
+        <label for="setting-featured-limit" data-zh="精选数量上限">Featured limit</label>
+        <select id="setting-featured-limit"></select>
+        <div class="line selection">
+          <span id="setting-featured-status" role="status" class="muted"></span>
+          <button id="setting-featured-auto" type="button" data-zh="恢复自动精选">Restore automatic selection</button>
+        </div>
+      </section>
+      <section>
+        <h3 data-zh="顶部模块与历史辅助">Top Modules &amp; Historical Assistance</h3>
+        <div id="preferences"></div>
+        <label class="line reminder-option">
+          <input id="setting-show-reminders" type="checkbox" checked>
+          <span data-zh="在问题视图中显示同项目历史失败方案">Show same-project past failed approaches in Problems view</span>
+        </label>
+      </section>
     </div>
-    <p class="muted" data-zh="调整模块的显示和顺序，仅对当前浏览器生效。">Choose which modules to show and in what order in this browser.</p>
-    <div id="preferences"></div>
-    <div class="line"><button id="reset" data-zh="恢复默认">Restore defaults</button><button class="primary" id="apply" data-zh="完成">Done</button></div>
+    <footer class="line">
+      <button id="reset" type="button" data-zh="恢复全部默认">Restore all defaults</button>
+      <button id="cancel" type="button" data-zh="取消">Cancel</button>
+      <button id="apply" type="button" class="primary" data-zh="完成">Done</button>
+    </footer>
   </dialog>
 </body>
 </html>
