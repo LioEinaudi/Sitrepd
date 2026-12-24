@@ -301,8 +301,9 @@ class ProjectMotion {
       const outside = (a: Box, b: Box) => area &&
         (Math.max(a.y + a.height, b.y + b.height) < area.y || Math.min(a.y, b.y) > area.y + area.height);
       for (const [id, box] of pose.tiles) {
-        if (area && !this.groups.has(id) && outside(from.tiles.get(id) ?? box, target.tiles.get(id)!)) continue;
         const shell = this.shells.get(id)!;
+        // Polls may add a card mid-animation. Position it before culling it.
+        if (area && !this.groups.has(id) && outside(from.tiles.get(id) ?? box, target.tiles.get(id)!) && shell.style.top) continue;
         const { x, y, width, height } = box;
         Object.assign(shell.style, { left: x + 'px', top: y + 'px', width: width + 'px', height: height + 'px' });
         const slot = pose.slots.get(id);
@@ -931,7 +932,10 @@ export class TreeCanvas {
     const stamp = JSON.stringify([compact, options.compactMode, options.focusedId, options.spotlight,
       options.visibleNodeKinds && [...options.visibleNodeKinds]]);
     if (!view.dirty && view.stamp === stamp) return;
+    // Only this fold uses the previous tile coordinates. Subsequent filter,
+    // density and viewport changes start from their own scene bounds.
     const anchor = view.foldAnchor;
+    view.foldAnchor = undefined;
     view.projection = projectTree(view.tree, { ...options, foldedBranchIds: view.folded });
     view.live.remember(view.projection);
     view.scene = view.projection.items.length ? layoutTree(view.projection, undefined, compact, anchor) :
@@ -1089,7 +1093,8 @@ export class TreeCanvas {
     this.headerArea = undefined;
     const from = motion.pose?.bounds;
     if (from && animate) {
-      this.sizeEdges({ ...bounds, width: Math.max(from.width, bounds.width), height: Math.max(from.height, bounds.height) });
+      // Composed and interpolated maps share the same (0, 0) origin.
+      this.sizeEdges({ x: 0, y: 0, width: Math.max(from.width, bounds.width), height: Math.max(from.height, bounds.height) });
       this.bounds = bounds;
     }
     motion.present(layout, compact, animate && !this.camera.reducedMotion, this.camera,
@@ -1247,8 +1252,10 @@ export class TreeCanvas {
         if (right <= x || bottom <= y || left >= end || top >= base) return [box];
         const mid = Math.max(y, top), span = Math.min(base, bottom) - mid;
         return [
-          { x, y, width, height: top - y }, { x, y: bottom, width, height: base - bottom },
-          { x, y: mid, width: left - x, height: span }, { x: right, y: mid, width: end - right, height: span },
+          { x, y, width, height: top - y },
+          { x, y: bottom, width, height: base - bottom },
+          { x, y: mid, width: left - x, height: span },
+          { x: right, y: mid, width: end - right, height: span },
         ].filter(r => r.width > 0 && r.height > 0);
       });
     }

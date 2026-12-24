@@ -13,7 +13,7 @@ import { bearer, executable, launch as launchService } from './backend.js';
 import { buildTree } from '../web/tree.js';
 import { layoutTree } from '../web/layout.js';
 import { composeProject, layoutProject } from '../web/project.js';
-import type { ReportEvent } from '../web/types.js';
+import type { ReportEvent, TaskSummary } from '../web/types.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
 const sample = fixture('demo/fusion.ndjson');
@@ -2359,6 +2359,15 @@ test('project controls preserve latest, fit and manual views including a partial
       await stableFold(page, toggle);
       await stableFold(page, toggle);
     }
+    if (view === 'latest') {
+      await typeButton(page).click();
+      await typeOption(page, 'start').uncheck();
+      const frame = await box(page.locator('.task-frames .stage-frame').first());
+      approx(frame.x - (await box(projectSlot(page, owner))).x, 32 * held.zoom);
+      await typeOption(page, 'start').check();
+      await escape(page);
+      assert.deepEqual(await camera(page), held);
+    }
     for (const density of ['global', 'per-task']) {
       if (density === 'per-task') await applyCanvasOptions(page, { 'density-control': density });
       const group = page.locator(density === 'global' ? '#view-mode' : '.slot-density');
@@ -2515,9 +2524,23 @@ test('a reversing project collapse accepts a new detail and live delta at the pr
   await page.clock.runFor(64);
   const reversing = await width();
   assert.ok(partial < reversing && reversing < full);
+  // Insert a new offscreen row while the large-map animation is culling DOM writes.
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    const index = await response.json();
+    const last = index.tasks.find((task: TaskSummary) => task.task_id === 'later');
+    for (let i = 1; i <= 200; i++) {
+      const started_at = new Date(Date.parse(last.started_at) + i * 1000).toISOString();
+      index.tasks.push({ ...last, task_id: 'added-' + i, started_at, parent_task: i === 1 ? 'later' : 'added-' + (i - 1) });
+    }
+    await route.fulfill({ response, json: index });
+  });
   await submit(...events.slice(8, 11));
   await page.evaluate(() => dispatchEvent(new Event('online')));
   await node(page, 'e11').waitFor();
+  const added = projectCard(page, 'added-200');
+  await added.waitFor({ state: 'attached' });
+  assert.ok(await added.evaluate((el: HTMLElement) => parseFloat(el.style.top) > innerHeight));
   assert.equal(await width(), reversing);
   assert.equal(await active.count(), 1);
   await page.clock.runFor(80);
