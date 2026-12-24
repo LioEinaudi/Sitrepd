@@ -294,6 +294,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let dir = &tmp.path().canonicalize()?.join("data");
         auth::prepare_dir(dir)?;
+        outbox::prepare_rollover(dir)?;
         let mut store = Store::open(&dir.join("sitrepd.sqlite"), true)?;
         let database = outbox::database_id(dir)?;
         store.report(
