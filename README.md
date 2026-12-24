@@ -55,7 +55,7 @@ Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and
 
 - **Three-level visual history** — Zoom from the **L1 Project Task Map** (linked tasks) into the **L2 Execution Canvas** (stages, branches, merges) and open the **L3 Node Inspector** for details, self-reported file paths, and verification evidence.
 - **[Canvas Settings](docs/canvas.md#canvas-settings)** — Choose how projects open, adjust the history view and minimap, or restore all eight browser preferences to their defaults. Press `?` for a quick guide to the controls.
-- **[Featured and All](docs/canvas.md#featured-and-all)** — Pin projects and standalone tasks in the sidebar, set the Featured limit from 1 to 20, and search across all tasks.
+- **[Featured and All](docs/canvas.md#featured-and-all)** — Choose parent projects directly in **Featured** or let activity determine the list. Find standalone tasks in **All** or search.
 - **[Read-only timeline replay](docs/canvas.md#timeline-replay)** — Step through agent reports in server sequence order or play them back using recorded receipt times.
 - **Decision & dead-end tracking** — Branch competing approaches from a `problem` node. Discarded paths remain visible as `dropped`; verified fixes close the issue with `resolve` and re-test `evidence`.
 - **Cross-session handoff** — `sitrepd resume --compact` and MCP `get_handoff` prioritize blockers, decisions, verified fixes and next steps within 14,000 UTF-16 code units.
@@ -142,7 +142,7 @@ npm ci && npm run build:web && cargo build --release --locked --manifest-path ru
 
 The compiled binary is written to `rust/target/release/sitrepd` (`sitrepd.exe` on Windows).
 
-The scripts install to `~/.local/bin` on macOS and Linux or `%LOCALAPPDATA%\sitrepd\bin` on Windows by default. If your shell cannot find `sitrepd`, add the install directory to `PATH`.
+If your shell cannot find `sitrepd`, run the `export PATH` command printed by the macOS or Linux installer. On Windows, add the default installation directory `%LOCALAPPDATA%\sitrepd\bin` to `PATH`.
 
 You can also download archives manually from [Releases](https://github.com/LioEinaudi/Sitrepd/releases) or [build from source](CONTRIBUTING.md#build-and-run-locally).
 

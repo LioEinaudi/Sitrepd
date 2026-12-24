@@ -42,7 +42,7 @@ Open **Canvas Settings** from the top right. **Done** saves your edits in this b
 | Default history view | Start in **Compact** by default, choose **Full**, or **Remember last choice** across live views. Only explicit live switches update this choice. | New live views, including new tasks with individual controls |
 | Compact / Full controls | Use the shared bottom-right bar by default or switch each expanded task independently from its header. | Immediately on the project map |
 | Minimap | **Auto** shows the map at widths of 640 px and up. Choose **Always show** or **Hidden by default**. | Immediately. The map button overrides this temporarily. |
-| Featured limit | Show 1–20 items, initially 5. **Restore automatic selection** clears pins and keeps the limit. | On **Done**. Edits in the sidebar apply immediately. |
+| Automatic project limit | Choose a limit of 1–20 parent projects (default 5). Manual selections ignore this limit. | Choose **Done** to save or **Cancel** to discard edits. Sidebar edits apply immediately. |
 | Top modules | Show, hide or reorder **Problems**, **Decisions** and **Q&A**. The first two are visible by default. | Immediately |
 | Same-project past failed approaches | On by default. Turning it off clears reminders and stops pending and future reminder requests. | Turning it back on fetches once if **Problems** or a problem inspector is open on a live project task. |
 
@@ -56,15 +56,17 @@ For the **Quick guide**, click `?` at the top right or **Sitrepd** at the bottom
 
 ## Featured and All
 
-Press `Ctrl+B` or `⌘B` to open **Projects & tasks**. **Featured** initially shows up to five items. Each project counts once, including all its tasks. Each standalone task also counts once. Automatic selection gives priority to waiting tasks, then running tasks, then finished tasks. Recent updates break ties. A project takes the rank of its highest-priority task.
+Press `Ctrl+B` or `⌘B` to open **Projects & tasks**. In **Featured**, open **Choose projects** to see every parent project and its task count. Tasks with the same nonempty project name belong together, regardless of parent task links. Spaces and letter case matter. Standalone tasks appear only in **All** and matching searches.
 
-In **All**, set **Featured limit** from 1 to 20. Pin a project or standalone task in **All** or in search results to switch to manual selection. Only pinned items appear in **Featured**, with the newest pins taking priority. Raising the limit brings back pins marked **Over limit**. Temporarily unavailable items keep their pins without taking up space.
+By default, **Featured** shows up to five projects. Set **Auto limit** from 1 to 20. Each project takes the rank of its highest-priority task. Waiting tasks come first, then running tasks, then finished tasks. Recent updates break ties. **Auto** marks the projects chosen automatically.
 
-Unpin directly in **Featured**. Removing the last pin leaves the list empty. **Restore automatic selection** clears your pins and keeps your limit.
+Check a project to start a manual list with that project. Changes take effect immediately. With **Auto limit** set to 1, checking three projects shows all three, most recently selected first. A missing project keeps its place when it returns. Unchecking the last project leaves the list empty. **Restore automatic selection** clears your choices and keeps the limit.
 
-Search covers all project names, task IDs, goals and actors. Clear the search to return to your view. If the open project or task is outside **Featured**, choose **Show current in All** to locate it without moving the canvas.
+The pin buttons in **All** and search results edit the same list. Use the arrow to expand a project's tasks or its title to open the project map. Search matches project names, task IDs, goals and actors without filtering the picker. Clear the search to return to your view. **Show current in All** locates the open project or task without moving the canvas.
 
-The `sitrepd:featured-trees` entry in `localStorage` holds only the version, limit and SHA-256 fingerprints of pins. The browser includes each standalone task’s start time when computing its fingerprint so a reused ID won’t inherit a pin. Preferences sync across same-origin tabs. If saving fails, changes apply only to the current page.
+The browser saves `v`, `maxTrees` and `pins` under `sitrepd:featured-trees` in `localStorage`. Automatic selection uses `null`. Manual selection stores up to 1,024 SHA-256 project fingerprints. This entry contains no plaintext project names, task IDs or goals. Same-origin tabs sync changes. Editing only the limit in **Canvas Settings** preserves project choices from other tabs.
+
+Older mixed lists keep only project pins. A list containing only task pins switches to automatic selection with the saved limit. An explicit `[]` stays empty. Invalid records use the defaults. Reading a record leaves it untouched. If saving fails, changes apply only to the current page.
 
 ## Compact and Full Views
 
