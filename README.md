@@ -34,7 +34,7 @@ A local-first execution canvas and structured handoff CLI for Claude Code, Codex
 </picture>
 
 <p align="center">
-  <em><strong>L1 · Project Task Map</strong> — Track how chained tasks and cancelled experiments fit into a larger project. Click a card to zoom into its Execution Canvas.</em>
+  <em><strong>L1 · Project Task Map</strong> — Choose <strong>Expand ▾</strong> on several cards to compare their histories below the map. Use <strong>Collapse ▴</strong> to hide a history or <strong>Focus ↗</strong> to open that task’s Execution Canvas.</em>
 </p>
 
 ## Why Sitrepd?
@@ -155,7 +155,7 @@ When you see `Replayed all 24 demo reports.`, open the URL printed by the server
 
 The Help Center Migration demo opens at 100% zoom on the most recently updated task. To explore the migration history, try these three actions.
 
-1. **Open `docs-move`**. Choose **Fit** on the L1 Project Task Map to find the card. Its Execution Canvas opens at 100% on `#15`.
+1. **Open `docs-move`**. Choose **Fit** on the L1 Project Task Map to find the card, then **Focus ↗**. Its Execution Canvas opens at 100% on `#15`.
 2. **Choose Link repair** or **Fit** and click `#3` (`36 old URLs return 404`) to compare the discarded title-matching branch (`#5`, `dropped`) against the adopted article-ID fix (`#7`).
 3. **Choose Fit** and click `#8` (`Run checks in parallel`) to see `Links` (`#10`) and `Images` (`#12`) merge into `#15` while `Search` (`#14`) stops as `dropped`. Fold and expand branches with the pill on `#3` or `#8`, or click the top-left breadcrumb to return to L1.
 

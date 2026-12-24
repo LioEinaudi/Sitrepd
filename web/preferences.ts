@@ -1,6 +1,7 @@
 import { bindShell, t } from './i18n.js';
 import { NODE_KINDS, type NodeKind } from './projection.js';
 import { registry } from './registry.js';
+import { sha256Base64Url } from './sidebar.js';
 import { button, el, icon, type Detail, type Summary } from './ui.js';
 
 const fallback = new Map<string, string>();
@@ -25,6 +26,81 @@ function save(key: string, value: string) {
     fallback.set(key, value);
     document.getElementById('storage')!.hidden = false;
   }
+}
+
+const canvasKey = 'sitrepd:canvas-settings';
+const expandedKey = 'sitrepd:project-expanded';
+const expansionLimit = 32;
+export type CanvasSettings = {
+  v: 1;
+  projectExpansion: 'latest' | 'none' | 'remember';
+  densityControl: 'global' | 'per-task';
+  entryCamera: 'latest' | 'fit';
+};
+
+export function parseCanvasSettings(raw: string | null): CanvasSettings {
+  const settings: CanvasSettings = { v: 1, projectExpansion: 'latest', densityControl: 'global', entryCamera: 'latest' };
+  try {
+    const value = JSON.parse(raw ?? 'null');
+    if (value?.v !== 1 || Object.keys(value).some(key => !Object.hasOwn(settings, key))) return settings;
+    if (value.projectExpansion === 'none' || value.projectExpansion === 'remember')
+      settings.projectExpansion = value.projectExpansion;
+    if (value.densityControl === 'per-task') settings.densityControl = value.densityControl;
+    if (value.entryCamera === 'fit') settings.entryCamera = value.entryCamera;
+  } catch { /* Malformed preferences use the defaults. */ }
+  return settings;
+}
+
+export function projectFingerprint(project: string) {
+  return 'p:' + sha256Base64Url(project);
+}
+
+export function slotFingerprint(project: string, id: string, started: string) {
+  return 'e:' + sha256Base64Url(project + '\0' + id + '\0' + started);
+}
+
+export function parseExpandedProjects(raw: string | null): Map<string, string[]> {
+  try {
+    const value = JSON.parse(raw ?? 'null');
+    if (value?.v === 1 && Object.keys(value).length === 2 &&
+        value.projects && typeof value.projects === 'object' && !Array.isArray(value.projects)) {
+      const entries = Object.entries<string[]>(value.projects);
+      if (entries.length <= expansionLimit && entries.every(([key, slots]) =>
+        /^p:[A-Za-z0-9_-]{43}$/.test(key) && Array.isArray(slots) && slots.length <= expansionLimit &&
+        slots.every(fp => typeof fp === 'string' && /^e:[A-Za-z0-9_-]{43}$/.test(fp)) &&
+        new Set(slots).size === slots.length)) return new Map(entries);
+    }
+  } catch { /* Never copy unvalidated data into a new preference. */ }
+  return new Map();
+}
+
+export function setupCanvasSettings(update: (expansionChanged: boolean) => void) {
+  let settings = parseCanvasSettings(get(canvasKey));
+  window.addEventListener('storage', event => {
+    if (event.key && event.key !== canvasKey && event.key !== expandedKey) return;
+    if (event.key !== expandedKey) settings = parseCanvasSettings(get(canvasKey, true));
+    if (event.key !== canvasKey) get(expandedKey, true);
+    update(event.key !== canvasKey);
+  });
+  return {
+    get settings() { return settings; },
+    set(change: Partial<Omit<CanvasSettings, 'v'>>) {
+      settings = parseCanvasSettings(JSON.stringify({ ...parseCanvasSettings(get(canvasKey)), ...change }));
+      save(canvasKey, JSON.stringify(settings));
+      update(false);
+    },
+    expanded(project: string) {
+      return parseExpandedProjects(get(expandedKey)).get(projectFingerprint(project));
+    },
+    remember(project: string, rows: readonly Summary[]) {
+      const projects = parseExpandedProjects(get(expandedKey));
+      const key = projectFingerprint(project);
+      const slots = rows.slice(-expansionLimit).map(row => slotFingerprint(project, row.task_id, row.started_at));
+      projects.delete(key);
+      projects.set(key, slots);
+      save(expandedKey, JSON.stringify({ v: 1, projects: Object.fromEntries([...projects].slice(-expansionLimit)) }));
+    },
+  };
 }
 
 const featuredKey = 'sitrepd:featured-trees';
@@ -170,15 +246,20 @@ export function setupTheme() {
 type Identity = Pick<Summary, 'task_id' | 'started_at'>;
 
 function cursor(task: Identity) {
-  return `sitrepd:seen:${task.started_at}:${task.task_id}`;
+  return 'sitrepd:seen:' + sha256Base64Url(task.task_id + '\0' + task.started_at);
 }
 
-type Cursor = { seq: number; event_id: string; received_at: string; instance: string };
+function opaqueCursor(seq: number, event: string, time: string, instance: string) {
+  return { seq, event: sha256Base64Url(event), time: sha256Base64Url(time), instance: sha256Base64Url(instance) };
+}
 
-function readCursor(task: Identity): Cursor | undefined {
+function readCursor(task: Identity): ReturnType<typeof opaqueCursor> | undefined {
   try {
-    const entry = JSON.parse(get(cursor(task)) ?? 'null');
-    if (Number.isSafeInteger(entry?.seq) && entry.seq > 0) return entry;
+    const raw = get(cursor(task));
+    // Earlier versions used a readable key. Honor existing marks without creating any new ones in that format.
+    const entry = JSON.parse(raw ?? get(`sitrepd:seen:${task.started_at}:${task.task_id}`) ?? 'null');
+    if (Number.isSafeInteger(entry?.seq) && entry.seq > 0)
+      return raw === null ? opaqueCursor(entry.seq, entry.event_id, entry.received_at, entry.instance) : entry;
   } catch { /* Invalid local data must not hide a report. */ }
 }
 
@@ -188,16 +269,17 @@ export function seen(task: Summary | Detail) {
   // A restored backup can reuse the same task and sequence for a different report.
   if ('events' in task) {
     const event = task.events[entry.seq - 1];
-    if (event?.event_id !== entry.event_id || event.received_at !== entry.received_at) return 0;
-  } else if (task.version === entry.seq && task.updated_at !== entry.received_at) return 0;
+    if (!event || sha256Base64Url(event.event_id) !== entry.event || sha256Base64Url(event.received_at) !== entry.time) return 0;
+  } else if (task.version === entry.seq && sha256Base64Url(task.updated_at) !== entry.time) return 0;
   return entry.seq;
 }
 
 export function markRead(shown: Detail) {
   const current = readCursor(shown);
-  if (current?.instance === shown.instance && current.seq >= shown.version) return;
+  if (current && current.instance === sha256Base64Url(shown.instance) &&
+      (current.seq > shown.version || current.seq === shown.version && seen(shown))) return;
   const { seq, event_id, received_at } = shown.last_event;
-  save(cursor(shown), JSON.stringify({ seq, event_id, received_at, instance: shown.instance }));
+  save(cursor(shown), JSON.stringify(opaqueCursor(seq, event_id, received_at, shown.instance)));
 }
 
 export function setupSidebar(beforeOpen: () => void) {

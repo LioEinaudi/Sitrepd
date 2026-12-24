@@ -1,6 +1,6 @@
 import { projectAt, summaryAt, type ReplaySettings, type ReplayState, type Timeline } from './timeline.js';
 import { preciseStamp } from './timing.js';
-import { TreeCanvas } from './canvas.js';
+import { TreeCanvas, type ProjectActions } from './canvas.js';
 import type { DecisionReviews, ReviewMap } from './decision-reviews.js';
 import { paintDecisions } from './decisions.js';
 import { t } from './i18n.js';
@@ -9,6 +9,8 @@ import { NODE_KINDS } from './projection.js';
 import type { Reminders } from './reminders.js';
 import { kindLabel } from './tiles.js';
 import { el, icon, button, statuses, time, type Detail, type Summary } from './ui.js';
+
+export type { ProjectActions };
 
 const byId = (id: string) => document.getElementById(id)!;
 const drawer = byId('sidebar');
@@ -77,6 +79,7 @@ function setupNodeTypes() {
   });
   options.onchange = () => save(selected());
   canvas.showCategory = kind => save(selected().add(kind));
+  canvas.resetKinds = () => save();
   reset.onclick = () => {
     save();
     choices[0].input.focus();
@@ -175,7 +178,7 @@ export function showEmpty(isLoading: boolean) {
   empty.hidden = false;
 }
 
-export function renderProject(tasks: Summary[], open: (id: string) => void) {
+export function renderProject(tasks: Summary[], actions: ProjectActions) {
   entry.hidden = stageEntry.hidden = true;
   const name = tasks[0].project!;
   const stage = byId('canvas-stage');
@@ -189,11 +192,21 @@ export function renderProject(tasks: Summary[], open: (id: string) => void) {
   byId('task-name').replaceChildren(icon('branch'), el('b', '', name), el('span', 'map-label', title + ' · ' + tasks.length));
   const done = tasks.filter(task => task.status === 'done').length;
   taskInfo.replaceChildren(el('b', '', name), el('p', '', t('已完成 ', 'Completed ') + done + ' / ' + tasks.length),
-    el('p', 'muted', t('点击任务进入执行画布，右键或点预览查看摘要。', 'Click a task to open its execution canvas. Right-click or use the eye to preview it.')));
+    el('p', 'muted', t('展开任务查看节点，专注打开进入执行画布。右键或点预览查看摘要。',
+      'Expand tasks to compare nodes. Choose Focus to open one task, or right-click to preview it.')));
+
+  function toggle(id: string) {
+    dismiss();
+    actions.toggle(id);
+  }
 
   function preview(id: string) {
     const task = tasks.find(row => row.task_id === id);
     if (!task) return closePopups();
+    const expanded = actions.slots.has(id);
+    const label = expanded ? t('收起 ▴', 'Collapse ▴') : t('展开 ▾', 'Expand ▾');
+    const expand = button('project-expand', label, () => toggle(id), label);
+    expand.setAttribute('aria-expanded', String(expanded));
     modulePanel.dataset.preview = id;
     modulePanel.hidden = false;
     modulePanel.replaceChildren(
@@ -205,9 +218,10 @@ export function renderProject(tasks: Summary[], open: (id: string) => void) {
       el('p', 'muted', t('未解决 ', 'Open issues ') + task.open_problems + t(' · 已解决 ', ' · Resolved ') + task.closed_problems),
       task.next ? el('p', 'next-step', el('b', '', t('下一步', 'Next')), task.next) : '',
       task.evidence ? el('p', 'evidence', task.evidence) : '',
-      button('primary', t('进入画布', 'Open canvas'), () => open(id), t('进入画布', 'Open canvas'), icon('next')));
+      el('div', 'line preview-actions', expand,
+        button('primary', t('进入画布', 'Focus ↗'), () => actions.open(id), t('进入画布', 'Focus ↗'))));
   }
-  canvas.showProject(tasks, open, id => {
+  canvas.showProject(tasks, { ...actions, toggle }, id => {
     dismiss();
     preview(id);
   });
@@ -498,7 +512,7 @@ export function setupBoard(update: () => void, toProject: () => void, start: (cu
     cameraLabels();
     focusLabels();
     nodeTypes();
-    if (map) return; // The project map is rendered from the list without fetching details.
+    if (map) return;
     if (task) liveLabels(task, seen(task));
     else emptyLabels();
     canvas.relocalize();

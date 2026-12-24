@@ -2,10 +2,22 @@ import type { Box } from './layout.js';
 
 export type View = { x: number; y: number; zoom: number };
 type Point = { x: number; y: number };
-const limit = (zoom: number) => Math.min(2.2, Math.max(0.22, zoom));
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
 export class Camera {
+  private floor = .22;
+  private limit(zoom: number, current = this.floor) {
+    // A collapse may raise the floor above a manually preserved zoom.
+    return Math.min(2.2, Math.max(Math.min(current, this.floor), zoom));
+  }
+
+  setCompositeFit(scale?: number) {
+    this.floor = scale === undefined ? .22 : Math.min(.22, Math.max(.05, scale));
+  }
+
+  get current() { return this.view; }
+  get reducedMotion() { return this.reduced.matches; }
+
   private view: View = { x: 0, y: 0, zoom: 1 };
   private frame = 0;
   private target?: View;
@@ -23,7 +35,7 @@ export class Camera {
       this.zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * unit * (event.ctrlKey ? .009 : .0018)));
     }, { passive: false });
     this.stage.ondblclick = event => {
-      if (!(event.target as Element).closest('.node, .cluster, .project-node')) fit();
+      if (!(event.target as Element).closest('.node, .cluster, .project-node, #project-headers, .project-slot-action')) fit();
     };
     this.gestures(blank);
     const step = (factor: number) => this.zoomAt(innerWidth / 2, innerHeight / 2, factor);
@@ -57,7 +69,7 @@ export class Camera {
   }
 
   // Follow only at the edge of the safe area. Never change the reader's zoom.
-  ensureVisible(box: Box, viewport: Box, center = false) {
+  ensureVisible(box: Box, viewport: Box, center = false, animate = false) {
     const { x, y, zoom } = this.view;
     function adjust(start: number, length: number, min: number, span: number) {
       const margin = Math.min(56, span * .12);
@@ -67,7 +79,7 @@ export class Camera {
     const dx = adjust(x + box.x * zoom, box.width * zoom, viewport.x, viewport.width);
     const dy = adjust(y + box.y * zoom, box.height * zoom, viewport.y, viewport.height);
     this.stop();
-    if (dx || dy) this.flyTo(x + dx, y + dy, zoom, false);
+    if (dx || dy) this.flyTo(x + dx, y + dy, zoom, animate);
   }
 
   stop() {
@@ -83,7 +95,8 @@ export class Camera {
 
   flyTo(x: number, y: number, zoom: number, animate = true) {
     this.stop();
-    const next = { x, y, zoom: limit(zoom) };
+    // Panning can outlive the composite layout that set the current zoom.
+    const next = { x, y, zoom };
     if (!animate || this.reduced.matches) return this.paint(next);
     const start = performance.now();
     const prev = this.view;
@@ -107,12 +120,12 @@ export class Camera {
   }
 
   fit(box: Box, viewport: Box, maxZoom: number, animate = true, entryScale?: number) {
-    const zoom = limit(Math.min(viewport.width / box.width, viewport.height / box.height, maxZoom));
+    const zoom = this.limit(Math.min(viewport.width / box.width, viewport.height / box.height, maxZoom));
     const move = (z: number, smooth: boolean) => this.flyTo(
       viewport.x + viewport.width / 2 - (box.x + box.width / 2) * z,
       viewport.y + viewport.height / 2 - (box.y + box.height / 2) * z, z, smooth);
     // On level changes the new scene has its own origin and dimensions.
-    if (entryScale && !this.reduced.matches) move(limit(zoom * entryScale), false);
+    if (entryScale && !this.reduced.matches) move(this.limit(zoom * entryScale), false);
     move(zoom, animate);
   }
 
@@ -122,7 +135,7 @@ export class Camera {
       const y = viewport.y + Math.max(0, (viewport.height - box.height * z) / 2) - box.y * z;
       this.flyTo(x, y, z, smooth);
     };
-    if (animate && entryScale && !this.reduced.matches) move(limit(entryScale), false);
+    if (animate && entryScale && !this.reduced.matches) move(this.limit(entryScale), false);
     move(1, animate);
   }
 
@@ -135,7 +148,7 @@ export class Camera {
   private zoomAt(x: number, y: number, factor: number) {
     this.manual();
     const view = this.target ?? this.view;
-    const zoom = limit(view.zoom * factor);
+    const zoom = this.limit(view.zoom * factor, view.zoom);
     const ratio = zoom / view.zoom;
     this.flyTo(x - (x - view.x) * ratio, y - (y - view.y) * ratio, zoom);
   }
@@ -148,6 +161,7 @@ export class Camera {
     stage.onpointerdown = e => {
       if (e.button !== 0) return;
       suppressClick = false;
+      if ((e.target as Element).closest('#project-headers, .project-slot-action')) return;
       const target = (e.target as Element).closest('button') ?? stage;
       target.setPointerCapture(e.pointerId);
       points.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -165,7 +179,7 @@ export class Camera {
       const other = [...points.values()].find(p => p !== start);
       if (other) {
         // Pin the other fingertip while the moving pointer changes scale.
-        const z = limit(zoom * distance(other, now) / Math.max(1, distance(other, start)));
+        const z = this.limit(zoom * distance(other, now) / Math.max(1, distance(other, start)), zoom);
         this.paint({ x: other.x - (other.x - x) * z / zoom, y: other.y - (other.y - y) * z / zoom, zoom: z });
       } else this.paint({ x: x + now.x - start.x, y: y + now.y - start.y, zoom });
       points.set(e.pointerId, now);

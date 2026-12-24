@@ -2,6 +2,10 @@
 
 # Sitrepd 画布与服务验证记录
 
+## 在项目任务树中展开执行历史
+
+[项目布局](../../tests/project-layout.test.ts)和[任务展开](../../tests/project-slots.test.ts)的 13 项测试覆盖卡片位置、连线绕行、负坐标边界、操作栏定位和偏好存储。[浏览器测试](../../tests/browser.ts)核对默认视图只请求一个任务的详情、纯摘要视图不请求详情，还覆盖慢请求、版本回退、不同任务使用相同事件 ID、记住全部收起状态、锁定清理，以及 1440 px 和 320 px 视口下的操作栏交互。
+
 ## Sitrepd v0.4.0 验证
 
 2026-12-19 在 Windows x64 本机验证 v0.4.0 时，`cargo fmt` 与严格全目标 Clippy 通过，`npm test` 通过 56 项 Rust 单元测试、3 项生命周期测试与 178 项 Node 测试，`npm run test:browser` 通过全部 34 项浏览器测试，`node benchmarks/scripts/bench.mjs --smoke` 通过。下文保留的 [v0.3.1](#sitrepd-v031-验证)、[v0.3.0](#sitrepd-v030-验证) 与 Phase 3 数据仅作历史记录。
