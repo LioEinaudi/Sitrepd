@@ -54,13 +54,14 @@ Sitrepd ships as a single native Rust binary with an embedded web UI. Agents and
 ## Key Features
 
 - **Three-level visual history** — Zoom from the **L1 Project Task Map** (linked tasks) into the **L2 Execution Canvas** (stages, branches, merges) and open the **L3 Node Inspector** for details, self-reported file paths, and verification evidence.
+- **[Canvas Settings](docs/canvas.md#canvas-settings)** — Choose how projects open, adjust the history view and minimap, or restore all eight browser preferences to their defaults. Press `?` for a quick guide to the controls.
 - **[Featured and All](docs/canvas.md#featured-and-all)** — Pin projects and standalone tasks in the sidebar, set the Featured limit from 1 to 20, and search across all tasks.
 - **[Read-only timeline replay](docs/canvas.md#timeline-replay)** — Step through agent reports in server sequence order or play them back using recorded receipt times.
 - **Decision & dead-end tracking** — Branch competing approaches from a `problem` node. Discarded paths remain visible as `dropped`; verified fixes close the issue with `resolve` and re-test `evidence`.
 - **Cross-session handoff** — `sitrepd resume --compact` and MCP `get_handoff` prioritize blockers, decisions, verified fixes and next steps within 14,000 UTF-16 code units.
 - **[Project reminders](docs/tui.md)** — Check up to three approaches dropped in other tasks in the same project before retrying them. Look in compact handoffs, the live canvas or `sitrepd tui`.
 - **[Decision reviews](docs/cli.md#decision-reviews)** — Check which earlier decisions deserve another look after later reports. Find them in compact handoffs, the terminal or the live canvas.
-- **Detailed reports and a compact view** — Record meaningful choices, change batches, diagnostic findings and test results separately. L2 opens in **Compact**. Expand **+N details** in place or filter the live canvas and replay by [node type](docs/canvas.md#node-types). Choose **Full** and **Reset All** to see every report.
+- **Detailed reports and a compact view** — Record meaningful choices, change batches, diagnostic findings and test results separately. L2 opens in **Compact** by default. Expand **+N details** in place or filter the live canvas and replay by [node type](docs/canvas.md#node-types). Choose **Full** and **Reset All** to see every report.
 - **Parallel agents** — Pin the task with `--task` and pair `--subagent` with `--parent` to link each branch to the dispatch. The main agent summarizes the adopted results.
 - **Strictly agent-reported events** — Records only explicit structured events under a strict v1 schema over CLI or MCP stdio. No hidden background watchers or inferred status.
 - **Local-first by design** — Binds exclusively to `127.0.0.1`, stores events in local SQLite (`WAL` + `FULL` sync), authenticates writes with a local `report.token`, keeps the browser strictly read-only, and sends zero telemetry.

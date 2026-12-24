@@ -2,6 +2,22 @@
 
 # Sitrepd 画布与服务验证记录
 
+## 画布设置与功能说明
+
+[画布设置测试](../../tests/canvas-settings.test.ts)与[任务展开测试](../../tests/project-slots.test.ts)覆盖偏好迁移、记录校验、存储删除失败、跨标签页合并与小地图显示模式。
+
+[浏览器测试](../../tests/browser.ts)检查弹窗编辑、重置范围、实时历史与回放隔离、初始视角、键盘焦点、提醒请求的中止与次数、锁定清理和双语说明。中英文布局测试同时显示五个按钮、三个模块和决策复核警告，视口宽度从 320 px（320 × 568）到 2000 px。
+
+在仓库根目录运行完整测试。
+
+```sh
+npm test
+npm run test:browser
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
+node benchmarks/scripts/bench.mjs --smoke
+```
+
 ## 在项目任务树中展开执行历史
 
 [项目布局](../../tests/project-layout.test.ts)和[任务展开](../../tests/project-slots.test.ts)的 13 项测试覆盖卡片位置、连线绕行、负坐标边界、操作栏定位和偏好存储。[浏览器测试](../../tests/browser.ts)核对默认视图只请求一个任务的详情、纯摘要视图不请求详情，还覆盖慢请求、版本回退、不同任务使用相同事件 ID、记住全部收起状态、锁定清理，以及 1440 px 和 320 px 视口下的操作栏交互。
