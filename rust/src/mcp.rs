@@ -60,7 +60,10 @@ impl ServerHandler for Adapter {
                         for k in ["task_id", "event_id", "base_version"] {
                             error[k] = e[k].clone();
                         }
-                        return Ok(failure(json!({"error":error}), None));
+                        let verified_id = e["task_id"]
+                            .as_str()
+                            .filter(|id| crate::security::request_task_id(id));
+                        return Ok(failure(json!({"error":error}), verified_id));
                     }
                 },
                 Err(e) => Err(e),

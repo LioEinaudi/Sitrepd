@@ -323,6 +323,34 @@ test('workspace privacy applies to both clients, while no-bind ignores pointers 
   } finally { await client.close(); }
 });
 
+test('MCP preserves late report errors after rolling over a task created with a request ID', async t => {
+  const { cwd, endpoint, opts, pins, http } = await fixture(t);
+  await mkdir(join(cwd, '.sitrepd'));
+  await writeFile(join(cwd, '.sitrepd/config.json'), JSON.stringify({ v: 1, enabled: true, project: 'App' }));
+  const { client, call } = await adapter(opts, endpoint);
+  try {
+    const begun = await call({ workspace: cwd, actor: 'lead', goal: 'Export', next: 'Verify',
+      request_id: 'create-export' }, undefined, 'begin_task');
+    const { task_id } = begun;
+    assert.match(task_id, /^begin-[0-9a-f]{64}$/);
+    const rollover = { ...pins, task_id, workspace: cwd, expect_database: begun.database_id };
+    const result = await call(rollover);
+    assert.equal(result.finish.task_id, task_id);
+    const base_version = result.finish.version;
+    const update = { task_id, actor: 'lead', type: 'progress', text: 'Late check', next: 'Review' };
+    const event_id = 'late-report';
+    const event = { ...update, v: 1, event_id, base_version };
+    const { error } = await call(event, 'TASK_ENDED', 'report_event');
+    assert.partialDeepStrictEqual(error, { status: 409, task_id, event_id, base_version });
+    assert.equal((await call(update, 'TASK_ENDED', 'report_update')).error.status, 409);
+    const changed = await call({ ...rollover, summary: 'Different result' }, 'REQUEST_ID_CONFLICT');
+    assert.equal(changed.error.status, 409);
+    const late = await call({ ...rollover, request_id: 'another', base_version, no_bind: true }, 'TASK_ENDED');
+    assert.equal(late.error.status, 409);
+    assert.equal((await http.get(task_id)).version, base_version);
+  } finally { await client.close(); }
+});
+
 test('port reuse and replacing the pinned database produce distinct failures', async t => {
   const { api, cli, cwd, dataDir, db, endpoint, http, opts, pins, restart, stop, unbound } = await fixture(t);
   await http.report(open(source));
