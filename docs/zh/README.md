@@ -55,7 +55,7 @@ Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面。开发者与 
 
 - **三层可视化执行历史** — 从 **L1 项目任务树**（多任务关联）下钻到 **L2 任务执行画布**（阶段、分叉与合流），点击节点进入 **L3 节点详情** 查看背景描述、自报路径和复测依据。
 - **[画布设置](./canvas.md#画布设置)** — 在浏览器中调整项目展开方式、历史视图和小地图，也可以一次恢复全部八项默认设置。按 `?` 查看功能与按键说明。
-- **[精选与全部](./canvas.md#精选与全部)** — 在侧栏固定项目和独立任务，将精选数量上限设为 1 至 20，随时搜索全部任务。
+- **[精选与全部](./canvas.md#精选与全部)** — 在「精选」中直接勾选父项目，或按活跃度自动精选。独立任务可在「全部」或搜索结果中找到。
 - **[执行过程时间轴回放](./canvas.md#执行过程时间轴回放)** — 在只读画布上按服务端序号逐条查看 Agent 汇报，或按实际接收间隔播放。
 - **决策与失败路线留痕** — 从任意 `problem` 节点分叉对比多个方案。证伪的路径以 `dropped` 停留在原处；验证通过的修复通过 `resolve` 附复测 `evidence` 关闭原问题。
 - **跨会话交接** — `sitrepd resume --compact` 与 MCP `get_handoff` 在 14,000 个 UTF-16 码元内优先保留阻塞、决策、修复证据与下一步。
@@ -142,7 +142,7 @@ npm ci && npm run build:web && cargo build --release --locked --manifest-path ru
 
 编译产物位于 `rust/target/release/sitrepd`（Windows 为 `sitrepd.exe`）。
 
-安装脚本在 macOS 和 Linux 上默认写入 `~/.local/bin`，在 Windows 上默认写入 `%LOCALAPPDATA%\sitrepd\bin`。如果终端找不到 `sitrepd`，请将安装目录加入 `PATH`。
+如果终端找不到 `sitrepd`，请在 macOS 或 Linux 上运行安装脚本输出的 `export PATH` 命令。在 Windows 上，请将默认安装目录 `%LOCALAPPDATA%\sitrepd\bin` 加入 `PATH`。
 
 也可以前往 [Releases](https://github.com/LioEinaudi/Sitrepd/releases) 手动下载压缩包，或参考[贡献指南从源码构建](./CONTRIBUTING.md#本地构建与运行)。
 

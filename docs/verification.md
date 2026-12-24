@@ -2,6 +2,12 @@ English | [简体中文](zh/verification.md)
 
 # Sitrepd Canvas & Service Verification
 
+## Featured project picker
+
+The [sidebar](../tests/sidebar.test.ts), [preferences](../tests/preferences.test.ts) and [Canvas Settings](../tests/canvas-settings.test.ts) tests check that standalone tasks generate no Featured fingerprints and that all 21 selected projects appear with an automatic limit of 1. They cover validation before migration, rejection at capacity without eviction, storage failures and cross-tab changes. Applying a draft writes the Featured preference at most once. Cancelling leaves it untouched.
+
+[Chromium tests](../tests/browser.ts) check direct selection, restoring automatic selection, keyboard focus and scroll positions during polling and project reordering. English and Simplified Chinese layouts at desktop size and 320 × 568 keep long name suffixes and whitespace visible. Locking the tab or receiving HTTP 401 clears the picker. A delayed response cannot restore old entries after unlock.
+
 ## Canvas Settings and Quick guide
 
 The [canvas settings](../tests/canvas-settings.test.ts) and [project slot](../tests/project-slots.test.ts) tests cover migration, record validation, failed storage deletes, cross-tab merging and minimap modes.

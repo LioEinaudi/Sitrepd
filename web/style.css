@@ -554,29 +554,51 @@ button.pill[aria-expanded=true], #view-mode [aria-pressed=true], #subtopics [ari
 #searching-all { margin: 4px 10px 0 }
 #show-current, #featured-auto, .empty-group button { color: var(--sky); min-height: 36px }
 #show-current { margin: 2px 6px; background: var(--bg) }
+#featured-bar { margin: 2px 6px; gap: 4px }
+#featured-status { flex: 1; min-width: 0; color: var(--sub); font-size: 12px }
+#featured-toggle { color: var(--sky); font-weight: 550; gap: 5px }
+#featured-toggle[aria-expanded=true] { background: var(--hover) }
 #featured-settings {
   margin: 4px 6px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line);
-  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 3px 8px; font-size: 13px;
+  display: flex; flex-direction: column; gap: 8px; min-height: 0; font-size: 13px;
 }
+.featured-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px }
+.featured-limit-row { flex-wrap: wrap }
 #featured-limit, #settings-body select {
   justify-self: start; height: 34px; padding-inline: 6px; border: 1px solid var(--line); border-radius: 8px;
   font: inherit; color: var(--ink); background: var(--paper); cursor: pointer;
 }
-#featured-status { grid-column: 1 / -1; color: var(--sub); font-size: 12px }
-#featured-auto { grid-area: 1 / 3; max-width: 116px; font-size: 12px; padding: 2px 4px; line-height: 16px }
+#featured-auto { font-size: 12px; padding: 2px 4px; line-height: 16px }
+#featured-projects { max-height: min(220px, 32vh); overflow-y: auto; overscroll-behavior: contain }
+.featured-empty { padding: 8px; color: var(--sub); text-align: center }
+.featured-project {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer;
+}
+.featured-project:hover { background: var(--hover) }
+.featured-project input { margin: 0; width: 16px; height: 16px; accent-color: var(--sky); cursor: inherit }
+.featured-project:has(:disabled) { color: var(--sub); cursor: default }
+.featured-name { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.featured-name.ws-edge {
+  justify-self: start; max-width: 100%; padding: 1px 4px; border: 1px dashed var(--dash); border-radius: 4px;
+  background: var(--halo);
+}
+.featured-meta { font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums }
+#featured-toggle, #featured-limit, #featured-auto, .project-row .tree-pin, .featured-project {
+  min-width: 36px; min-height: 36px;
+}
+.featured-project:has(:focus-visible) { outline: 2px solid var(--sky); outline-offset: -2px }
 nav { overflow-y: auto; padding: 3px; margin: -3px }
+/* A long task list must not squeeze the open picker out of the drawer. */
+#sidebar:has(#featured-settings:not([hidden])) { height: 100% }
+#featured-settings:not([hidden]) + nav { flex: 1 1 100px; min-height: 48px }
 .group h2 { font-size: 13px; color: var(--sub); margin: 19px 10px 6px }
 .project-row { gap: 2px; margin-top: 10px }
 .tree-pin { flex: none; width: 38px; height: 38px; color: var(--sub) }
 .tree-pin[aria-pressed=true] { color: var(--sky) }
 .tree-pin[aria-pressed=true] svg { fill: currentColor }
-.over-limit {
-  flex: none; padding: 1px 5px; color: var(--amber); background: var(--bg); border-radius: 5px;
-  font-size: 11px; font-weight: 500; white-space: nowrap;
-}
 .standalone-row { gap: 2px }
 .standalone-row .task { flex: 1; min-width: 0 }
-.standalone-row .over-limit { margin-right: 6px }
 .project-toggle[aria-expanded=false] svg { transform: rotate(-90deg) }
 .project-title { flex: 1; min-width: 0; justify-content: start; font-size: 14px; padding-inline: 9px }
 .project-title svg { color: var(--sky) }
@@ -591,6 +613,7 @@ nav { overflow-y: auto; padding: 3px; margin: -3px }
 .task-info time { overflow: hidden; text-overflow: ellipsis }
 @media (max-height: 540px), (max-height: 680px) and (max-width: 1060px) {
   #sidebar { display: block; overflow-y: auto }
+  #featured-projects { max-height: none; overflow: visible }
   #sidebar nav { overflow: visible }
 }
 #settings-dialog {

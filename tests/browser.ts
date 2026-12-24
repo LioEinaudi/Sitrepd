@@ -13,6 +13,7 @@ import { bearer, executable, launch as launchService } from './backend.js';
 import { buildTree } from '../web/tree.js';
 import { layoutTree } from '../web/layout.js';
 import { composeProject, layoutProject } from '../web/project.js';
+import { projectTreeFingerprint } from '../web/sidebar.js';
 import type { ReportEvent, TaskSummary } from '../web/types.js';
 
 const fixture = (path: string): ReportEvent[] => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -1478,6 +1479,8 @@ test('基础 v1 使用默认阶段，ask/answer 单独展示于可选问答模�
   assert.match(await page.locator('.stage-frame').innerText(), /默认阶段/);
   assert.equal(await page.locator('.focus.waiting').count(), 0);
   await page.locator('#sidebar-toggle').click();
+  assert.equal(await page.locator('#sidebar .task, .featured-project').count(), 0);
+  await page.locator('#view-all').click();
   assert.match(await page.locator('#sidebar').innerText(), /待处理|待我处理/);
   await page.locator('#sidebar-toggle').click();
   await page.locator('#settings').click();
@@ -3755,6 +3758,8 @@ test('项目与独立任务可折叠搜索、直接定位，英文样例无阶�
   const sidebar = page.locator('#sidebar');
   const drawer = page.locator('#sidebar-toggle');
   await drawer.click();
+  await sidebar.locator('#show-current').click();
+  assert.ok(await sidebar.locator('.standalone .task:focus').isVisible());
   assert.equal(await sidebar.locator('.standalone .task').count(), 1);
   assert.match(await sidebar.locator('.standalone h2').innerText(), /Standalone/);
   await sidebar.locator('.project-toggle').click();
@@ -3803,95 +3808,131 @@ async function sidebarWorkspace(t: TestContext) {
     text: 'Review ' + task_id, next: 'Check',
   });
   await workspace.submit(...sample, start('release-docs', 'Release:QA'), start('release-tests', 'Release:QA'),
-    start('plans', longProject), start('audit-readme'), start('verify-packages'), start('prepare-build'), start(longTask));
+    start('plans', longProject), start('audit-readme'), start('verify-packages'), start('prepare-build'), start(longTask),
+    { v: 1, type: 'ask', task_id: 'audit-readme', actor: 'lead', base_version: 1, event_id: 'question',
+      text: 'Check the guide?', next: 'Wait for confirmation' });
   return workspace;
 }
 
-test('Featured counts whole trees and keeps newest pins through limit changes, reload and an empty selection', async t => {
+async function checkSidebarLocked(page: Page, lock = false) {
+  // Sample in the logout click turn, before any response or subsequent poll.
+  assert.deepEqual(await page.evaluate(lock => {
+    const sidebar = document.getElementById('sidebar')!;
+    if (lock) document.getElementById('lock')!.click();
+    const values = [...document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')].map(el => el.value);
+    return {
+      privateContent: /release-docs|Release:QA|audit-readme|Review plans|PlanningPlanning|docs-move|帮助中心迁移|Forgotten/
+        .test(document.documentElement.outerHTML + JSON.stringify(values)),
+      rows: sidebar.querySelectorAll('nav > *, #featured-projects > *, input:checked').length,
+      status: [...sidebar.querySelectorAll('.count, #featured-status, #show-current')].map(el => el.textContent).join(''),
+      controls: [...sidebar.querySelectorAll<HTMLInputElement>('input, select')].map(el => el.value),
+      hidden: [...sidebar.querySelectorAll<HTMLElement>('#featured-settings, #featured-bar, #show-current')].every(el => el.hidden),
+      expanded: sidebar.querySelector('#featured-toggle')!.getAttribute('aria-expanded'),
+      featured: sidebar.querySelector('#view-featured')!.getAttribute('aria-pressed'),
+      scroll: [sidebar, ...sidebar.querySelectorAll('nav, #featured-projects')].map(el => el.scrollTop),
+    };
+  }, lock), {
+    privateContent: false, rows: 0, status: '', controls: ['', ''], hidden: true,
+    expanded: 'false', featured: 'true', scroll: [0, 0, 0],
+  });
+}
+
+test('Featured chooses whole projects directly, preserves manual order and limits only automatic selection', async t => {
   const { newPage, approve, detailRequests } = await sidebarWorkspace(t);
   const page = await newPage(1440, false, '/?task=' + taskId, 'en-US');
   await node(page, 'e15').waitFor();
   const location = page.url();
   const drawer = page.locator('#sidebar');
-  const featured = drawer.locator('#view-featured');
-  const all = drawer.locator('#view-all');
+  const toggle = drawer.locator('#featured-toggle');
   const limit = drawer.locator('#featured-limit');
-  const trees = drawer.locator('.project-title, .standalone .task');
+  const status = drawer.locator('#featured-status');
+  const query = drawer.locator('#query');
+  const options = drawer.locator('.featured-project');
+  const titles = drawer.locator('.project-title b');
   const counts = () => drawer.locator('#sidebar-views .count').allTextContents();
   await page.keyboard.press('Control+b');
   await drawer.waitFor();
   assert.ok(await drawer.locator('#query:focus').isVisible());
-  assert.deepEqual(await counts(), ['5', '7']);
-  assert.equal(await featured.getAttribute('aria-pressed'), 'true');
-  assert.equal(await trees.count(), 5);
-  assert.equal(await drawer.locator('.tree-pin, .task[aria-current=true]').count(), 0);
+  assert.deepEqual(await counts(), ['3', '7']);
+  assert.equal(await drawer.locator('#view-featured').getAttribute('aria-pressed'), 'true');
+  assert.equal(await titles.count(), 3);
+  assert.equal(await drawer.locator('.tree-pin, .standalone, .featured-project').count(), 0);
   assert.equal(await savedFeatured(page), null);
-  await all.press('Enter');
-  assert.equal(await all.getAttribute('aria-pressed'), 'true');
-  assert.equal(await trees.count(), 7);
-  assert.equal(await drawer.locator('.task').count(), 8);
-  assert.equal(await drawer.locator('.project-row > .tree-pin, .standalone-row > .tree-pin').count(), 7);
-  assert.equal(await drawer.locator('button button').count(), 0);
-  assert.equal(await drawer.locator('#featured-status').innerText(), 'Automatic selection');
+  assert.equal(await page.locator('#sidebar > #featured-bar + #featured-settings + nav').count(), 1);
+  assert.equal(await toggle.getAttribute('aria-controls'), 'featured-settings');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  await toggle.press('Enter');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(await status.innerText(), 'Automatic selection');
   assert.equal(await limit.inputValue(), '5');
   assert.deepEqual(await limit.locator('option').allTextContents(), Array.from({ length: 20 }, (_, i) => String(i + 1)));
-  const order = await trees.allTextContents();
-  const release = drawer.locator('.project-row').filter({ hasText: 'Release:QA' });
-  const pin = release.locator('.tree-pin');
-  assert.equal(await pin.getAttribute('aria-label'), 'Pin project Release:QA');
-  await pin.press('Space');
-  assert.ok(await pin.evaluate(el => el === document.activeElement));
-  assert.deepEqual(await counts(), ['1', '7']);
-  await drawer.getByLabel('Pin standalone task audit-readme', { exact: true }).click();
-  await drawer.getByLabel('Pin standalone task prepare-build', { exact: true }).click();
-  assert.deepEqual(await trees.allTextContents(), order);
-  await limit.selectOption('2');
-  assert.equal(await release.locator('.over-limit').innerText(), 'Over limit');
-  assert.equal(await drawer.locator('#featured-status').innerText(), '2 shown · 1 over limit');
-  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
-  assert.deepEqual(await counts(), ['2', '7']);
   await limit.selectOption('1');
-  assert.equal(await drawer.locator('.over-limit').count(), 2);
-  await featured.click();
+  const automatic = await titles.allTextContents();
+  assert.equal(automatic.length, 1);
+  const names = await options.locator('.featured-name').allTextContents();
+  assert.deepEqual([...names].sort(), [longProject, 'Release:QA', '帮助中心迁移'].sort());
+  const markers = await options.locator('.featured-meta').allTextContents();
+  assert.deepEqual(names.filter((_, i) => markers[i].includes('Auto')), automatic);
+  assert.equal(await options.locator('input:checked').count(), 0);
+  await query.fill('audit-readme');
+  assert.ok(await drawer.locator('.standalone .task .waiting').isVisible());
+  assert.equal(await drawer.locator('.tree-pin').count(), 0);
+  assert.deepEqual(await options.locator('.featured-name').allTextContents(), names);
+  assert.deepEqual(await options.locator('.featured-meta').allTextContents(), markers);
   assert.deepEqual(await counts(), ['1', '7']);
-  assert.equal(await trees.getAttribute('data-task-id'), 'prepare-build');
-  await all.click();
-  await limit.selectOption('3');
-  assert.deepEqual(await counts(), ['3', '7']);
-  assert.equal(await drawer.locator('.over-limit').count(), 0);
+  await query.clear();
+
+  const chosen = ['Release:QA', '帮助中心迁移', longProject];
+  for (const [i, name] of chosen.entries()) {
+    await options.filter({ hasText: name }).locator('input').check();
+    assert.deepEqual(await counts(), [String(i + 1), '7']);
+    assert.equal(await status.innerText(), String(i + 1) + ' selected');
+    assert.deepEqual(await titles.allTextContents(), chosen.slice(0, i + 1).reverse());
+    assert.equal(await options.locator('input:checked').count(), i + 1);
+  }
+  assert.equal(await drawer.locator('.task-list .task').count(), 4);
   assert.equal(page.url(), location);
   assert.deepEqual(detailRequests, ['/api/tasks/' + taskId]);
   const saved = (await savedFeatured(page))!;
-  assert.doesNotMatch(saved, /Release:QA|release-docs|audit-readme|prepare-build|Review/);
-  const [first, second, third] = JSON.parse(saved).pins;
-  assert.match(first, /^t:[A-Za-z0-9_-]{43}$/);
-  assert.match(second, /^t:[A-Za-z0-9_-]{43}$/);
-  assert.match(third, /^p:[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(JSON.parse(saved), { v: 1, maxTrees: 1, pins: chosen.map(projectTreeFingerprint).reverse() });
   await page.reload();
+  await page.locator('#pair-code').waitFor();
+  await checkSidebarLocked(page);
   await approve(page);
   await node(page, 'e15').waitFor();
   assert.equal(await savedFeatured(page), saved);
-  assert.equal(await featured.getAttribute('aria-pressed'), 'true');
-  assert.equal(await drawer.locator('.task-list .task').count(), 2);
-  assert.deepEqual(await drawer.locator('.standalone .task').evaluateAll(rows => rows.map(row =>
-    row.getAttribute('data-task-id'))), ['prepare-build', 'audit-readme']);
-  for (let i = 2; i >= 0; i--) {
+  assert.deepEqual(await titles.allTextContents(), [...chosen].reverse());
+  await toggle.click();
+  assert.equal(await options.locator('input:checked').count(), 3);
+  await drawer.locator('#featured-auto').click();
+  assert.ok(await drawer.locator('#featured-limit:focus, #featured-toggle:focus').isVisible());
+  assert.deepEqual(await titles.allTextContents(), automatic);
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 1, pins: null });
+  await page.reload();
+  await approve(page);
+  await node(page, 'e15').waitFor();
+  assert.deepEqual(await titles.allTextContents(), automatic);
+  await toggle.click();
+  await options.first().locator('input').check();
+  await options.last().locator('input').check();
+  for (let i = 1; i >= 0; i--) {
     await drawer.locator('.tree-pin[aria-pressed=true]').first().press('Enter');
     assert.deepEqual(await counts(), [String(i), '7']);
     assert.ok(await drawer.evaluate(el => el.contains(document.activeElement)));
   }
-  assert.match(await drawer.locator('.empty-group').innerText(), /No pinned items/);
-  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 3, pins: [] });
+  assert.equal(await status.innerText(), 'No projects selected');
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 1, pins: [] });
+  assert.ok(await drawer.locator('.empty-group .restore-auto').isVisible());
   await drawer.locator('.empty-group .browse-all').click();
-  assert.equal(await drawer.locator('#featured-status').innerText(), 'No pinned items');
-  await drawer.locator('#featured-auto').click();
-  assert.ok(await limit.evaluate(el => el === document.activeElement));
-  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 3, pins: null });
-  assert.deepEqual(await counts(), ['3', '7']);
+  assert.ok(await drawer.locator('#featured-bar').isHidden());
+  assert.ok(await drawer.locator('#featured-settings').isHidden());
+  assert.equal(await drawer.locator('.task').count(), 8);
+  assert.equal(await drawer.locator('.project-row > .tree-pin').count(), 3);
+  assert.equal(await drawer.locator('button button, .standalone .tree-pin').count(), 0);
 });
 
-test('global search and Show current reveal unpinned deep links and lock removes private sidebar content', async t => {
-  const { newPage, approve, url } = await sidebarWorkspace(t);
+test('global search and Show current reveal unselected deep links and retain project navigation', async t => {
+  const { newPage } = await sidebarWorkspace(t);
   const page = await newPage(390, true, '/?task=release-docs', 'en-US');
   await node(page, 'begin').waitFor();
   const drawer = page.locator('#sidebar');
@@ -3901,7 +3942,7 @@ test('global search and Show current reveal unpinned deep links and lock removes
   await page.locator('#sidebar-toggle').tap();
   await drawer.locator('#view-all').tap();
   await release.locator('.project-toggle').tap();
-  await drawer.getByLabel('Pin standalone task audit-readme', { exact: true }).tap();
+  await drawer.getByLabel('Pin project ' + longProject, { exact: true }).tap();
   const saved = await savedFeatured(page);
   await drawer.locator('#view-featured').tap();
   assert.equal(await jump.innerText(), 'Show current in All');
@@ -3925,31 +3966,218 @@ test('global search and Show current reveal unpinned deep links and lock removes
   assert.ok(await release.locator('.task[data-task-id=release-docs]:focus').isVisible());
   assert.equal(new URL(page.url()).searchParams.get('task'), 'release-docs');
 
-  await page.goto(url + '/?project=Release%3AQA');
-  await approve(page);
+  await release.locator('.project-toggle').tap();
+  assert.equal(await release.locator('.task:visible').count(), 0);
+  await release.locator('.project-toggle').tap();
+  assert.equal(await release.locator('.task:visible').count(), 2);
+  await release.locator('.project-title').tap();
   await projectCard(page, 'release-docs').waitFor();
+  await page.locator('#sidebar-toggle').tap();
+  await drawer.locator('#view-featured').tap();
   await jump.tap();
   assert.ok(await release.locator('.project-title:focus').isVisible());
   assert.equal(new URL(page.url()).searchParams.get('project'), 'Release:QA');
-  await query.fill('Release:QA');
-  const checkLocked = async (click: boolean) => {
-    // Sample the DOM in the same turn as logout, before the server can reply.
-    assert.deepEqual(await page.evaluate(click => {
-      if (click) document.getElementById('lock')!.click();
-      const drawer = document.getElementById('sidebar')!;
-      return [drawer.querySelector('nav')!.childElementCount, drawer.querySelector('input')!.value,
-        drawer.querySelector('#view-featured')!.getAttribute('aria-pressed'), document.getElementById('show-current')!.hidden,
-        [...drawer.querySelectorAll('#sidebar-views .count, #featured-status, #show-current')].map(el => el.textContent).join(''),
-        /release-docs|Release:QA|audit-readme/.test(drawer.outerHTML)];
-    }, click), [0, '', 'true', true, '', false]);
-    assert.equal(await savedFeatured(page), saved);
-  };
-  await checkLocked(true);
-  await approve(page);
-  await drawer.locator('.standalone .task[data-task-id=audit-readme]').waitFor();
-  await page.route('**/api/tasks', route => route.fulfill({ status: 401 }), { times: 1 });
+});
+
+test('an expanded picker clears on lock and 401 and rejects delayed reads even after unlock', async t => {
+  const { newPage, approve } = await sidebarWorkspace(t);
+  const page = await newPage(1440, false, '/?task=release-docs', 'en-US');
+  await node(page, 'begin').waitFor();
+  await page.locator('#sidebar-toggle').click();
+  await page.locator('#featured-toggle').click();
+  const option = page.locator('.featured-project').filter({ hasText: 'Release:QA' }).locator('input');
+  await option.check();
+  await page.locator('#query').fill('Release:QA');
+  const previous = await option.elementHandle();
+  const saved = await savedFeatured(page);
+
+  // Model an index read that has finished receiving bytes and can no longer be cancelled.
+  const pending = await page.evaluateHandle(async () => {
+    const send = window.fetch;
+    const state = { aborted: false, release: () => {} };
+    await new Promise<void>(ready => {
+      window.fetch = async (url, init) => {
+        if (url !== '/api/tasks') return send(url, init);
+        window.fetch = send;
+        const data = await (await send(url, init)).json();
+        data.tasks.push({ ...data.tasks[0], task_id: 'Forgotten-task', goal: 'Forgotten goal', project: 'Forgotten project' });
+        init!.signal!.addEventListener('abort', () => { state.aborted = true; });
+        ready();
+        await new Promise<void>(resolve => { state.release = resolve; });
+        return Response.json(data);
+      };
+      window.dispatchEvent(new Event('online'));
+    });
+    return state;
+  });
+  await checkSidebarLocked(page, true);
+  assert.ok(await pending.evaluate(state => state.aborted));
+  assert.ok(await previous.evaluate(el => !(el as HTMLInputElement).checked && !el.parentElement?.textContent?.includes('Release:QA')));
   await page.locator('#pair-code').waitFor();
-  await checkLocked(false);
+  await page.evaluate(() => {
+    for (const key of ['sitrepd:featured-trees', 'sitrepd:seen:release-docs', null])
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }));
+    window.dispatchEvent(new Event('online'));
+  });
+  await page.locator('#lang-toggle').click();
+  await checkSidebarLocked(page);
+  assert.equal(await savedFeatured(page), saved);
+  await approve(page);
+  await page.locator('.project-title').filter({ hasText: 'Release:QA' }).waitFor();
+  assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-label'), '收起项目与任务栏');
+  await page.locator('#featured-toggle').click();
+  assert.ok(await option.isChecked());
+  assert.ok(await previous.evaluate(el => !el.isConnected));
+  await pending.evaluate(async state => {
+    state.release();
+    await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await page.locator('.featured-project').count(), 3);
+  assert.ok(!(await page.content()).includes('Forgotten'));
+  await page.locator('#query').fill('audit-readme');
+  await page.route('**/api/tasks', route => route.fulfill({ status: 401 }), { times: 1 });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.locator('#pair-code').waitFor();
+  await checkSidebarLocked(page);
+});
+
+test('project controls wrap, scroll and keep keyboard focus and edits through index reordering', async t => {
+  const { submit, newPage, url } = await setup(t, 1800, false);
+  await submit(...sample);
+  const names = [longProject + 'A', longProject + 'B', 'Boundary', ' Boundary', 'Boundary ', '   ',
+    ...Array.from({ length: 10 }, (_, i) => 'Candidate-' + i)];
+  const order = names.map((_, i) => i);
+  const page = await newPage(1440, true, '/?task=' + taskId, 'en-US', async tab => {
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+    await tab.addInitScript(pins => localStorage.setItem('sitrepd:featured-trees', JSON.stringify({ v: 1, maxTrees: 1, pins })),
+      names.map(projectTreeFingerprint));
+    // Supply exact raw names, including whitespace, and control order independently of the active task.
+    await tab.route('**/api/tasks', async route => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      const index = await response.json();
+      const rows = order.map(i => ({ ...index.tasks[0], task_id: 'row-' + i, project: names[i] }));
+      await route.fulfill({ response, json: { ...index, tasks: [...rows, ...index.tasks] } });
+    });
+  });
+  await node(page, 'e15').waitFor();
+  const drawer = page.locator('#sidebar');
+  const options = drawer.locator('.featured-project');
+  const inputs = options.locator('input');
+  const limit = drawer.locator('#featured-limit');
+  const scroll = () => drawer.evaluate(el => [el, ...el.querySelectorAll('#featured-projects, nav')].map(row => row.scrollTop));
+  const reordered = (i: number) => page.waitForFunction(([index, name]) =>
+    document.querySelectorAll('.featured-name')[index]?.textContent === name, [i, names[order[i]]] as const);
+  await page.keyboard.press('Control+b');
+  await drawer.locator('#featured-toggle').press('Enter');
+  assert.equal(await options.count(), names.length + 1);
+  assert.equal(await drawer.locator('.tree-pin').count(), names.length);
+  assert.deepEqual((await options.locator('.featured-name').allTextContents()).slice(0, names.length), names);
+  assert.ok(await drawer.evaluate((el, names) => {
+    const scope = el.querySelectorAll('#featured-bar, #featured-bar *, #featured-settings, #featured-settings *');
+    return [...scope].every(node => [...node.attributes].every(attr => !names.some(name => attr.value.includes(name)))) &&
+      [...el.querySelectorAll<HTMLInputElement>('.featured-project input')].every(input => !input.hasAttribute('value') && input.value === 'on');
+  }, names.filter(name => name.trim())));
+
+  for (const width of [1440, 320]) {
+    const small = width === 320;
+    await page.setViewportSize({ width, height: small ? 568 : 900 });
+    for (const lang of ['en', 'zh-CN']) {
+      assert.equal(await page.locator('html').getAttribute('lang'), lang);
+      assert.deepEqual(await drawer.evaluate(el => {
+        const targets = el.querySelectorAll('#featured-toggle, #featured-limit, #featured-auto, .tree-pin, .featured-project');
+        const areas = [el, ...el.querySelectorAll('#featured-projects, nav')];
+        return {
+          scroll: areas.map(area => area.scrollHeight > area.clientHeight && /auto|scroll/.test(getComputedStyle(area).overflowY)),
+          fits: [...areas, ...el.querySelectorAll('#featured-bar, #featured-settings, .featured-project')]
+            .every(area => area.scrollWidth <= area.clientWidth),
+          touch: [...targets].every(target => {
+            const { width, height } = target.getBoundingClientRect();
+            return width >= 36 && height >= 36;
+          }),
+          edges: [...el.querySelectorAll('.featured-name.ws-edge')].filter(span => {
+            const css = getComputedStyle(span);
+            return css.whiteSpace === 'pre-wrap' && css.borderStyle === 'dashed' && span.clientWidth && span.clientHeight;
+          }).map(span => span.textContent),
+        };
+      }), { scroll: [small, !small, !small], fits: true, touch: true, edges: names.slice(3, 6) });
+      for (const i of [0, 1]) {
+        const name = options.nth(i).locator('.featured-name');
+        await name.scrollIntoViewIfNeeded();
+        assert.ok(await name.evaluate(span => {
+          const range = document.createRange();
+          range.selectNodeContents(span);
+          range.setStart(span.firstChild!, span.textContent!.length - 1);
+          const suffix = range.getBoundingClientRect();
+          return suffix.width > 0 && span.contains(document.elementFromPoint(
+            suffix.left + suffix.width / 2, suffix.top + suffix.height / 2));
+        }), 'Distinguishing suffix must be visible');
+      }
+      await options.last().tap({ trial: true });
+      await drawer.locator('nav .task').last().tap({ trial: true });
+      await page.locator('#lang-toggle').tap();
+    }
+
+    await inputs.nth(6).press('Tab');
+    const watch = await inputs.nth(7).evaluateHandle(input => {
+      const state = { input, blurred: false };
+      input.addEventListener('blur', () => { state.blurred = true; });
+      input.scrollIntoView({ block: 'center' });
+      document.querySelector('nav')!.scrollTop = 96;
+      return state;
+    });
+    const before = await scroll();
+    assert.deepEqual(before.map(Boolean), [small, !small, !small]);
+    const checked = await inputs.nth(7).isChecked();
+    await page.keyboard.press('Space');
+    assert.equal(await inputs.nth(7).isChecked(), !checked);
+    assert.deepEqual(await scroll(), before);
+    // Let the normal two-second poll move the focused option two places.
+    [order[7], order[9]] = [order[9], order[7]];
+    await reordered(9);
+    assert.ok(await watch.evaluate(({ input, blurred }) => !blurred && document.activeElement === input));
+    assert.deepEqual(await scroll(), before);
+    await page.keyboard.press('Tab');
+    assert.ok(await inputs.nth(10).evaluate(el => el === document.activeElement));
+    const next = await inputs.nth(10).isChecked();
+    await page.keyboard.press('Space');
+    assert.equal(await inputs.nth(10).isChecked(), !next);
+  }
+  order.splice(10, 1);
+  await reordered(10);
+  assert.ok(await inputs.nth(10).evaluate(el => el === document.activeElement));
+  const peer = await page.context().newPage();
+  await peer.goto(url + '/icon.svg');
+  await page.bringToFront();
+  await limit.focus();
+  await limit.evaluate(el => { (el as HTMLSelectElement).value = '17'; });
+  order.reverse();
+  await reordered(0);
+  assert.equal(await limit.inputValue(), '17');
+  const replace = (pins: string[] | null) => peer.evaluate(pins =>
+    localStorage.setItem('sitrepd:featured-trees', JSON.stringify({ v: 1, maxTrees: 6, pins })), pins);
+  await replace(null);
+  await drawer.locator('#featured-auto').waitFor({ state: 'hidden' });
+  assert.equal(await limit.inputValue(), '17');
+  await limit.blur();
+  assert.equal(await limit.inputValue(), '6');
+  await limit.selectOption('3');
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 3, pins: null });
+  const selected = projectTreeFingerprint(names[0]);
+  await replace([selected, 't:' + 'a'.repeat(43)]);
+  await drawer.locator('.featured-project input:checked').uncheck();
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 6, pins: [] });
+  const full = [selected, ...Array.from({ length: 1023 }, (_, i) => 'p:' + String(i).padStart(43, '0'))];
+  await replace(full);
+  await drawer.locator('#featured-status').filter({ hasText: 'Capacity reached' }).waitFor();
+  assert.equal(await options.locator('input:enabled').count(), 1);
+  await options.locator('input:disabled').first().evaluate(input => {
+    (input as HTMLInputElement).checked = true;
+    input.dispatchEvent(new Event('change'));
+  });
+  assert.equal(await options.locator('input:checked').count(), 1);
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!).pins, full);
+  assert.ok(await page.locator('#storage').isHidden());
 });
 
 test('mobile sidebar keeps replay, camera, read cursors and focus stable across tabs and languages', async t => {
@@ -3969,26 +4197,27 @@ test('mobile sidebar keeps replay, camera, read cursors and focus stable across 
   const before = await cursors();
   const drawer = page.locator('#sidebar');
   await page.locator('#sidebar-toggle').tap();
-  await drawer.locator('#view-all').tap();
-  await drawer.getByLabel('Pin project ' + longProject, { exact: true }).tap();
-  const pin = drawer.locator('.standalone-row').filter({ hasText: longTask }).locator('.tree-pin');
-  await pin.press('Space');
+  await drawer.locator('#featured-toggle').tap();
+  await drawer.locator('.featured-project').filter({ hasText: longProject }).tap();
+  const option = drawer.locator('.featured-project').filter({ hasText: 'Release:QA' }).locator('input');
+  const pin = drawer.locator('.project-row').filter({ hasText: longProject }).locator('.tree-pin');
+  await option.press('Space');
   await page.keyboard.press('.');
   await checkReplay(page, 3, 15);
   await tab.evaluate(() => {
     const key = 'sitrepd:featured-trees';
     localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), maxTrees: 1 }));
   });
-  await drawer.locator('.over-limit').waitFor();
-  assert.equal(await drawer.locator('#featured-limit').inputValue(), '1');
-  assert.ok(await pin.evaluate(el => el === document.activeElement));
+  await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('#featured-limit')!.value === '1');
+  assert.ok(await option.evaluate(el => el === document.activeElement));
   await page.keyboard.press(',');
   await checkReplay(page, 3, 15);
   assert.deepEqual(await camera(page), view);
   assert.deepEqual(await cursors(), before);
   for (const language of ['en', 'zh']) {
     if (language === 'zh') await page.locator('#lang-toggle').tap();
-    assert.equal(await drawer.locator('.over-limit').innerText(), language === 'en' ? 'Over limit' : '超出上限');
+    assert.equal(await drawer.locator('#featured-status').innerText(), language === 'en' ? '2 selected' : '已选 2 个项目');
+    assert.equal(await drawer.locator('#featured-toggle svg').count(), 1);
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: width === 320 ? 568 : 800 });
       await drawer.locator('#featured-limit').tap({ trial: true });
@@ -4452,6 +4681,7 @@ test('320px replay stays touch accessible, disposes on switch and clears all pri
   }
   await replay.tap();
   await page.locator('#sidebar-toggle').tap();
+  await page.locator('#view-all').tap();
   await page.locator('.task[data-task-id=single]').tap();
   await node(page, 'only').waitFor();
   await checkDisposed(page);
@@ -5103,8 +5333,8 @@ test('Canvas Settings stages all eight preferences across languages, cancels and
   await typeOption(page, 'attempt').uncheck();
   await escape(page);
   await page.locator('#sidebar-toggle').click();
-  await page.locator('#view-all').click();
-  await page.locator('.tree-pin').first().click();
+  await page.locator('#featured-toggle').click();
+  await page.locator('.featured-project input').check();
   await page.locator('#featured-limit').selectOption('7');
   await page.locator('#sidebar-toggle').click();
   const before = await storage();
@@ -5112,7 +5342,7 @@ test('Canvas Settings stages all eight preferences across languages, cancels and
   assert.equal(await dialog.locator('h2').innerText(), 'Canvas Settings');
   assert.equal(await dialog.locator('#setting-featured-limit option').count(), 20);
   assert.deepEqual(await choices(), [...baseline.slice(0, -1), '7']);
-  assert.equal(await dialog.locator('#setting-featured-status').innerText(), '1 pinned');
+  assert.equal(await dialog.locator('#setting-featured-status').innerText(), '1 selected');
   for (const [i, value] of values.entries()) await dialog.locator('select').nth(i).selectOption(value);
   await dialog.locator('#setting-featured-auto').click();
   await page.getByLabel('Q&A', { exact: true }).check();
@@ -5170,6 +5400,8 @@ test('Canvas Settings stages all eight preferences across languages, cancels and
     localStorage.setItem('sitrepd:modules', JSON.stringify([{ id: 'decisions', visible: false }]));
   }, before['sitrepd:featured-trees']);
   await page.locator('#minimap').waitFor();
+  await dialog.locator('#setting-featured-status').filter({ hasText: '已选 1' }).waitFor();
+  assert.equal(await dialog.locator('#setting-featured-limit').inputValue(), '1');
   await save();
   const merged = await storage();
   assert.deepEqual(JSON.parse(merged['sitrepd:canvas-settings']),
@@ -5177,6 +5409,13 @@ test('Canvas Settings stages all eight preferences across languages, cancels and
   assert.deepEqual(JSON.parse(merged['sitrepd:featured-trees']),
     { ...JSON.parse(before['sitrepd:featured-trees']), maxTrees: 1 });
   assert.deepEqual(await moduleIds(page), ['problems']);
+  await open();
+  await peer.evaluate(() => localStorage.setItem('sitrepd:featured-trees', JSON.stringify({ v: 1, maxTrees: 9, pins: null })));
+  await dialog.locator('#setting-featured-status').filter({ hasText: '自动精选' }).waitFor();
+  assert.equal(await dialog.locator('#setting-featured-limit').inputValue(), '9');
+  assert.ok(await dialog.locator('#setting-featured-auto').isDisabled());
+  await escape(page);
+  assert.deepEqual(JSON.parse((await savedFeatured(page))!), { v: 1, maxTrees: 9, pins: null });
   await open();
   await page.locator('#reset').click();
   await save();
