@@ -3,7 +3,8 @@ import { dismiss, mountReplay, unmountReplay, paintReviews, refreshReviews, rend
 import { setupDecisionReviews, type ReviewResponse } from './decision-reviews.js';
 import { t } from './i18n.js';
 import { setupPairing } from './pairing.js';
-import { MAX_PINS, MAX_TREES, seen, setupFeaturedTrees, setupLanguage, type FeaturedTrees } from './preferences.js';
+import { MAX_PINS, MAX_TREES, seen, setupCanvasSettings, setupFeaturedTrees, setupLanguage, slotFingerprint, type FeaturedTrees } from './preferences.js';
+import { defaultExpandedTaskId } from './project.js';
 import { projectSidebar, type SidebarTree, type SidebarView } from './sidebar.js';
 import { setupReminders, type ReminderResponse } from './reminders.js';
 import { el, icon, button, time, statuses, type Detail, type Summary } from './ui.js';
@@ -36,6 +37,7 @@ let requestId = 0;
 let timer: number;
 let reads = new AbortController();
 
+let projectSession: ProjectSession | undefined;
 let replay: ReturnType<typeof createSession> | undefined;
 
 function createSession(task: Detail, cursor: number) {
@@ -220,6 +222,7 @@ document.addEventListener('keydown', event => {
 });
 
 function select(name = '', id = '') {
+  if (projectSession && (name !== project || id)) closeProject();
   project = name;
   selected = id;
   const address = new URL(location.href);
@@ -245,8 +248,19 @@ function openTask(id: string) {
   void poll();
 }
 
+function openTaskAtReplay(id: string, seq: number) {
+  // Replay the exact history the inspector displayed, even if a newer report is already in flight.
+  const snapshot = projectSession?.slots.get(id)?.detail;
+  if (!snapshot?.events[seq - 1]) return;
+  openTask(id);
+  current = snapshot;
+  renderBoard(current, render, true);
+  startReplay(seq);
+}
+
 function openProject(name: string) {
-  if (!name) return;
+  const rows = tasks.filter(row => row.project === name);
+  if (!name || !rows.length) return;
   reminders.clear();
   reviews.clear();
   dismiss();
@@ -256,7 +270,7 @@ function openProject(name: string) {
   window.clearTimeout(timer);
   current = undefined;
   select(name);
-  render();
+  updateProject(rows, true);
   timer = window.setTimeout(poll, 2000);
 }
 
@@ -404,10 +418,7 @@ function render() {
   renderNav();
   if (replay) replay.refresh();
   else if (current) renderBoard(current, render);
-  else if (project && !selected) {
-    const rows = tasks.filter(row => row.project === project);
-    if (rows.length) renderProject(rows, openTask);
-  }
+  else projectSession?.draw();
   checkSilence();
 }
 
@@ -435,6 +446,183 @@ async function read<T>(path: string, signal?: AbortSignal, limit?: number) {
   }
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
   return { data: JSON.parse(text) as T, revision };
+}
+
+type TaskDelta = Omit<Detail, 'instance'>;
+
+function replaced(previous: Summary | Detail, summary: Summary) {
+  return previous.started_at !== summary.started_at || previous.version > summary.version ||
+    previous.version === summary.version && previous.updated_at !== summary.updated_at;
+}
+
+class InvalidDelta extends Error {}
+
+function reconcileTaskDelta(previous: Detail | undefined, summary: Summary, instance: string, data: TaskDelta): Detail {
+  const cursor = previous?.version ?? 0;
+  // A restore can race the index read. An empty delta must identify the same last receipt.
+  if (data.task_id !== summary.task_id || data.project !== summary.project || data.started_at !== summary.started_at ||
+      data.version < summary.version || data.version === summary.version && data.updated_at !== summary.updated_at ||
+      !Array.isArray(data.events) || data.version !== cursor + data.events.length ||
+      data.events.some((event, i) => event.seq !== cursor + i + 1 || event.task_id !== summary.task_id) ||
+      previous && (previous.instance !== instance || previous.started_at !== data.started_at ||
+        !data.events.length && (previous.updated_at !== data.updated_at ||
+          previous.last_event.event_id !== data.last_event?.event_id ||
+          previous.last_event.received_at !== data.last_event.received_at))) {
+    throw new InvalidDelta(t('简报序号不连续', 'Report sequence is not contiguous'));
+  }
+  return { ...data, instance, events: [...(previous?.events ?? []), ...data.events] };
+}
+
+function readTask(id: string, cursor: number, signal?: AbortSignal) {
+  return read<TaskDelta>(`/api/tasks/${encodeURIComponent(id)}?after_seq=${cursor}`, signal);
+}
+
+type SlotData = {
+  summary: Summary;
+  generation: number;
+  controller?: AbortController;
+  detail?: Detail;
+  error?: boolean;
+};
+
+class ProjectSession {
+  readonly slots = new Map<string, SlotData>();
+  private generation = 0;
+
+  constructor(readonly name: string, readonly instance: string, private rows: Summary[]) {
+    const mode = canvasSettings.settings.projectExpansion;
+    if (mode === 'none') return;
+    const saved = mode === 'remember' ? canvasSettings.expanded(name) : undefined;
+    if (saved) this.restore(saved);
+    else {
+      const id = defaultExpandedTaskId(rows);
+      const task = rows.find(row => row.task_id === id);
+      if (task) this.expand(task);
+    }
+  }
+
+  private expand(summary: Summary) {
+    this.slots.set(summary.task_id, { summary, generation: 0 });
+  }
+
+  private remove(id: string, slot: SlotData) {
+    slot.generation++;
+    slot.controller?.abort();
+    slot.detail = undefined;
+    this.slots.delete(id);
+  }
+
+  dispose() {
+    this.generation++;
+    for (const [id, slot] of this.slots) this.remove(id, slot);
+    this.rows = [];
+  }
+
+  private restore(saved: string[]) {
+    for (const row of this.rows) {
+      const slot = this.slots.get(row.task_id);
+      const expanded = saved.includes(slotFingerprint(this.name, row.task_id, row.started_at));
+      if (!slot && expanded) this.expand(row);
+      if (slot && !expanded) this.remove(row.task_id, slot);
+    }
+  }
+
+  settingsChanged(expansionChanged: boolean) {
+    if (expansionChanged && canvasSettings.settings.projectExpansion === 'remember') {
+      const saved = canvasSettings.expanded(this.name);
+      if (saved) this.restore(saved);
+      this.pump();
+    }
+    this.draw();
+  }
+
+  private toggle(id: string) {
+    const row = this.rows.find(row => row.task_id === id);
+    if (!row) return;
+    const slot = this.slots.get(id);
+    if (slot) this.remove(id, slot);
+    else this.expand(row);
+    if (canvasSettings.settings.projectExpansion === 'remember')
+      canvasSettings.remember(this.name, [...this.slots.values()].map(slot => slot.summary));
+    this.pump();
+    this.draw();
+  }
+
+  draw() {
+    const { densityControl, entryCamera } = canvasSettings.settings;
+    renderProject(this.rows, {
+      slots: this.slots, densityControl, entryCamera, open: openTask,
+      toggle: id => this.toggle(id), replay: openTaskAtReplay,
+    });
+  }
+
+  update(rows: Summary[], changed: boolean) {
+    this.rows = rows;
+    const tasks = new Map(rows.map(row => [row.task_id, row]));
+    for (const [id, slot] of [...this.slots]) {
+      const row = tasks.get(id);
+      if (!row || replaced(slot.summary, row) || slot.detail && replaced(slot.detail, row)) {
+        this.remove(id, slot);
+        if (row) this.expand(row);
+        changed = true;
+      } else {
+        slot.summary = row;
+        slot.error = false;
+      }
+    }
+    this.pump();
+    if (changed) render();
+  }
+
+  // Limit parallel reads without tying the lifetime of a slot to the index poll that started it.
+  private pump() {
+    let available = 4;
+    for (const slot of this.slots.values()) if (slot.controller) available--;
+    for (const slot of this.slots.values()) {
+      if (!available) break;
+      if (slot.controller || slot.error || slot.detail && slot.detail.version >= slot.summary.version) continue;
+      available--;
+      void this.load(slot);
+    }
+  }
+
+  private async load(slot: SlotData) {
+    const session = this.generation, generation = slot.generation;
+    const expired = () => session !== this.generation || generation !== slot.generation;
+    const { summary, detail } = slot;
+    const controller = slot.controller = new AbortController();
+    try {
+      const { data } = await readTask(summary.task_id, detail?.version ?? 0, controller.signal);
+      if (expired()) return;
+      // A later index may already know this version. Validate against it when available.
+      const expected = data.version === slot.summary.version ? slot.summary : summary;
+      slot.detail = reconcileTaskDelta(detail, expected, this.instance, data);
+    } catch (error) {
+      if (expired()) return;
+      if (error instanceof Response && error.status === 401) return pairing.lock();
+      if (error instanceof InvalidDelta) slot.detail = undefined;
+      slot.error = true;
+    }
+    slot.controller = undefined;
+    this.draw();
+    this.pump();
+  }
+}
+
+function closeProject() {
+  if (!projectSession) return;
+  projectSession.dispose();
+  projectSession = undefined;
+  showEmpty(true);
+}
+
+function updateProject(rows: Summary[], changed: boolean) {
+  if (!projectSession || projectSession.name !== project || projectSession.instance !== instance) {
+    closeProject();
+    projectSession = new ProjectSession(project, instance, rows);
+    changed = true;
+  }
+  projectSession.update(rows, changed);
 }
 
 const reviews = setupDecisionReviews(async (task, signal) => {
@@ -496,6 +684,7 @@ async function poll() {
         reminders.clear();
         reviews.clear();
         disposeReplay();
+        closeProject();
         instance = index.instance;
         current = undefined;
         showEmpty(false);
@@ -506,20 +695,19 @@ async function poll() {
     }
     let summary = tasks.find(row => row.task_id === selected);
     const fallback = tasks.find(row => row.status === 'waiting') ?? tasks.find(row => row.status === 'running') ?? tasks[0];
-    // The project view is served entirely from the task index. A task deep
-    // link always wins, including a standalone one with a stale project name.
+    // A task deep link always wins, including a standalone one with a stale project name.
     if (!project && !selected && fallback.project && tasks.filter(row => row.project === fallback.project).length > 1) {
       select(fallback.project);
     }
-    if (project && !selected && tasks.some(row => row.project === project)) {
-      if (changed || instance !== index.instance) render();
+    const rows = project && !selected ? tasks.filter(row => row.project === project) : [];
+    if (rows.length) {
       instance = index.instance;
+      updateProject(rows, changed);
       connected(true);
       return;
     }
     // Invalidate synchronously, even if fetching the replacement history fails.
-    if (current && (!summary || instance !== index.instance || current.started_at !== summary.started_at ||
-        current.version > summary.version || current.version === summary.version && current.updated_at !== summary.updated_at)) {
+    if (current && (!summary || instance !== index.instance || replaced(current, summary))) {
       reminders.clear();
       reviews.clear();
       disposeReplay();
@@ -550,28 +738,12 @@ async function poll() {
     if (!current || instance !== index.instance || current.version !== summary.version || current.started_at !== summary.started_at ||
         current.updated_at !== summary.updated_at || !offline.hidden) {
       const previous = current;
-      const cursor = previous?.version ?? 0;
-      const { data } = await read<Omit<Detail, 'instance'>>(`/api/tasks/${encodeURIComponent(selected)}?after_seq=${cursor}`);
+      const { data } = await readTask(selected, previous?.version ?? 0);
       if (id !== requestId) return;
-      // A restore can race the index read. An empty delta is safe to append
-      // only if the server still identifies the same last receipt.
-      if (previous && (data.started_at !== previous.started_at || data.version < cursor ||
-          data.version === cursor && (data.updated_at !== previous.updated_at ||
-            data.last_event.event_id !== previous.last_event.event_id))) {
-        reviews.clear();
-        disposeReplay();
-        current = undefined;
-        showEmpty(true);
-        return;
-      }
-      if (data.task_id !== selected || data.version !== cursor + data.events.length ||
-          data.events.some((event, i) => event.seq !== cursor + i + 1)) {
-        throw new Error(t('简报序号不连续', 'Report sequence is not contiguous'));
-      }
+      current = reconcileTaskDelta(previous, summary, index.instance, data);
       // A reader could have opened a panel on the old snapshot while the delta was in flight.
       reminders.clear();
       instance = index.instance;
-      current = { ...data, instance, events: [...(previous?.events ?? []), ...data.events] };
       // A report can arrive between the list and detail reads.
       tasks = tasks.map(row => row === summary ? {
         ...row, actor: data.actor, status: data.status, updated_at: data.updated_at, version: data.version,
@@ -589,7 +761,13 @@ async function poll() {
   } catch (error) {
     if (id !== requestId) return;
     if (error instanceof Response && error.status === 401) pairing.lock();
-    else {
+    else if (error instanceof InvalidDelta && current) {
+      reminders.clear();
+      reviews.clear();
+      disposeReplay();
+      current = undefined;
+      showEmpty(true);
+    } else {
       reviews.clear();
       connected(false);
     }
@@ -623,6 +801,7 @@ const pairing = setupPairing(() => {
   connected(true);
 }, poll);
 
+const canvasSettings = setupCanvasSettings(changed => projectSession?.settingsChanged(changed));
 for (let n = 1; n <= MAX_TREES; n++) limit.add(new Option(String(n)));
 const preferences = setupFeaturedTrees(value => {
   featured = value;
@@ -648,10 +827,9 @@ setupLanguage(() => {
   if (connection.className) connected(offline.hidden);
   else connection.setAttribute('aria-label', t('连接中', 'Connecting'));
   renderNav();
-  const map = !!project && !selected && tasks.some(row => row.project === project);
-  relocalize(current, map || !!replay);
+  relocalize(current, !!projectSession || !!replay);
   replay?.refresh(true);
-  if (map) renderProject(tasks.filter(row => row.project === project), openTask);
+  projectSession?.draw();
 });
 query.before(icon('search'));
 query.oninput = renderNav;

@@ -1971,6 +1971,299 @@ test('切换中英文保留镜头、折叠、选中、浮窗和设置草稿，�
 
 const projectCard = (page: Page, id: string) => page.locator('.project-node[data-task-id="' + id + '"]');
 
+async function projectSettings(page: Page, projectExpansion: 'none' | 'remember' = 'none', entryCamera: 'latest' | 'fit' = 'latest') {
+  await page.addInitScript(settings => localStorage.setItem('sitrepd:canvas-settings', JSON.stringify(settings)),
+    { v: 1, projectExpansion, densityControl: 'global', entryCamera });
+}
+
+const projectSlot = (page: Page, id: string) => page.locator('#project-slots .project-slot[data-task-id="' + id + '"]');
+const slotHeader = (page: Page, id: string) => page.locator('#project-headers .project-slot-header[data-task-id="' + id + '"]');
+const expand = (page: Page, id: string) => projectCard(page, id).locator('.project-expand');
+
+test('inline project keeps slow reads alive across index polls and fetches deltas only for expanded tasks', async t => {
+  const { submit, newPage, detailRequests } = await setup(t, 1800, false);
+  const id = 'cache:live';
+  const events = noiseEvents(id);
+  await submit(noiseEvents('idle')[0], ...events.slice(0, 3), noiseEvents('closed')[0],
+    { v: 1, actor: 'lead', task_id: 'closed', type: 'finish', result: 'done',
+      base_version: 1, event_id: 'done', text: 'Complete', evidence: 'Verified' });
+  const path = '/api/tasks/cache%3Alive';
+  const reads: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    tab.on('request', request => {
+      const { pathname, search } = new URL(request.url());
+      if (pathname === path) reads.push(search);
+    });
+    await tab.route('**' + path + '?after_seq=0', async route => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    }, { times: 1 });
+  });
+  await page.locator('.project-slot[data-state=loading]').waitFor();
+  assert.equal(await expand(page, id).getAttribute('aria-expanded'), 'true');
+  await page.locator('#zoom-in').click();
+  const manual = await camera(page);
+  await page.waitForResponse('**/api/tasks');
+  release();
+  await node(page, 'e03').waitFor();
+  assert.deepEqual(await camera(page), manual);
+  assert.deepEqual(detailRequests, [path]);
+  await submit(noiseEvents('idle')[1], events[3]);
+  await node(page, 'e04').waitFor();
+  assert.deepEqual(reads, ['?after_seq=0', '?after_seq=3']);
+  assert.deepEqual(detailRequests, [path, path]);
+  await expand(page, id).press('Enter');
+  await submit(events[4]);
+  await projectCard(page, id).locator('.project-unread').filter({ hasText: '+5' }).waitFor();
+  assert.deepEqual(detailRequests, [path, path]);
+  await page.route('**' + path + '?after_seq=0', route => route.fulfill({ status: 401 }), { times: 1 });
+  await expand(page, id).press('Enter');
+  await page.locator('#pair-code').waitFor();
+  assert.equal(await page.locator('.project-slot, .project-slot-header, .node, .project-node').count(), 0);
+});
+
+test('inline project discards a broken delta and rebuilds from zero on rollback or replacement', async t => {
+  const { newPage, submit, client } = await setup(t);
+  await submit(...sample.slice(0, 2));
+  const early = await readTask(client, taskId);
+  const page = await newPage(1440, false, '/?project=帮助中心迁移', 'en-US');
+  await node(page, 'e02').waitFor();
+  const request = '**/api/tasks/' + taskId + '?after_seq=';
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.route(request + '2', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.events[0].seq++;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await submit(sample[2]);
+  await refresh();
+  await page.locator('.project-slot[data-state=error]').waitFor();
+  assert.equal(await page.locator('.node').count(), 0);
+  const retry = page.waitForRequest(request + '0');
+  await refresh();
+  await retry;
+  await node(page, 'e03').waitFor();
+
+  let snapshot = early;
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const { started_at, updated_at, version } = snapshot;
+    Object.assign(json.tasks[0], { started_at, updated_at, version });
+    await route.fulfill({ response, json });
+  });
+  await page.route(request + '0', route => route.fulfill({ json: snapshot }));
+  for (const started_at of [early.started_at, new Date(Date.parse(early.started_at) - 1000).toISOString()]) {
+    await node(page, 'e01').locator('.node-open').press('Enter');
+    snapshot = { ...early, started_at };
+    const reload = page.waitForResponse(request + '0');
+    await refresh();
+    await reload;
+    await page.locator('.project-slot[data-state=ready]').waitFor();
+    assert.ok(await page.locator('#node-inspector').isHidden());
+    assert.equal(await page.locator('.node').count(), 2);
+  }
+});
+
+test('inline project keeps duplicate event, branch and capsule identities separate through folding, inspection and replay', async t => {
+  const { submit, newPage, detailRequests, url } = await setup(t);
+  const a = 'cache:trial', b = 'cache:live';
+  await submit(...noiseEvents(a), ...noiseEvents(b));
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    await projectSettings(tab);
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+    await tab.clock.install({ time: new Date('2026-01-01') });
+  });
+  await projectCard(page, b).waitFor();
+  const controls = page.locator('#view-mode:visible, #node-filter:visible, #spotlight:visible');
+  const positions = () => page.locator('.project-node').evaluateAll(cards => cards.map(el =>
+    [(el as HTMLElement).offsetLeft, (el as HTMLElement).offsetTop]));
+  const initial = await positions();
+  assert.equal(await controls.count(), 0);
+  assert.deepEqual(detailRequests, []);
+  await fitOverview(page);
+  await projectCard(page, b).locator('.project-preview').click();
+  await page.locator('#hud-panel[data-preview] .project-expand').click();
+  const cluster = (id: string) => page.locator(`.cluster[data-task-id="${id}"][data-capsule-id="@d:e36"]`);
+  await assertLatestCentered(page, cluster(b));
+  assert.equal(await controls.count(), 3);
+  await fitOverview(page);
+  await expand(page, a).click();
+  await assertLatestCentered(page, cluster(a));
+  assert.equal(await controls.count(), 3);
+  for (const id of ['replay', 'replay-stage', 'topic-rail', 'unread', 'modules']) {
+    assert.ok(await page.locator('#' + id).isHidden(), id);
+  }
+  assert.deepEqual(await positions(), initial);
+  assert.equal(page.url(), url + '/?project=Tracking');
+  const first = await box(projectSlot(page, a));
+  assert.ok(first.bottom < (await box(projectSlot(page, b))).y);
+  assert.ok(first.width > 1440);
+  assert.equal(await page.locator('.slot-link[data-task-id]:not([marker-end])').count(), 2);
+  assert.equal(await page.locator('.stage-frame[data-task-id]').count(), 6);
+  assert.deepEqual(await edge(page, 'e01', 'e02').evaluateAll(edges => edges.map(e => e.getAttribute('data-task-id')).sort()),
+    [a, b].sort());
+  await page.locator('#spotlight').click();
+  assert.deepEqual(await page.locator('.spotlight .slot-link').evaluateAll(links =>
+    links.map(link => getComputedStyle(link).opacity)), ['1', '1']);
+  await page.locator('#spotlight').click();
+  await page.locator('#view-mode [data-mode=full]').click();
+  assert.equal(await page.locator('.cluster').count(), 0);
+  await page.locator('#view-mode [data-mode=condensed]').click();
+  assert.equal(await page.locator('.cluster').count(), 4);
+  const tab = await page.context().newPage();
+  await tab.goto(url + '/icon.svg');
+  await tab.evaluate(() => localStorage.setItem('sitrepd:canvas-settings',
+    JSON.stringify({ v: 1, projectExpansion: 'none', densityControl: 'per-task', entryCamera: 'latest' })));
+  await page.bringToFront();
+  await page.locator('#view-mode').waitFor({ state: 'hidden' });
+  await fitOverview(page);
+  const density = slotHeader(page, a).locator('.slot-density button');
+  await density.filter({ hasText: 'Full' }).click();
+  assert.equal(await cluster(a).count(), 0);
+  assert.equal(await cluster(b).count(), 1);
+  await density.filter({ hasText: 'Compact' }).press('Enter');
+  await cluster(a).locator('.cluster-toggle').press('Enter');
+  assert.equal(await node(page, 'e36').getAttribute('data-task-id'), a);
+  assert.equal(await cluster(b).count(), 1);
+  const item = (task: string, event: string) => page.locator(`.node[data-task-id="${task}"][data-event-id="${event}"]`);
+  await item(a, 'e03').locator('.branch-toggle').press('Enter');
+  assert.equal(await node(page, 'e04').getAttribute('data-task-id'), b);
+  await item(b, 'e01').locator('.node-open').press('Enter');
+  for (const [key, id] of [
+    ['ArrowRight', 'e02'], ['ArrowRight', 'e03'], ['ArrowRight', 'e04'],
+    ['ArrowDown', 'e05'], ['ArrowUp', 'e04'], ['ArrowLeft', 'e03'],
+  ]) {
+    await page.keyboard.press(key);
+    assert.equal(await page.locator('.node.selected').getAttribute('data-task-id'), b);
+    assert.equal(await page.locator('#node-inspector[data-task-id="' + b + '"]').getAttribute('data-event-id'), id);
+  }
+  await typeButton(page).click();
+  await typeOption(page, 'decision').uncheck();
+  await escape(page);
+  await item(b, 'e03').locator('.node-open').press('Enter');
+  await page.keyboard.press('ArrowLeft');
+  await page.locator('#node-inspector .show-category').click();
+  assert.ok(await item(b, 'e02').locator('.node-open:focus').isVisible());
+  assert.equal(await node(page, 'e02').count(), 2);
+  assert.equal(await node(page, 'e04').getAttribute('data-task-id'), b);
+  assert.equal(detailRequests.length, 2);
+  await page.clock.pauseAt(new Date('2026-01-02'));
+  await page.locator('#replay-node').click();
+  await replayRange(page).waitFor();
+  await checkReplay(page, 2, 50, true);
+  assert.equal(new URL(page.url()).searchParams.get('task'), b);
+  assert.equal(await page.locator('.project-slot-header, .project-slot, .project-node').count(), 0);
+});
+
+test('inline project remembers opaque selections and explicit collapse, recovers filtered slots and clears on lock', async t => {
+  const { submit, newPage, approve, detailRequests } = await setup(t, 1800, false);
+  const a = 'cache:trial', b = 'cache:live';
+  const events = noiseEvents(a);
+  await submit(events[0], events[1], noiseEvents(b)[0]);
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', async tab => {
+    await projectSettings(tab, 'remember', 'fit');
+    await tab.emulateMedia({ reducedMotion: 'reduce' });
+  });
+  const controls = page.locator('#view-mode:visible, #node-filter:visible, #spotlight:visible');
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('sitrepd:project-expanded')!));
+  await node(page, 'e01').waitFor();
+  assert.equal(await node(page, 'e01').getAttribute('data-task-id'), b);
+  assert.deepEqual(await camera(page), await fitOverview(page));
+  await expand(page, a).click();
+  await node(page, 'e02').waitFor();
+  const { v, projects } = await saved();
+  assert.equal(v, 1);
+  const [key] = Object.keys(projects);
+  assert.match(key, /^p:[\w-]{43}$/);
+  assert.equal(projects[key].length, 2);
+  for (const hash of projects[key]) assert.match(hash, /^e:[\w-]{43}$/);
+  await typeButton(page).click();
+  await typeOption(page, 'start').uncheck();
+  await escape(page);
+  await fitOverview(page);
+  assert.equal(await page.locator('.project-node').count(), 2);
+  assert.ok(await page.locator('#no-matches').isHidden());
+  assert.equal(await node(page, 'e02').count(), 1);
+  await projectSlot(page, b).locator('.slot-reset').click();
+  assert.equal(await node(page, 'e01').count(), 2);
+  await page.locator(`.node[data-task-id="${b}"] .node-open`).press('Enter');
+  await slotHeader(page, b).locator('.project-expand').click();
+  assert.ok(await page.locator('#node-inspector').isHidden());
+  assert.ok(await expand(page, b).evaluate(el => el === document.activeElement));
+  await page.reload();
+  await approve(page);
+  await node(page, 'e02').waitFor();
+  assert.equal(await node(page, 'e01').getAttribute('data-task-id'), a);
+  await slotHeader(page, a).locator('.project-expand').click();
+  assert.equal(await controls.count(), 0);
+  assert.deepEqual((await saved()).projects[key], []);
+  const before = detailRequests.length;
+  await page.reload();
+  await approve(page);
+  await projectCard(page, b).waitFor();
+  assert.equal(await page.locator('.project-slot').count(), 0);
+  assert.equal(detailRequests.length, before);
+  await expand(page, b).click();
+  await node(page, 'e01').locator('.node-open').click();
+  assert.equal(await page.evaluate(() => {
+    document.getElementById('lock')!.click();
+    return !!document.querySelector('.project-node, .project-slot, .project-slot-header, .slot-link, .node, #node-inspector[data-task-id]') ||
+      /cache:live|cache:trial|Tracking|Enable project tracking/.test(document.body.innerHTML + JSON.stringify([localStorage, sessionStorage]));
+  }), false);
+});
+
+test('inline project headers follow horizontal pans and stay clickable at desktop and mobile zoom levels', async t => {
+  const { submit, newPage } = await setup(t);
+  await submit(...noiseEvents(taskId).slice(0, 18));
+  for (const width of [1440, 320]) {
+    const touch = width === 320;
+    const activate = (button: Locator) => touch ? button.tap() : button.click();
+    const page = await newPage(width, touch, '/?project=Tracking', 'en-US', async tab => {
+      if (touch) await tab.setViewportSize({ width, height: 568 });
+      await tab.emulateMedia({ reducedMotion: 'reduce' });
+    });
+    await assertLatestCentered(page, node(page, 'e18'));
+    await checkViewport(page);
+    const header = slotHeader(page, taskId);
+    const bar = await box(header);
+    assert.ok((await box(projectSlot(page, taskId))).x < 0);
+    for (const zoom of [1, 1.24]) {
+      if (zoom > 1) await activate(page.locator('#zoom-in'));
+      const before = await camera(page);
+      approx(before.zoom, zoom, .001);
+      await page.mouse.move(width / 4, 330);
+      await page.mouse.down();
+      await page.mouse.move(width / 4 + width / 3, 330, { steps: 6 });
+      await page.mouse.up();
+      approx((await camera(page)).x - before.x, width / 3);
+      const rect = await box(header);
+      assert.ok(rect.x >= 0 && rect.right <= width);
+      approx(rect.height, bar.height);
+      for (const dock of await page.locator('.dock').all()) assert.ok(separate(rect, await box(dock)));
+    }
+    await header.hover();
+    await page.mouse.wheel(0, 240);
+    await page.waitForFunction(() => Number(document.getElementById('canvas-stage')!.dataset.zoom) < 1);
+    await activate(header.locator('.project-expand'));
+    assert.equal(await projectSlot(page, taskId).count(), 0);
+    assert.equal(await expand(page, taskId).getAttribute('aria-expanded'), 'false');
+    await activate(expand(page, taskId));
+    await assertLatestCentered(page, node(page, 'e18'));
+    const overview = await fitOverview(page);
+    if (touch) assert.ok(overview.zoom < .22);
+    await activate(header.locator('.project-open'));
+    await page.locator('#canvas-stage[data-level=task]').waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('task'), taskId);
+    assert.equal(await header.count(), 0);
+    await page.context().close();
+  }
+});
+
 const historicalMarkup = '<img src="/no-such-file" onerror="alert(1)">';
 
 async function reminderWorkspace(t: TestContext) {
@@ -1986,6 +2279,7 @@ async function reminderWorkspace(t: TestContext) {
     { ...target, ...start }, { ...target, ...problem });
   const requests: string[] = [];
   const page = await newPage(320, true, '/?project=Cache', 'en-US', async tab => {
+    await projectSettings(tab);
     await tab.emulateMedia({ reducedMotion: 'reduce' });
     tab.on('request', request => {
       const { pathname, search } = new URL(request.url());
@@ -2126,6 +2420,7 @@ test('320px decision reviews follow later project work on a closed task and stay
     { ...source, type: 'start', project: 'Help Center Migration', text: 'Revise routing', event_id: 'start', base_version: 0 });
   const requests: string[] = [];
   const page = await newPage(320, true, '/?project=Help+Center+Migration', 'en-US', async tab => {
+    await projectSettings(tab);
     await tab.emulateMedia({ reducedMotion: 'reduce' });
     tab.on('request', request => {
       const { pathname, search } = new URL(request.url());
@@ -2261,6 +2556,7 @@ test('mobile task and project entry centers the latest card below the controls a
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));
   for (const width of [320, 390]) {
     const page = await newPage(width, true, '/?task=' + taskId, 'en-US', async tab => {
+      await projectSettings(tab);
       await tab.emulateMedia({ reducedMotion: 'reduce' });
       await tab.setViewportSize({ width, height: width === 320 ? 568 : 800 });
     });
@@ -2296,8 +2592,10 @@ test('mobile task and project entry centers the latest card below the controls a
 test('short windows keep oversized project and report headers clickable at 100%', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample);
-  const page = await newPage(960, false, '/?project=帮助中心迁移', 'en-US',
-    tab => tab.setViewportSize({ width: 960, height: 290 }));
+  const page = await newPage(960, false, '/?project=帮助中心迁移', 'en-US', async tab => {
+    await projectSettings(tab);
+    await tab.setViewportSize({ width: 960, height: 290 });
+  });
   for (const card of [projectCard(page, taskId), node(page, 'e15')]) {
     await card.waitFor();
     assert.equal((await camera(page)).zoom, 1);
@@ -2318,7 +2616,7 @@ test('the project map follows a newly cancelled branch and respects manual zoom 
   const branch = extra.filter(e => e.task_id === 'docs-suggest');
   const others = extra.filter(e => e.task_id !== 'docs-suggest');
   await submit(...sample, ...branch.slice(0, 2), ...others.slice(0, -1));
-  const page = await newPage();
+  const page = await newPage(1440, false, '/', undefined, projectSettings);
   await assertLatestCentered(page, projectCard(page, 'docs-localize'));
   await submit(branch[2]);
   const cancelled = projectCard(page, 'docs-suggest');
@@ -2336,7 +2634,7 @@ test('project map follows a committed rollover, isolates case variants and survi
   const first = { v: 1, actor: 'lead', type: 'start', task_id: 'importer', project: 'Catalog',
     text: 'Import products', next: 'Check totals', event_id: 'open', base_version: 0 } as const;
   await submit(first, { ...first, task_id: 'private', project: 'catalog', text: 'Unrelated project' });
-  const page = await newPage(1440, false, '/?project=Catalog', 'en-US');
+  const page = await newPage(1440, false, '/?project=Catalog', 'en-US', projectSettings);
   const source = projectCard(page, first.task_id);
   await source.waitFor();
   // Only the native test client issues writes. The browser stays paired for reads.
@@ -2385,7 +2683,7 @@ test('project map follows a committed rollover, isolates case variants and survi
 test('项目树只读列表摘要，支持任务分叉、预览、下钻、面包屑、Esc 和跨层已读', async t => {
   const { newPage, submit, detailRequests, approve } = await setup(t);
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));
-  const page = await newPage(1440, false, '/?source=demo#canvas');
+  const page = await newPage(1440, false, '/?source=demo#canvas', undefined, projectSettings);
   const root = projectCard(page, 'docs-move');
   await root.waitFor();
   const url = () => new URL(page.url());
@@ -2734,7 +3032,7 @@ test('mobile sidebar keeps replay, camera, read cursors and focus stable across 
 test('从任务返回项目树后，迟到的详情响应不能覆盖新视图', async t => {
   const { newPage, submit } = await setup(t);
   await submit(...sample, ...fixture('demo/project-zh.ndjson'));
-  const page = await newPage(768, false, '/?task=docs-localize');
+  const page = await newPage(768, false, '/?task=docs-localize', undefined, projectSettings);
   const back = page.locator('#project-back');
   await back.waitFor();
   const path = '**/api/tasks/docs-localize?after_seq=3';
@@ -3032,6 +3330,10 @@ test('in-flight and later reports stay buffered during replay without reading th
   const read = () => page.evaluate(() => Object.keys(localStorage)
     .filter(key => key.startsWith('sitrepd:seen:')).map(key => JSON.parse(localStorage[key]).seq));
   assert.deepEqual(await read(), [8]);
+  const [key, raw] = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('sitrepd:seen:'))!);
+  assert.match(key, /^sitrepd:seen:[\w-]{43}$/);
+  const savedCursor = JSON.parse(raw);
+  for (const value of [savedCursor.event, savedCursor.time, savedCursor.instance]) assert.match(value, /^[\w-]{43}$/);
   await page.locator('#silent').waitFor();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -3423,6 +3725,7 @@ test('an empty task starts at a neutral zoom and follows the first matching repo
   const { newPage, submit } = await setup(t);
   await submit(...sample.slice(0, 2));
   const page = await newPage(1440, false, '/?project=帮助中心迁移', 'en-US', async tab => {
+    await projectSettings(tab);
     await tab.addInitScript(() => {
       localStorage.setItem('sitrepd:node-kinds', JSON.stringify({ v: 1, hidden: ['start', 'progress'] }));
     });

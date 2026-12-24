@@ -1,6 +1,6 @@
 import type { View } from './camera.js';
 import type { Box, layoutTree } from './layout.js';
-import { deadEnd, projectTone, type layoutProject } from './project.js';
+import { deadEnd, projectTone, type layoutProject, type composeProject } from './project.js';
 import { tone } from './tiles.js';
 import { icon } from './ui.js';
 
@@ -65,7 +65,7 @@ export class Minimap {
   replay({ tiles, frames, bounds }: ReturnType<typeof layoutTree>) {
     if (!tiles.size || !bounds.width || !bounds.height) return this.clear();
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
-    this.left = (width - bounds.width * this.scale) / 2;
+    this.left = (width - bounds.width * this.scale) / 2 - bounds.x * this.scale;
     this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;
     // Keep one representative per subpixel cell in dense histories. Power-of-two
     // cells keep the same representatives as the prefix grows between levels.
@@ -115,18 +115,20 @@ export class Minimap {
     this.sync();
   }
 
-  draw(scene: ReturnType<typeof layoutTree | typeof layoutProject>) {
+  draw(scene: ReturnType<typeof layoutTree | typeof layoutProject>,
+      slots?: ReturnType<typeof composeProject>['slots'],
+      views?: ReadonlyMap<string, { scene: ReturnType<typeof layoutTree> }>) {
     const { tiles, bounds } = scene;
     this.clear();
     if (!tiles.size) return;
     this.scale = Math.min((width - 2 * pad) / bounds.width, (height - 2 * pad) / bounds.height);
-    this.left = (width - bounds.width * this.scale) / 2;
+    this.left = (width - bounds.width * this.scale) / 2 - bounds.x * this.scale;
     this.top = (height - bounds.height * this.scale) / 2 - bounds.y * this.scale;
-    const drawRect = (box: Box, type: string) => {
+    const drawRect = (box: Box, type: string, origin = { x: 0, y: 0 }) => {
       const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
       rect.classList.add(type);
       rect.setAttribute('rx', type === 'map-frame' ? '3' : '1.5');
-      setBox(rect, this.left + box.x * this.scale, this.top + box.y * this.scale,
+      setBox(rect, this.left + (box.x + origin.x) * this.scale, this.top + (box.y + origin.y) * this.scale,
         box.width * this.scale, box.height * this.scale);
       this.scene.append(rect);
       return rect;
@@ -138,8 +140,20 @@ export class Minimap {
         rect.dataset.tone = tone(box.node);
         if (box.node.outcome) rect.dataset.outcome = box.node.outcome;
       } else {
+        rect.dataset.taskId = box.task.task_id;
         rect.dataset.tone = projectTone(box.task.status);
         if (deadEnd(box)) rect.dataset.outcome = 'dropped';
+      }
+    }
+    if (slots && views) for (const [id, slot] of slots) {
+      drawRect(slot, 'map-slot').dataset.taskId = id;
+      const inner = views.get(id)!.scene;
+      for (const frame of inner.frames) drawRect(frame, 'map-frame', slot.origin).dataset.taskId = id;
+      for (const box of inner.tiles.values()) {
+        const rect = drawRect(box, 'map-node', slot.origin);
+        rect.dataset.taskId = id;
+        rect.dataset.tone = tone(box.node);
+        if (box.node.outcome) rect.dataset.outcome = box.node.outcome;
       }
     }
     this.sync();

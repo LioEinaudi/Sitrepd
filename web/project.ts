@@ -1,6 +1,7 @@
 import type { TaskSummary } from './types.js';
 import { t } from './i18n.js';
 import type { Box } from './layout.js';
+import type { View } from './camera.js';
 import { button, el, icon, statuses, time } from './ui.js';
 
 type ProjectTile = Box & { task: TaskSummary };
@@ -78,6 +79,104 @@ export function layoutProject(tasks: readonly TaskSummary[], narrow = false) {
   return { bounds, tiles, edges, latest };
 }
 
+export function defaultExpandedTaskId(tasks: readonly TaskSummary[]) {
+  let active: TaskSummary | undefined;
+  for (const task of tasks) {
+    if ((task.status === 'running' || task.status === 'waiting') &&
+        (!active || moreRecent(task, active))) active = task;
+  }
+  return active?.task_id ?? layoutProject(tasks).latest?.task.task_id;
+}
+
+type Point = [number, number];
+export type ProjectSlot = Box & { origin: { x: number; y: number }; path: string };
+const desktopLane = { bandGap: 84, laneGap: 52, headerReserve: 54, padX: 24, padY: 20, minBodyHeight: 152 };
+const compactLane = { bandGap: 56, laneGap: 36, headerReserve: 46, padX: 14, padY: 14, minBodyHeight: 114 };
+
+function roundedPath(points: Point[]) {
+  let path = 'M ' + points[0].join(' ');
+  for (let i = 1; i < points.length - 1; i++) {
+    const [x, y] = points[i];
+    const [px, py] = points[i - 1], [nx, ny] = points[i + 1];
+    const radius = Math.min(12, Math.hypot(px - x, py - y) / (i === 1 ? 1 : 2),
+      Math.hypot(nx - x, ny - y) / (i === points.length - 2 ? 1 : 2));
+    path += ` L ${x + Math.sign(px - x) * radius} ${y + Math.sign(py - y) * radius}`;
+    path += ` Q ${x} ${y} ${x + Math.sign(nx - x) * radius} ${y + Math.sign(ny - y) * radius}`;
+  }
+  return path + ' L ' + points[points.length - 1].join(' ');
+}
+
+export function composeProject(skeleton: ReturnType<typeof layoutProject>, expandedInputs: ReadonlyMap<string, Box>,
+    narrow = false) {
+  const { bandGap, laneGap, headerReserve, padX, padY, minBodyHeight } = narrow ? compactLane : desktopLane;
+  const { gap, rowGap } = narrow ? compact : desktop;
+  const cards = [...skeleton.tiles.values()];
+  const owners = cards.filter(card => expandedInputs.has(card.task.task_id))
+    .sort((a, b) => a.x - b.x || a.y - b.y || a.task.task_id.localeCompare(b.task.task_id));
+  const slots = new Map<string, ProjectSlot>();
+  let minX = 0, maxX = skeleton.bounds.width, bottom = skeleton.bounds.height;
+  let cursorY = bottom + bandGap;
+  let trackIndex = 0;
+  for (const owner of owners) {
+    const id = owner.task.task_id;
+    const inner = expandedInputs.get(id)!;
+    const x = owner.x, y = cursorY;
+    const width = Math.max(owner.width, inner.width + 2 * padX);
+    const height = headerReserve + 2 * padY + Math.max(minBodyHeight, inner.height);
+    const origin = { x: x + padX - inner.x, y: y + headerReserve + padY - inner.y };
+    const startX = x + owner.width / 2, startY = owner.y + owner.height;
+    const endX = x + Math.min(owner.width / 2, width / 2);
+    const points: Point[] = [[startX, startY]];
+    const blocks = (box: Box, at: number) => at >= box.x - 10 && at <= box.x + box.width + 10;
+    const lowerCard = cards.some(card => card.y > owner.y && blocks(card, startX));
+    // Walk back through earlier lanes in descending x order. A leftward
+    // detour can itself be blocked even if the original stem was clear.
+    let clearX = endX;
+    for (const earlier of [...slots.values()].reverse()) {
+      if (blocks(earlier, endX) || blocks(earlier, clearX)) clearX = earlier.x - 22 - trackIndex * 14;
+    }
+    if (lowerCard || clearX !== endX) {
+      // Keep tracks inside even a narrow gutter. Lower cards exit above
+      // the return channels of higher cards sharing their center line.
+      const offset = -trackIndex * Math.min(4, 8 / Math.max(1, owners.length - 1));
+      const channel = skeleton.bounds.height + 20 + offset;
+      if (lowerCard) {
+        const gutterX = x + owner.width + gap / 2 + offset;
+        const exit = startY + rowGap / 2;
+        points.push([startX, exit], [gutterX, exit], [gutterX, channel]);
+        maxX = Math.max(maxX, gutterX);
+      } else points.push([startX, channel]);
+      points.push([clearX, channel]);
+      if (clearX !== endX) {
+        const approach = y - Math.min(laneGap - 8, 18 + trackIndex * 10);
+        points.push([clearX, approach], [endX, approach]);
+        minX = Math.min(minX, clearX);
+      }
+      trackIndex++;
+    }
+    points.push([endX, y]);
+    slots.set(id, { x, y, width, height, origin, path: roundedPath(points) });
+    maxX = Math.max(maxX, x + width);
+    bottom = y + height;
+    cursorY = bottom + laneGap;
+  }
+  return { bounds: { x: minX, y: 0, width: maxX - minX, height: bottom }, slots };
+}
+
+type SafeArea = { left: number; top: number; right: number; bottom: number };
+
+export function headerBox(slot: Box, view: View, safe: SafeArea, height: number, previousBottom?: number): Box | undefined {
+  const left = view.x + slot.x * view.zoom, right = left + slot.width * view.zoom;
+  const top = view.y + slot.y * view.zoom, bottom = top + slot.height * view.zoom;
+  if (bottom < safe.top + 36 || top > safe.bottom - 28 || right < safe.left + 48 || left > safe.right - 48) return;
+  const width = Math.max(180, Math.min(safe.right - safe.left, right - left, Math.max(320, slot.width * view.zoom)));
+  const minY = Math.max(safe.top, previousBottom ?? safe.top) + 4;
+  if (minY + height > safe.bottom) return;
+  const x = Math.max(safe.left, Math.min(left, right - width, safe.right - width));
+  const y = Math.max(minY, Math.min(top + 8 * Math.min(1, view.zoom), bottom - height - 6, safe.bottom - height));
+  return { x, y, width, height };
+}
+
 export function projectEdge({ from, to }: ProjectEdge) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   const x = from.x + from.width, mid = (x + to.x) / 2;
@@ -106,7 +205,8 @@ function signal(task: TaskSummary) {
   if (next) return el('span', 'line project-next', icon('next'), el('span', '', next));
 }
 
-export function projectTile(tile: ProjectTile, unread: number, open: (id: string) => void, preview: (id: string) => void) {
+export function projectTile(tile: ProjectTile, unread: number, open: (id: string) => void, preview: (id: string) => void,
+    expanded: boolean, toggle: (id: string) => void) {
   const { task, x, y, width, height } = tile;
   const { task_id: id, goal, status, stage_count: stages, version } = task;
   const stats = t(`${stages} 阶段 · ${version} 节点`,
@@ -119,13 +219,18 @@ export function projectTile(tile: ProjectTile, unread: number, open: (id: string
   const date = el('span', 'line project-range', icon('time'), time(task.started_at), '–', time(task.updated_at));
   const caption = el('span', 'project-goal', goal);
   caption.title = goal;
-  const foot = el('span', 'line project-foot',
-    el('span', 'project-stats', stats), el('span', 'line project-enter', t('进入画布', 'Open'), icon('next')));
-  const enter = button('project-open', t('进入画布 ', 'Open ') + id + ' · ' + statuses[status] + ' · ' + goal,
+  const focus = t('专注打开 ↗', 'Focus ↗');
+  const count = el('span', 'project-stats', stats);
+  count.title = stats;
+  const foot = el('span', 'line project-foot', count, el('span', 'project-enter', focus));
+  const enter = button('project-open', `${focus} ${id} · ${statuses[status]} · ${goal}`,
     () => open(id), head, date, el('span', 'project-body', caption, signal(task)), foot);
+  const action = expanded ? t('收起 ▴', 'Collapse ▴') : t('展开 ▾', 'Expand ▾');
+  const expand = button('project-expand', action + ' ' + id, () => toggle(id), action);
+  expand.setAttribute('aria-expanded', String(expanded));
   const peek = button('project-preview', t('预览任务 ', 'Preview task ') + id, () => preview(id), icon('eye'));
   peek.title = t('预览任务', 'Preview task');
-  const card = el('article', 'project-node', enter, peek);
+  const card = el('article', 'project-node', enter, expand, peek);
   card.dataset.taskId = id;
   card.dataset.status = status;
   card.dataset.tone = projectTone(status);

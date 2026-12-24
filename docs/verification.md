@@ -2,6 +2,10 @@ English | [简体中文](zh/verification.md)
 
 # Sitrepd Canvas & Service Verification
 
+## Inline task histories on the project map
+
+The 13 tests in [project layout](../tests/project-layout.test.ts) and [expanded tasks](../tests/project-slots.test.ts) cover card placement, connector routing, negative bounds, header positioning and stored preferences. [Browser tests](../tests/browser.ts) check that the default view fetches one task history and the summary-only view fetches none. They also cover slow reads, rollback, duplicate event IDs, remembering a fully collapsed map, lock cleanup and header controls at 1440 px and 320 px.
+
 ## Sitrepd v0.4.0 verification
 
 In a local Windows x64 verification run for v0.4.0 on 2026-12-19, `cargo fmt` and strict all-target Clippy passed, `npm test` passed 56 Rust unit tests, 3 lifecycle tests, and 178 Node tests, `npm run test:browser` passed all 34 Playwright tests, and `node benchmarks/scripts/bench.mjs --smoke` passed. Earlier [v0.3.1](#sitrepd-v031-verification), [v0.3.0](#sitrepd-v030-verification), and Phase 3 numbers below are retained as historical records.

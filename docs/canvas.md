@@ -6,13 +6,15 @@ The embedded web UI provides a read-only browser view organized into three level
 
 ## Controls & Navigation
 
-Both views open at **100% zoom**. The Project Task Map centers the most recently updated task, including failed and cancelled tasks. The Execution Canvas centers the latest visible report, skipping hidden node types. If that report is grouped or folded, the canvas centers its **+N details** card or the head of its branch. In short windows, the card header stays below the top controls.
+Opening `/?project=<name>` expands the most recently updated running or waiting task by default. If none is active, the map expands the most recently updated task. Both views center the latest visible report at **100% zoom**, skipping hidden node types. If that report is grouped or folded, the canvas centers its **+N details** card or the head of its branch.
+
+Expand several tasks to compare histories without moving their summary cards. Header actions follow each history as you pan or zoom. **Fit** can zoom out to 5% on large project maps. With panels closed, `Esc` fits the map and keeps your tasks expanded. Use **Compact**, **Full**, node type filters and spotlight across expanded histories. If a filter hides every node in a task, choose **Reset All** to restore all types. Inspect any node on the map and use the arrow keys to navigate within that task. **Replay from here** opens its Execution Canvas at the selected report.
 
 Live updates follow the latest visible card until you navigate elsewhere. If you pan or zoom, the view stays where you left it. If you select a stage or choose **Fit**, updates keep that stage or the whole graph in view. To see the overview, choose **Fit**, double-click empty space or press `Esc` with all panels closed.
 
 | Surface | Interaction |
 |---|---|
-| **Project Task Map (L1)** | Click any task card to enter its **Execution Canvas** (L2). Click the eye button or right-click a card to preview its goal, parent task, stage and node counts, issue counts, next step, or evidence. |
+| **Project Task Map (L1)** | **Expand ▾** shows the execution history below its task. **Collapse ▴** hides it. **Focus ↗** opens the task’s **Execution Canvas** (L2). Click the eye button or right-click a card to preview its summary. |
 | **Execution Canvas (L2)** | Drag blank space to pan, scroll wheel zooms around cursor, and two-finger pinch zooms on touchscreens (`22%–220%`). Double-click blank space to fit the full graph. |
 | **Nodes & Node Inspector (L3)** | Click a node to inspect **Summary** (`text`), optional **Description** (`detail`), self-reported `files` (rendered as plain text), duration, and `next`, or copy verification `evidence`. Inside a branching node's comparison list, click an option or sub-agent title to jump to its start or click its result to jump to the endpoint. |
 | **Deep Links & Standalone Window** | Use `/?project=<name>` for a Project Task Map, `/?project=<name>&task=<id>` for a task canvas, or legacy `/?task=<id>` (`task` always takes precedence, and tasks without a project belong to **Standalone**). A local web manifest lets Chrome and Edge install the app as a standalone desktop window without promising offline caching. |
