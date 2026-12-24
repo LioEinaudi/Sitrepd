@@ -1385,7 +1385,11 @@ export class TreeCanvas {
       if (capsule && !capsule.expanded) this.showReplayCursor(this.replay.cursor);
       else this.patchReplay();
     } else if (!this.elements.has(key) && execution.projection?.states.get(id) !== 'masked') {
+      // Explicit inspection can reveal a previously folded branch even when
+      // its focused ID and filter mask already match the cached projection.
       for (let p = node.parent; p; p = p.parent) execution.folded.delete(p.event.event_id);
+      execution.dirty = true;
+      execution.foldAnchor = undefined;
       this.draw();
     }
     const card = this.elements.get(key);
