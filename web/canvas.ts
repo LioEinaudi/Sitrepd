@@ -197,6 +197,11 @@ export class TreeCanvas {
     };
     window.addEventListener('resize', redraw);
     narrow.addEventListener('change', redraw);
+    // The minimap can disappear after a resize or dock toggle. Reclaim
+    // its screen area even when the camera itself has stopped moving.
+    const overlays = new ResizeObserver(() => this.syncProjectHeaders(this.camera.current));
+    overlays.observe(byId('minimap'));
+    overlays.observe(this.inspector);
   }
 
   private replay?: {

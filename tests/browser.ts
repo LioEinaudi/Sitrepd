@@ -2217,6 +2217,25 @@ test('inline project remembers opaque selections and explicit collapse, recovers
   }), false);
 });
 
+test('inline project reclaims header space when the minimap hides on resize', async t => {
+  const { newPage, submit } = await setup(t);
+  await submit(...fixture('demo/project-en.ndjson'));
+  const page = await newPage(1440, false, '/?project=Help+Center+Migration', 'en-US',
+    tab => tab.emulateMedia({ reducedMotion: 'reduce' }));
+  await page.locator('.project-slot[data-state=ready]').waitFor();
+  await fitOverview(page);
+  await expand(page, 'docs-move').click();
+  await page.locator('.project-slot[data-task-id=docs-move][data-state=ready]').waitFor();
+  await fitOverview(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator('#minimap').waitFor({ state: 'hidden' });
+  const lower = slotHeader(page, 'docs-localize');
+  await lower.waitFor();
+  assert.ok(separate(await box(slotHeader(page, 'docs-move')), await box(lower)));
+  await lower.locator('.project-expand').click();
+  assert.equal(await page.locator('.project-slot').count(), 1);
+});
+
 test('inline project headers follow horizontal pans and stay clickable at desktop and mobile zoom levels', async t => {
   const { submit, newPage } = await setup(t);
   await submit(...noiseEvents(taskId).slice(0, 18));
