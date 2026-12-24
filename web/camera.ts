@@ -6,8 +6,9 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
 export class Camera {
   private floor = .22;
-  private limit(zoom: number) {
-    return Math.min(2.2, Math.max(this.floor, zoom));
+  private limit(zoom: number, current = this.floor) {
+    // A collapse may raise the floor above a manually preserved zoom.
+    return Math.min(2.2, Math.max(Math.min(current, this.floor), zoom));
   }
 
   setCompositeFit(scale?: number) {
@@ -147,7 +148,7 @@ export class Camera {
   private zoomAt(x: number, y: number, factor: number) {
     this.manual();
     const view = this.target ?? this.view;
-    const zoom = this.limit(view.zoom * factor);
+    const zoom = this.limit(view.zoom * factor, view.zoom);
     const ratio = zoom / view.zoom;
     this.flyTo(x - (x - view.x) * ratio, y - (y - view.y) * ratio, zoom);
   }
@@ -178,7 +179,7 @@ export class Camera {
       const other = [...points.values()].find(p => p !== start);
       if (other) {
         // Pin the other fingertip while the moving pointer changes scale.
-        const z = this.limit(zoom * distance(other, now) / Math.max(1, distance(other, start)));
+        const z = this.limit(zoom * distance(other, now) / Math.max(1, distance(other, start)), zoom);
         this.paint({ x: other.x - (other.x - x) * z / zoom, y: other.y - (other.y - y) * z / zoom, zoom: z });
       } else this.paint({ x: x + now.x - start.x, y: y + now.y - start.y, zoom });
       points.set(e.pointerId, now);

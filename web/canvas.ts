@@ -496,6 +496,12 @@ export class TreeCanvas {
     const selected = this.inspector.dataset.eventId;
     if (selected && inspected && (views.get(inspected)?.tree !== inspectedTree ||
         this.inspector.lang !== document.documentElement.lang)) this.renderInspector(selected, this.inspector.scrollTop);
+    // Removing or growing a history above the inspector can move its selected node off screen.
+    if (inspected && !this.inspector.hidden &&
+        previous?.layout.slots.get(inspected)?.origin.y !== this.project.layout.slots.get(inspected)?.origin.y) {
+      this.center(!!collapsed);
+      return;
+    }
     if (collapsed && !added && this.inspector.hidden) {
       const owner = this.project.skeleton?.tiles.get(collapsed);
       if (owner) {

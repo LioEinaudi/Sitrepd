@@ -2029,6 +2029,37 @@ test('inline project keeps slow reads alive across index polls and fetches delta
   assert.equal(await page.locator('.project-slot, .project-slot-header, .node, .project-node').count(), 0);
 });
 
+test('inline project keeps newer details when a pending index returns an older snapshot', async t => {
+  const { newPage, submit, detailRequests } = await setup(t);
+  const events = noiseEvents('active');
+  await submit(events[0]);
+  const page = await newPage(1440, false, '/?project=Tracking', 'en-US', tab => projectSettings(tab));
+  await expand(page, 'active').waitFor();
+  await submit(noiseEvents('sibling')[0]);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let captured!: () => void;
+  const ready = new Promise<void>(resolve => { captured = resolve; });
+  await page.route('**/api/tasks', async route => {
+    const response = await route.fetch();
+    captured();
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  try {
+    await ready;
+    await submit(events[1]);
+    await expand(page, 'active').press('Enter');
+    await node(page, 'e02').waitFor();
+  } finally {
+    release();
+  }
+  await projectCard(page, 'sibling').waitFor();
+  assert.equal(await node(page, 'e02').count(), 1);
+  assert.deepEqual(detailRequests, ['/api/tasks/active']);
+});
+
 test('inline project discards a broken delta and rebuilds from zero on rollback or replacement', async t => {
   const { newPage, submit, client } = await setup(t);
   await submit(...sample.slice(0, 2));
@@ -2159,6 +2190,12 @@ test('inline project keeps duplicate event, branch and capsule identities separa
   assert.equal(await node(page, 'e02').count(), 2);
   assert.equal(await node(page, 'e04').getAttribute('data-task-id'), b);
   assert.equal(detailRequests.length, 2);
+  const selected = await box(item(b, 'e02'));
+  await expand(page, a).press('Enter');
+  const moved = await box(item(b, 'e02'));
+  approx(moved.y, selected.y);
+  assert.ok(moved.y >= 0 && moved.bottom <= 900);
+  assert.equal(await page.locator('#node-inspector').getAttribute('data-task-id'), b);
   await page.clock.pauseAt(new Date('2026-01-02'));
   await page.locator('#replay-node').click();
   await replayRange(page).waitFor();
@@ -2286,7 +2323,16 @@ test('inline project headers follow horizontal pans and stay clickable at deskto
     await activate(expand(page, taskId));
     await assertLatestCentered(page, node(page, 'e18'));
     const overview = await fitOverview(page);
-    if (touch) assert.ok(overview.zoom < .22);
+    if (touch) {
+      assert.ok(overview.zoom < .22);
+      await activate(header.locator('.project-expand'));
+      approx((await camera(page)).zoom, overview.zoom, .001);
+      await activate(page.locator('#zoom-out'));
+      assert.ok((await camera(page)).zoom <= overview.zoom);
+      await expand(page, taskId).press('Enter');
+      await node(page, 'e18').waitFor();
+      await fitOverview(page);
+    }
     await activate(header.locator('.project-open'));
     await page.locator('#canvas-stage[data-level=task]').waitFor();
     assert.equal(new URL(page.url()).searchParams.get('task'), taskId);

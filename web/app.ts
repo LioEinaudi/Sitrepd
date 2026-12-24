@@ -480,6 +480,7 @@ function readTask(id: string, cursor: number, signal?: AbortSignal) {
 type SlotData = {
   summary: Summary;
   generation: number;
+  aheadOfPoll?: number;
   controller?: AbortController;
   detail?: Detail;
   error?: boolean;
@@ -556,6 +557,19 @@ class ProjectSession {
     });
   }
 
+  // A detail can finish after an index poll started but before its older snapshot arrives.
+  // Only that overlapping poll can be stale. A later rollback must still reset the slot.
+  reconcileIndex(index: Index, poll: number) {
+    if (index.instance !== this.instance) return;
+    for (const [i, row] of index.tasks.entries()) {
+      const slot = this.slots.get(row.task_id);
+      if (slot?.aheadOfPoll === poll && row.project === this.name &&
+          row.started_at === slot.summary.started_at && row.version < slot.summary.version) {
+        index.tasks[i] = slot.summary;
+      }
+    }
+  }
+
   update(rows: Summary[], changed: boolean) {
     this.rows = rows;
     const tasks = new Map(rows.map(row => [row.task_id, row]));
@@ -597,6 +611,20 @@ class ProjectSession {
       // A later index may already know this version. Validate against it when available.
       const expected = data.version === slot.summary.version ? slot.summary : summary;
       slot.detail = reconcileTaskDelta(detail, expected, this.instance, data);
+      if (data.version > slot.summary.version) {
+        const previous = slot.summary;
+        slot.aheadOfPoll = requestId;
+        slot.summary = {
+          ...previous, actor: data.actor, status: data.status, next: data.next,
+          updated_at: data.updated_at, version: data.version, stage_count: data.stage_count ?? previous.stage_count,
+          open_problems: data.problem_counts?.open ?? data.open_problems.length,
+          closed_problems: data.problem_counts?.closed ?? previous.closed_problems,
+        };
+        const advance = (row: Summary) => row === previous ? slot.summary : row;
+        this.rows = this.rows.map(advance);
+        tasks = tasks.map(advance);
+        renderNav();
+      }
     } catch (error) {
       if (expired()) return;
       if (error instanceof Response && error.status === 401) return pairing.lock();
@@ -671,6 +699,7 @@ async function poll() {
   try {
     const { data: index, revision } = await read<Index>('/api/tasks');
     if (id !== requestId) return;
+    projectSession?.reconcileIndex(index, id);
     const policyChanged = revision !== policyRevision;
     policyRevision = revision;
     staleMs = index.stale_seconds * 1000;
