@@ -169,7 +169,10 @@ export function headerBox(slot: Box, view: View, safe: SafeArea, height: number,
   const left = view.x + slot.x * view.zoom, right = left + slot.width * view.zoom;
   const top = view.y + slot.y * view.zoom, bottom = top + slot.height * view.zoom;
   if (bottom < safe.top + 36 || top > safe.bottom - 28 || right < safe.left + 48 || left > safe.right - 48) return;
-  const width = Math.max(180, Math.min(safe.right - safe.left, right - left, Math.max(320, slot.width * view.zoom)));
+  const safeWidth = safe.right - safe.left;
+  const available = Math.max(180, Math.min(safeWidth, right - left, Math.max(320, slot.width * view.zoom)));
+  const visible = Math.min(safe.right, right) - Math.max(safe.left, left);
+  const width = Math.min(safeWidth, available, Math.max(180, visible));
   const minY = Math.max(safe.top, previousBottom ?? safe.top) + 4;
   if (minY + height > safe.bottom) return;
   const x = Math.max(safe.left, Math.min(left, right - width, safe.right - width));

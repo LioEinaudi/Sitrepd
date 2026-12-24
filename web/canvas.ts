@@ -451,6 +451,8 @@ export class TreeCanvas {
     const previous = this.project?.slots === actions.slots ? this.project : undefined;
     const entering = !previous && !!this.single.events.length;
     const views = previous?.views ?? new Map<string, ExecutionView>();
+    const inspected = this.inspector.dataset.taskId;
+    const inspectedTree = inspected && views.get(inspected)?.tree;
     let focus = previous?.focus;
     if (!previous) {
       this.closeInspector();
@@ -491,6 +493,9 @@ export class TreeCanvas {
     this.project = { ...actions, tasks, views, focus, preview, headers: new Map(),
       layout: previous?.layout ?? { bounds: this.bounds, slots: new Map() } };
     this.draw();
+    const selected = this.inspector.dataset.eventId;
+    if (selected && inspected && (views.get(inspected)?.tree !== inspectedTree ||
+        this.inspector.lang !== document.documentElement.lang)) this.renderInspector(selected, this.inspector.scrollTop);
     if (collapsed && !added && this.inspector.hidden) {
       const owner = this.project.skeleton?.tiles.get(collapsed);
       if (owner) {
@@ -510,12 +515,13 @@ export class TreeCanvas {
   show(task: Detail | undefined, read: number, reset = false) {
     const entering = !!this.project && !!task;
     if (this.project) {
+      reset = true;
       this.project = undefined;
       this.camera.setCompositeFit();
       byId('project-slots').replaceChildren();
       byId('project-headers').replaceChildren();
     }
-    if (reset || entering) {
+    if (reset) {
       this.single = new ExecutionView();
       this.escapeArmed = false;
       this.target = 'latest';
@@ -562,6 +568,7 @@ export class TreeCanvas {
 
   private density(mode: 'full' | 'compact', taskId?: string) {
     const project = this.project!;
+    if (this.execution(taskId).live.compactMode === mode) return;
     this.dismiss();
     if (!taskId) this.single.live.compactMode = mode;
     else project.focus = taskId;
@@ -586,6 +593,8 @@ export class TreeCanvas {
     if (this.project) {
       if (reset) for (const view of this.project.views.values()) view.unfold();
       this.draw();
+      const selected = this.inspector.dataset.eventId;
+      if (selected) this.renderInspector(selected, this.inspector.scrollTop);
       this.center(false);
       return;
     }
@@ -740,8 +749,6 @@ export class TreeCanvas {
     }
     byId('project-slots').replaceChildren(shells);
     byId('project-headers').replaceChildren(bars);
-    const selected = this.inspector.dataset.eventId;
-    if (selected) this.renderInspector(selected, this.inspector.scrollTop);
     this.syncProjectHeaders(this.camera.current);
   }
 
@@ -789,7 +796,9 @@ export class TreeCanvas {
       const slot = this.project.layout.slots.get(id)!;
       let box = headerBox(slot, view, safe, 38, previousBottom);
       if (box && minimap.width && box.y + box.height > minimap.top - 4 && box.x + box.width > minimap.left - 4) {
-        box = headerBox(slot, view, { ...safe, right: minimap.left - 4 }, 38, previousBottom);
+        const area = minimap.left - safe.left >= 184 ? { ...safe, right: minimap.left - 4 } :
+          { ...safe, bottom: Math.min(safe.bottom, minimap.top - 4) };
+        box = headerBox(slot, view, area, 38, previousBottom);
       }
       header.hidden = !box;
       if (!box) continue;
@@ -988,6 +997,7 @@ export class TreeCanvas {
       view.events, this.replay ? undefined : start, showKind,
       live && node.event.type === 'problem' ? this.reminders?.show(node.event.seq) : undefined,
       live && node.event.type === 'decision' ? this.reviews?.show().get(node.event.seq) : undefined));
+    this.inspector.lang = document.documentElement.lang;
     this.inspector.dataset.eventId = id;
     this.inspector.dataset.tone = tone(node);
     this.inspector.hidden = false;

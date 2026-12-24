@@ -102,7 +102,10 @@ test('screen headers stay inside the safe viewport, avoid overlap and hide offsc
   const bar = (x: number, y: number, zoom = 1, previousBottom?: number) =>
     headerBox(slot, { x, y, zoom }, safe, 36, previousBottom);
   assert.deepEqual(bar(-1350, -100), { x: 16, y: 86, width: 288, height: 36 });
-  assert.deepEqual(bar(240, 0), { x: 16, y: 108, width: 288, height: 36 });
+  assert.deepEqual(bar(240, 0), { x: 124, y: 108, width: 180, height: 36 });
+  assert.deepEqual(bar(80, 0), { x: 80, y: 108, width: 224, height: 36 });
+  assert.deepEqual(bar(-1770, 0), { x: 16, y: 108, width: 214, height: 36 });
+  assert.equal(headerBox(slot, { x: 0, y: 0, zoom: 1 }, { ...safe, right: 170 }, 36)?.width, 154);
   assert.deepEqual(bar(20, 100, .08), { x: 16, y: 90, width: 180, height: 36 });
   assert.equal(bar(0, 0, 1, 120)?.y, 124);
   assert.equal(bar(0, 350)?.y, 444);

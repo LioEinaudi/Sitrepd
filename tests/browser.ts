@@ -2002,12 +2002,16 @@ test('inline project keeps slow reads alive across index polls and fetches delta
       await route.fulfill({ response });
     }, { times: 1 });
   });
-  await page.locator('.project-slot[data-state=loading]').waitFor();
-  assert.equal(await expand(page, id).getAttribute('aria-expanded'), 'true');
-  await page.locator('#zoom-in').click();
-  const manual = await camera(page);
-  await page.waitForResponse('**/api/tasks');
-  release();
+  let manual: Awaited<ReturnType<typeof camera>>;
+  try {
+    await page.locator('.project-slot[data-state=loading]').waitFor();
+    assert.equal(await expand(page, id).getAttribute('aria-expanded'), 'true');
+    await page.locator('#zoom-in').click();
+    manual = await camera(page);
+    await page.waitForResponse('**/api/tasks');
+  } finally {
+    release();
+  }
   await node(page, 'e03').waitFor();
   assert.deepEqual(await camera(page), manual);
   assert.deepEqual(detailRequests, [path]);
@@ -2133,6 +2137,9 @@ test('inline project keeps duplicate event, branch and capsule identities separa
   const item = (task: string, event: string) => page.locator(`.node[data-task-id="${task}"][data-event-id="${event}"]`);
   await item(a, 'e03').locator('.branch-toggle').press('Enter');
   assert.equal(await node(page, 'e04').getAttribute('data-task-id'), b);
+  const manual = await camera(page);
+  await density.filter({ hasText: 'Compact' }).press('Enter');
+  assert.deepEqual(await camera(page), manual);
   await item(b, 'e01').locator('.node-open').press('Enter');
   for (const [key, id] of [
     ['ArrowRight', 'e02'], ['ArrowRight', 'e03'], ['ArrowRight', 'e04'],
@@ -2226,6 +2233,11 @@ test('inline project reclaims header space when the minimap hides on resize', as
   await fitOverview(page);
   await expand(page, 'docs-move').click();
   await page.locator('.project-slot[data-task-id=docs-move][data-state=ready]').waitFor();
+  await page.locator('.node[data-task-id=docs-move][data-event-id=e01] .node-open').press('Enter');
+  await page.locator('#replay-node').focus();
+  await page.setViewportSize({ width: 1350, height: 860 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await page.locator('#replay-node:focus').isVisible());
   await fitOverview(page);
   await page.setViewportSize({ width: 320, height: 568 });
   await page.locator('#minimap').waitFor({ state: 'hidden' });
