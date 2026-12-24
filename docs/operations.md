@@ -335,18 +335,21 @@ Starting against a restored directory generates fresh scoped credentials. Verify
 
 ## Rollover Retries and Recovery
 
-Keep the source task, database ID, version and request ID from the original call. The client makes at most three attempts with identical content and never changes `base_version`. Rollover does not auto-start the service or write to the offline queue. When the original write succeeded, replaying the exact same payload returns the original receipts even after a service restart or successor progress. Session link retries must reuse the same host and native session across turns.
+Before the first CLI or MCP request, save the source task, database ID, version and request ID. The client makes at most three attempts with identical content and never changes `base_version`. Rollover does not auto-start the service or write to the offline queue. When the original write succeeded, replaying the exact same payload returns the original receipts even after a service restart or successor progress. Session link retries must reuse the same host and native session across turns.
 
-When `DELIVERY_UNCONFIRMED` is returned, reconcile the outcome against service history using the eight coordinates in the error payload (`request_id`, `previous_task_id`, `task_id`, `base_version`, `expected_database_id`, `finish_event_id`, `start_event_id`, and `session_claim`) before deciding whether to retry.
+Project names are case-sensitive for rollover and recall. Use `sitrepd enable --project <Name>` before creating the task.
 
-Use the receipt or error code to decide how to recover.
+Clients verify `same_dir(endpoint.data_dir, server_dir)`, `sitrepd.sqlite` identity, `expected_database_id`, and health `database_id`. Offline service or another directory on the port gives `503 SERVICE_UNAVAILABLE`, while database replacement or wrong HTTP pin gives `409 DATABASE_CHANGED`.
+
+Let `A` denote the source, `B` its successor and `C` any other task. A fresh bound write requires the pointer to name the source `A` (`409 MISSING_BINDING` if absent, `409 BINDING_CHANGED` for uncommitted `B` or unrelated `C`). Replay with `B`, `C`, or no pointer requires `A` finished via its derived event at `base_version+1`. A successful replay moves `A` to `B` or keeps `B` (`bound` `true`), leaves `C` or absent untouched (`DUPLICATE_NOT_REBOUND`), and reports `BINDING_NOT_SYNCED` with receipts, eight coordinates, and `sitrepd use <B>` on save failure.
+
+Bound rollover holds `WorkspaceLock`, checks the endpoint first (`409 ENDPOINT_MISMATCH`), queries `GET /api/tasks/{A}?after_seq={base_version}` before `Queue::lock`, and releases only the client outbox lock before `POST`. A confirmed duplicate skips the queue check. Startup creates `outbox.init.guard` in `server_dir`. Without an outbox, fresh commits lock it shared and recheck, while the first writer locks it exclusively to create the directory. For an existing queue, the service takes a nonblocking shared lock on `<server_dir>/outbox/guard` with `File::try_lock_shared` and holds it through `tx.commit()`. Duplicate keys in a record block a fresh write. The service cannot inspect queues that raw HTTP callers keep outside `server_dir`.
+
+If the first attempt lost its receipt, a later refusal cannot rule out a commit. When `DELIVERY_UNCONFIRMED` is returned, reconcile the outcome against service history using the eight coordinates in the error payload (`request_id`, `previous_task_id`, `task_id`, `base_version`, `expected_database_id`, `finish_event_id`, `start_event_id`, and `session_claim`) before deciding whether to retry.
 
 - `PENDING_DELIVERY` signals a busy, pending, or corrupt queue. Inspect history and run `sitrepd flush` before retrying.
-- `BINDING_NOT_SYNCED` means the rollover committed on the server while local binding lagged. Use the returned receipts and run `sitrepd use <successor>`.
-- `DUPLICATE_NOT_REBOUND` confirms a duplicate replay left an absent or unrelated local binding unchanged.
 - `REQUEST_ID_CONFLICT` means the same `request_id` was sent with a different payload. Do not reuse the ID for a modified request.
-- `DATABASE_CHANGED`, `ENDPOINT_MISMATCH`, and `SERVICE_UNAVAILABLE` indicate a stale database ID, pointer endpoint drift, an offline service, or a different data directory. Re-verify the target service before retrying.
-- For `BINDING_CHANGED` or `MISSING_BINDING`, verify the intended source before a fresh write. On `SESSION_LINK_NOT_SYNCED`, retry in the original host and native session, even on a later turn.
+- For `SESSION_LINK_NOT_SYNCED`, retry the identical rollover in the same host and native session, even across turns.
 
 ## Outbox Storage, Maintenance, and Transport Recovery
 

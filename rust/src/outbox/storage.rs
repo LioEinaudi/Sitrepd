@@ -21,6 +21,20 @@ const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RECORD: usize = 20 * 1024;
 const STAGE_PREFIX: &str = ".pending-";
 const STAGE_RANDOM: usize = 16;
+const INIT_GUARD: &str = "outbox.init.guard";
+
+// Initialize at service startup. A rollover never creates queue files.
+pub(crate) fn prepare_rollover(data: &Path) -> Result<()> {
+    let path = data.join(INIT_GUARD);
+    match workspace::guard_options().create_new(true).open(&path) {
+        Ok(guard) => same_handle(&path, &guard),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            auth::open_regular(&path)?.context("missing initialization guard")?;
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
 
 fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     auth::publish_with(
@@ -152,6 +166,37 @@ fn write_guard(dir: &Path, pinned: &File, path: &Path) -> Result<File> {
 }
 
 impl Queue {
+    // A brand new queue has no guard yet. Coordinate its first creation
+    // in the parent directory, then check the queue again under this lock
+    // in case another process created it before we acquired the lock.
+    pub(super) fn guard_absence(data: &Path) -> Result<Option<File>> {
+        config_guard::directories(data)?;
+        if workspace::entry(&data.join("outbox"))?.is_some() {
+            return Ok(None);
+        }
+        auth::verify_dir(data)?;
+        let path = data.join(INIT_GUARD);
+        let guard = auth::open_regular(&path)?.context("missing initialization guard")?;
+        guard.try_lock_shared()?;
+        same_handle(&path, &guard)?;
+        Ok(Some(guard))
+    }
+
+    async fn create_dir(data: &Path, dir: &Path) -> Result<()> {
+        for _ in 0..500 {
+            if workspace::entry(dir)?.is_some() {
+                return auth::verify_dir(dir);
+            }
+            let path = data.join(INIT_GUARD);
+            if let Some(guard) = workspace::try_guard(&path)? {
+                same_handle(&path, &guard)?;
+                return config_guard::private_dir(dir);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        bail!("OUTBOX_BUSY")
+    }
+
     pub(super) fn inspect(data: &Path) -> Result<Option<Self>> {
         let dir = data.join("outbox");
         config_guard::directories(data)?;
@@ -184,7 +229,7 @@ impl Queue {
         }
         validate(data)?;
         if create {
-            config_guard::private_dir(&dir)?;
+            Self::create_dir(data, &dir).await?;
         }
         let pinned = pin_dir(&dir)?;
         let path = dir.join("guard");
@@ -244,7 +289,9 @@ impl Queue {
             file.take(MAX_RECORD as u64 + 1).read_to_end(&mut raw)?;
             bytes += raw.len();
             ensure!(raw.len() <= MAX_RECORD && bytes <= MAX_BYTES);
-            let entry: Entry = serde_json::from_slice(&raw)?;
+            // An ambiguous nested task_id could otherwise hide a pending delivery.
+            let object = crate::security::privacy::decode_object(&raw).context("invalid record")?;
+            let entry: Entry = serde_json::from_value(object)?;
             entry.validate()?;
             records.push(Record {
                 path,

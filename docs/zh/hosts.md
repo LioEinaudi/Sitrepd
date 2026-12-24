@@ -430,7 +430,7 @@ Project 是长期维护的仓库或产品，名称严格区分大小写。每个
 | 实测结果 | 用 `progress --parent <method_id>` 只记录实际观察到的结果。准备工作放在方法的结果链之外，避免误判为已有结果。采纳时标 `--outcome adopted`，放弃时标 `--outcome dropped` 并说明原因。 |
 | 修复与风险 | 用 `--parent` 将 `resolve` 挂到成功结果下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。复测已涵盖完整结果时可直接挂到方法下。未解风险保留为开放的 `problem`，交代 `--next`。 |
 | 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
-| 验证与结案 | 每个交付物单独验证。主 Agent 用 `--evidence` 逐一解决问题。任务仍在运行且没有待答问题时，若用户已授权同项目的下一项交付，使用 `sitrepd rollover`（带 `--expect-task`、`--expect-database`、`--base-version`、`--request-id`）或 `rollover_task` 原子切换。没有后续任务且用户明确验收或结案时才单独执行 `finish`。 |
+| 验证与结案 | 每项交付物单独验证。主 Agent 用 `--evidence` 逐一解决问题，确认验证通过、任务仍在运行且没有待答提问。若用户已明确授权同一项目的下一个可独立验证交付物，优先使用 `sitrepd rollover` 并传入 `--expect-task`、`--expect-database`、`--base-version` 和 `--request-id`（不改绑定时将 `--expect-task <source>` 换成 `--no-bind --task <source>`），也可通过 `sitrepd mcp --enable-rollover-tool` 或 `SITREPD_ENABLE_ROLLOVER_TOOL=1` 开启可选 MCP 工具 `rollover_task`。没有后继任务且用户明确验收或结案时，才由主 Agent 单独调用 `finish`。 |
 | 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过读文件、搜索、列目录、工具调用、审核开始、恢复会话、CI 轮询、原始 JSON 和日志。 |
 
 续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。 分支先取得派发回执，再沿固定任务、分支名、身份和父链上报。压缩或切换会话后，用原服务和任务 ID 执行 `sitrepd resume --compact <task_id>` 或 `get_handoff`，核对未记录结果的方法和未确认的投递。

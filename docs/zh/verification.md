@@ -69,7 +69,14 @@
 
 ## 任务切换与诊断验证
 
-测试分别在两个数据库的第二次写入时注入故障，并验证重启与跨轮次重放。浏览器检查被拒绝的切换、任务关联与刷新。规模诊断覆盖 49/50 条事件和 23/24 个主干阶段。
+- `rust/src/store/rollover/tests.rs` 验证 500 个任务和 10,000 条事件的 `EXPLAIN QUERY PLAN` 索引读取、`sitrepd.sqlite` 第二次写入回滚、权限撤销后与目标被占时的隐私复查、其他变更前的项目不匹配拦截以及缺失一条事件的切换记录。
+- `rust/src/session/storage.rs` 验证 `session-links.sqlite` 的第二次写入回滚。
+- `rust/src/outbox.rs` 验证加锁状态下的首次队列创建与歧义重复键记录。
+- `rust/tests/rollover.test.mjs` 检查请求 ID 中嵌入的 64 位十六进制串、端口被其他目录占用（`503 SERVICE_UNAVAILABLE`）、同目录换库或 HTTP 数据库 ID 不匹配（`409 DATABASE_CHANGED`）。还覆盖同任务 ID 的 `ENDPOINT_MISMATCH`、指针提前指向未提交的后继任务（`409 BINDING_CHANGED`）、后继任务推进后冷重启、同版本任务指针保存前后崩溃、队列损坏及回执丢失后重试被拒。
+- `rust/tests/rollover-concurrency.test.mjs` 验证完全相同的并发重试、版本竞争、跨轮次会话恢复和保留前缀单事件关联。单事件会话接口对 `ro-fin-*` 和 `ro-st-*` 返回 `409 SESSION_LINK_CONFLICT`。
+- `tests/boundary.test.ts` 验证 49/50 事件、23/24 阶段、隐私过滤后的项目大小写，并通过转发服务器核对诊断请求次数，确认 `begin`、`begin_task`、`report_update` 和 CLI 更新均不请求任务列表，完整 `doctor` 复用一次现有列表，仅召回模式只做一次完整健康读取。
+- `tests/init.test.ts`、`tests/lifecycle-config.test.ts` 与 `rust/src/skill.rs` 验证 LF、CRLF、BOM 升级路径及用户编辑冲突。
+- `tests/browser.ts` 验证被拒状态切换和持久化关联任务。
 
 运行大历史索引测试，可在 500 个任务和 10,000 条事件的规模下检查 `EXPLAIN QUERY PLAN`。
 

@@ -55,8 +55,14 @@ impl Input {
         if body.get("expected_database_id").is_none() {
             return Err(invalid());
         }
+        let request = Rollover::parse(&body)?;
+        // Recovery must be able to display all coordinates safely. The
+        // server verifies a generated begin ID before any possible POST.
+        if crate::security::unsafe_task_diagnostic(&request.task_id, Some(&request.task_id)) {
+            return Err(invalid());
+        }
         Ok(Self {
-            request: Rollover::parse(&body)?,
+            request,
             no_bind: args["no_bind"] == true,
         })
     }

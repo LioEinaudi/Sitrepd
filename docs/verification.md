@@ -75,7 +75,14 @@ All 8 screenshots across English and Chinese (4 per language) were captured in C
 
 ## Rollover and Diagnostics Verification
 
-The rollover tests inject failures on the second write to each database and replay after a restart or a change of turn. Browser checks cover a rejected transition, linked tasks and refresh. Diagnostic tests cover 49/50 events and 23/24 trunk stages.
+- `rust/src/store/rollover/tests.rs` verifies `EXPLAIN QUERY PLAN` indexed reads on 500 tasks and 10,000 events, second-write rollback in `sitrepd.sqlite`, privacy rechecks after revocation and on occupied targets, project mismatch before other mutations, and partial pairs.
+- `rust/src/session/storage.rs` verifies second-write rollback in `session-links.sqlite`.
+- `rust/src/outbox.rs` verifies first queue creation under lock and ambiguous duplicate-key outbox records.
+- `rust/tests/rollover.test.mjs` checks embedded runs of 64 hex characters, port reuse by another directory (`503 SERVICE_UNAVAILABLE`), database replacement and raw HTTP pin mismatch (`409 DATABASE_CHANGED`). It also covers same-ID `ENDPOINT_MISMATCH`, a dangling successor pointer (`409 BINDING_CHANGED`), cold restart after successor progress, crashes before and after saving pointers to same-version tasks, corrupt queues and refusal after a lost receipt.
+- `rust/tests/rollover-concurrency.test.mjs` verifies identical concurrent retries, version contention, cross-turn session recovery, and reserved single-event links. Single-event session links for `ro-fin-*` and `ro-st-*` return `409 SESSION_LINK_CONFLICT`.
+- `tests/boundary.test.ts` verifies 49/50 events, 23/24 stages, privacy-filtered project casing, and forwarding-server diagnostic request counts confirming no task list request on `begin`, `begin_task`, `report_update`, or CLI updates while full `doctor` reuses one existing list and recall-only makes one full health read.
+- `tests/init.test.ts`, `tests/lifecycle-config.test.ts`, and `rust/src/skill.rs` verify LF, CRLF, and BOM upgrade paths alongside user edit conflicts.
+- `tests/browser.ts` verifies rejected transitions and durable linked tasks.
 
 Run the indexed history query-plan check to verify `EXPLAIN QUERY PLAN` against 500 tasks and 10,000 events.
 

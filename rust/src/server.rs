@@ -912,6 +912,7 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let database_id = crate::outbox::database_id(&endpoint.data_dir).ok();
     ensure!(before == database_id, START_ERROR);
     let keys = Keys::init(&endpoint.data_dir, trace.enabled).context(START_ERROR)?;
+    crate::outbox::prepare_rollover(&endpoint.data_dir).context(START_ERROR)?;
     store.privacy = Registry::load(&endpoint.data_dir, floor).context(START_ERROR)?;
     let english = lang == Some("en");
     if seed {

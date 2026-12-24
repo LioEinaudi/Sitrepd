@@ -6,6 +6,8 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { bearer, executable, forward, freePort, relayProof, TestClient } from './backend.js';
 import { mcpFixture } from './mcp-fixture.js';
 
@@ -143,7 +145,7 @@ test('doctor groups only permitted project names in UTF-8 order and keeps privac
 });
 
 test('diagnostics reuse the index in doctor and read only the updated task for CLI advice', async t => {
-  const { http, cli, json } = await fixture(t);
+  const { http, cli, json, workspace } = await fixture(t);
   const { dataDir } = http.endpoint;
   const port = await freePort();
   const requests: string[] = [];
@@ -183,6 +185,28 @@ test('diagnostics reuse the index in doctor and read only the updated task for C
   requests.length = 0;
   await json('doctor', '--recall-only', ...endpoint);
   assert.deepEqual(requests, ['/api/health/full']);
+  requests.length = 0;
+  const resumed = await json('begin', goal, '--actor', actor, '--next', next, ...endpoint);
+  assert.equal(resumed.task_scale.stage_count, 24);
+  assert.ok(!requests.includes('/api/tasks'));
+  const client = new Client({ name: 'scale', version: '1' });
+  await client.connect(new StdioClientTransport({
+    command: executable, args: ['mcp'], cwd: workspace,
+    env: { HOME: dataDir, USERPROFILE: dataDir, SITREPD_PORT: String(port), SITREPD_DATA_DIR: dataDir },
+  }));
+  try {
+    for (const call of [
+      { name: 'begin_task', arguments: { actor, goal, next, workspace } },
+      { name: 'report_update', arguments: { type: 'progress', actor, text: 'Verified', next, task_id, workspace } },
+    ]) {
+      requests.length = 0;
+      const reply = await client.callTool(call);
+      assert.equal(reply.isError, false, JSON.stringify(reply.structuredContent));
+      assert.ok((reply.structuredContent as Record<string, unknown>).task_scale);
+      assert.ok(requests.some(path => path.startsWith('/api/tasks/' + task_id)));
+      assert.ok(!requests.includes('/api/tasks'));
+    }
+  } finally { await client.close(); }
   sendRevision = false;
   assert.deepEqual((await json('doctor', ...endpoint)).project_casing, { state: 'unavailable', groups: [] });
 });

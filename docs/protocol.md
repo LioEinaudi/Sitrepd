@@ -163,9 +163,34 @@ The JSON request body uses `v=1` and the same flat required fields as `rollover_
 
 The service writes a `done` finish event and a linked `start` event carrying `parent_task` in a single SQLite transaction with the same timestamp, reserving `ro-fin-` and `ro-st-` event IDs without schema changes or new dependencies. The response returns `duplicate` alongside both `finish` and `start` receipts while keeping five-field raw event receipts and handoffs unchanged. Replaying the exact same payload returns the original receipts even after a service restart or successor progress. Session link retries reuse the same host and native session across turns.
 
-Both `expected_database_id` and `session_claim` use 32 lowercase hex characters. The service applies current privacy policies to the source and any occupied target before checking project equality and both events. Reusing the request ID with changed content returns `409 REQUEST_ID_CONFLICT`. Only fresh writes need a clear queue in the service directory.
+Both `expected_database_id` and `session_claim` use 32 lowercase hex characters. The CLI and MCP always send the database ID. Raw HTTP callers can omit it. A supplied ID that differs from the open database returns `409 DATABASE_CHANGED`.
 
-The optional `session_claim` depends only on the host and native session ID and affects only the start event ID. With separate session authority, send `task_id`, `request_id`, `host`, `native_session_id` and optional `turn_id` to `POST /api/session-links/rollover`. The service verifies both committed events and fills missing links atomically, preserving existing turns. Single-event writes and links reject both reserved prefixes.
+### Task and event IDs
+
+Let `A` be the source task ID and `B` the successor ID. `H(input)` is the first 32 lowercase hex characters of SHA-256 over UTF-8 bytes, `len` counts UTF-8 bytes, and `\0` is one NUL byte.
+
+```text
+K = "{len(A)}:{A}\0{request_id}"
+B = "ro-" + H("sitrepd:rollover:task:v1\0" + K)
+finish_event_id = "ro-fin-" + H("sitrepd:rollover:finish:v1\0" + K)
+start_event_id = "ro-st-" + H("sitrepd:rollover:start:v1\0" + K + suffix)
+session_claim = H("sitrepd:rollover:session:v1\0{len(host)}:{host}\0{len(native_session_id)}:{native_session_id}")
+```
+
+`suffix` is empty without a claim, or `\0` plus `session_claim` without `turn_id`. For `task-a` and `req-1` without a claim, `K` is `6:task-a\0req-1`, `B` is `ro-9130312e0cf91ffcc313ee952dc37ef9`, `finish_event_id` is `ro-fin-0c79974404b4ecfa3e529d7b01b98ef1`, and `start_event_id` is `ro-st-c7897223115164a8921cf5d91a10c4f7`.
+
+The `ro-fin-` and `ro-st-` prefixes are reserved. For such IDs, `POST /api/events` returns `400 INVALID_EVENT` and single-event `Scope::Session` links return `409 SESSION_LINK_CONFLICT`.
+
+The optional `session_claim` depends only on the host and native session ID and affects only the start event ID. With separate session authority, send `task_id`, `request_id`, `host`, `native_session_id` and optional `turn_id` to `POST /api/session-links/rollover`. The service verifies both committed events and fills missing links atomically, preserving existing turns.
+
+### Validation and commit order
+
+1. Under `BEGIN IMMEDIATE`, load `A` and possible `B`.
+2. Check both payloads against both project privacy policies before any project or ID conflict, even on replay.
+3. Require a valid, nonempty NUL-free project on `A` (`409 PROJECT_REQUIRED`) and a byte-identical successor project (`409 INVALID_PARENT_TASK`).
+4. Check indexed events, `B`, canonical payloads, sequence, and shared timestamp. Exact duplicates return both receipts (`task_id`, `event_id`, `seq`, `version`, `duplicate`) even if `B` advanced, while partial pairs, occupied IDs, or changed payloads return `409 REQUEST_ID_CONFLICT`.
+5. On a fresh write, take a nonblocking shared lock on the service outbox through commit. A busy or corrupt queue, unfinished publication or pending delivery for this database and source returns `409 PENDING_DELIVERY`.
+6. Verify that `A` is running at `base_version` with no open problem or pending question. If supplied, `finish_parent_id` must identify an existing source event. Commit both events at one timestamp.
 
 ## CLI handoff and task state
 

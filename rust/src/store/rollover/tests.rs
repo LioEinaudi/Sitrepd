@@ -32,6 +32,7 @@ impl Fixture {
         let home = tempfile::tempdir()?;
         let dir = home.path().canonicalize()?.join("data");
         auth::prepare_dir(&dir)?;
+        outbox::prepare_rollover(&dir)?;
         let mut store = Store::open(&dir.join("sitrepd.sqlite"), false)?;
         store.privacy = Registry::load(&dir, None)?;
         let db = outbox::database_id(&dir)?;

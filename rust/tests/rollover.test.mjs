@@ -122,14 +122,15 @@ test('four caller pins are mandatory even with ambient task, missing workspace a
     ['--no-bind', ...args], [...args, '--task', source], ['--no-bind', ...args.slice(2)],
     [...unbound, '--expect-task', source], [...args, '--request-id', 'again'],
     ...unsafeIds.map(id => args.with(3, id)), args.with(7, 'A'.repeat(32)), args.with(5, '0'),
-    args.with(5, String(Number.MAX_SAFE_INTEGER)),
+    args.with(5, String(Number.MAX_SAFE_INTEGER)), args.with(1, 'task-' + 'a'.repeat(64)),
   ];
   for (const flags of invalid) await failure(cli([...flags, '--workspace', workspace]), 400);
   const { client } = await adapter(opts, endpoint, ['--auto-start', '--enable-rollover-tool']);
   try {
     const bad = [...['task_id', 'request_id', 'expect_database', 'base_version'].map(key => ({ [key]: undefined })),
       ...unsafeIds.map(request_id => ({ request_id })), { no_bind: null }, { session_claim: 'a'.repeat(32) },
-      { expect_database: '0' }, { base_version: 1.2 }, { base_version: Number.MAX_SAFE_INTEGER }];
+      { task_id: 'task-' + 'a'.repeat(64) }, { expect_database: '0' },
+      { base_version: 1.2 }, { base_version: Number.MAX_SAFE_INTEGER }];
     for (const patch of bad) {
       const reply = await client.callTool({ name: 'rollover_task', arguments: { ...pins, workspace, ...patch } });
       assert.equal(reply.structuredContent.error.status, 400);
@@ -137,6 +138,9 @@ test('four caller pins are mandatory even with ambient task, missing workspace a
     }
   } finally { await client.close(); }
   await assert.rejects(readFile(workspace), { code: 'ENOENT' });
+  await mkdir(workspace);
+  await writeFile(join(workspace, '.sitrepd'), 'not a directory');
+  await failure(cli([...args, '--workspace', workspace]), 400, 'INVALID_POINTER');
   await failure(cli(unbound), 503, 'SERVICE_UNAVAILABLE');
 });
 
@@ -180,7 +184,9 @@ test('rollover requires native report access and strict, bounded, main-agent JSO
   await expectResponse(api({ ...raw, detail: 'x'.repeat(40960) }), 413);
   await expectResponse(api({ ...raw, detail: '\u0001'.repeat(3500) }), 413);
   await expectResponse(api({ ...raw, expected_database_id: 'x' }), 400);
-  await expectResponse(api({ ...raw, project: 'app' }), 409, 'INVALID_PARENT_TASK');
+  for (const project of ['app', '', 'x'.repeat(65), 'App\0']) {
+    await expectResponse(api({ ...raw, project }), 409, 'INVALID_PARENT_TASK');
+  }
   for (const event_id of [finish, start]) {
     await expectResponse(api({ ...open('forge'), event_id }, { route: 'events' }), 400, 'INVALID_EVENT');
   }
@@ -198,6 +204,7 @@ test('privacy precedes target collisions and project and replay checks', async t
   await expectResponse(api(raw), 409, 'REQUEST_ID_CONFLICT');
   await restrict('Private');
   await expectResponse(api({ ...raw, project: 'Other', detail: 'blocked' }), 400, 'PRIVACY_BLOCKED');
+  await expectResponse(api({ ...raw, project: '', detail: 'blocked' }), 400, 'PRIVACY_BLOCKED');
   const next = { ...raw, request_id: 'ok', detail: 'allowed' };
   await expectResponse(api(next), 200);
   await restrict('App');
@@ -364,6 +371,11 @@ test('uncertain delivery and pointer write failures retain all recovery coordina
     if (mode === 'offline' && req.url.startsWith('/api/auth/proof?scope=report')) return req.socket.destroy();
     if (relayProof(req, res, dataDir)) return;
     const body = req.method === 'POST' ? await text(req) : undefined;
+    if (mode === 'refuse' && req.url === '/api/rollover') {
+      assert.equal(body, bodies[0]);
+      return res.writeHead(403, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: { code: 'PRIVACY_BLOCKED' } }));
+    }
     const reply = await forward(req, http, body);
     const result = await reply.json();
     if (req.url === '/api/health/full') result.port = relay.address().port;
@@ -371,6 +383,10 @@ test('uncertain delivery and pointer write failures retain all recovery coordina
     if (req.url === '/api/rollover') {
       assert.equal(reply.status, 200);
       bodies.push(body);
+      if (mode === 'lose-first') {
+        mode = 'refuse';
+        return req.socket.destroy();
+      }
       if (mode === 'drop') return req.socket.destroy();
       await rename(path, path + '.original');
       await mkdir(path);
@@ -388,10 +404,16 @@ test('uncertain delivery and pointer write failures retain all recovery coordina
   mode = 'offline';
   const unsent = await failure(attempt(), 503, 'NOT_SENT');
   assert.equal(bodies.length, 0);
+  mode = 'lose-first';
+  const refused = await failure(attempt(), 503, 'DELIVERY_UNCONFIRMED');
+  assert.equal(mode, 'refuse');
+  assert.equal(bodies.length, 1);
+  assert.equal((await http.get(id)).status, 'done');
+  assert.equal(await readFile(path, 'utf8'), before);
   mode = 'drop';
   const error = await failure(attempt(), 503, 'DELIVERY_UNCONFIRMED');
   assert.equal(error.queued, false);
-  assert.equal(bodies.length, 3);
+  assert.equal(bodies.length, 4);
   assert.equal(new Set(bodies).size, 1);
   assert.equal(await readFile(path, 'utf8'), before);
   const { client, call } = await adapter(opts, endpoint);
@@ -399,7 +421,7 @@ test('uncertain delivery and pointer write failures retain all recovery coordina
   try {
     retry = (await call({ ...pins, task_id: id }, 'DELIVERY_UNCONFIRMED')).error;
   } finally { await client.close(); }
-  assert.equal(bodies.length, 6);
+  assert.equal(bodies.length, 7);
   assert.equal(new Set(bodies).size, 1);
   mode = 'replace';
   const out = await attempt();
@@ -411,6 +433,7 @@ test('uncertain delivery and pointer write failures retain all recovery coordina
     expected_database_id: db, finish_event_id: out.finish.event_id, start_event_id: out.start.event_id, session_claim: null };
   for (const [key, value] of Object.entries(coordinates)) {
     assert.equal(unsent[key], value, key);
+    assert.equal(refused[key], value, key);
     assert.equal(retry[key], value, key);
     assert.equal(error[key], value, key);
     assert.equal(out[key], value, key);

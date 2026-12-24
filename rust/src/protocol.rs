@@ -195,7 +195,10 @@ impl Rollover {
         }
         // Check caller-supplied v1 fields before a client touches the workspace.
         // The store revalidates both canonical payloads with inherited fields.
-        let (finish, start) = request.events(None, None);
+        let (finish, mut start) = request.events(None, None);
+        // The raw HTTP project is an assertion about the source. Compare
+        // it only after the store checks both projects' current policies.
+        start.as_object_mut().unwrap().shift_remove("project");
         canonical_payload(&finish)?;
         canonical_payload(&start)?;
         Ok(request)

@@ -367,19 +367,27 @@ impl Client {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let Ok((status, data)) = self
+            let mut sent = false;
+            let attempt = self
                 .send(
                     Scope::Report,
                     "/api/rollover",
                     Some(&body),
-                    &mut dispatched,
+                    &mut sent,
                     privacy,
                 )
-                .await
-            else {
+                .await;
+            let previous_dispatch = dispatched;
+            dispatched |= sent;
+            let Ok((status, data)) = attempt else {
                 continue;
             };
             if status.is_client_error() {
+                // A rejection on replay cannot rule out an earlier commit
+                // whose reply was lost, e.g. after a privacy policy change.
+                if previous_dispatch {
+                    break;
+                }
                 // Only this route can report a server-side outbox barrier.
                 if status == hyper::StatusCode::CONFLICT
                     && data["error"]["code"] == "PENDING_DELIVERY"

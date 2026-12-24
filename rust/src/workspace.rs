@@ -493,14 +493,14 @@ impl RolloverBinding {
     pub async fn read(root: &Path) -> Result<Self, crate::protocol::AppError> {
         use crate::protocol::AppError;
         let invalid = || AppError::new(400, "INVALID_POINTER", "Check the workspace binding.");
-        if entry(&root.join(".sitrepd"))
-            .map_err(|_| invalid())?
-            .is_none()
-        {
+        let Some(meta) = entry(&root.join(".sitrepd")).map_err(|_| invalid())? else {
             return Ok(Self {
                 guard: None,
                 current: None,
             });
+        };
+        if !meta.is_dir() {
+            return Err(invalid());
         }
         let dir = root.to_owned();
         let guard = tokio::task::spawn_blocking(move || lock(&dir, 100))
