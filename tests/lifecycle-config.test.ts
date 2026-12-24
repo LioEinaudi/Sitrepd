@@ -57,20 +57,24 @@ function snapshot(backups: string, operation: string) {
   return { id, dir, path, manifest };
 }
 
-// Both v0.5 releases shipped these same bytes. The fence hash excludes its
-// external line ending, while the bundled Skill includes the final newline.
-for (const managedInstall of [false, true]) {
+// The fence hash excludes its external line ending. Skill hashes include the final newline.
+const previousVersions = {
+  'v0.5.1': ['92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4',
+    '2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe'],
+  'pre-rollover': ['6acb07da7a934636fd099bd7965255c389ab2882d1aac96744a6ada36b283259',
+    'b24452b381030bd3284e17af53540a58d80a72eec237007aed046ee1a16f74aa'],
+};
+function upgrade(version: keyof typeof previousVersions, managedInstall: boolean, eol: string, bom = '') {
   const op = managedInstall ? 'enable' : 'init';
-  test(`v0.5.x ${managedInstall ? 'managed' : 'unmanaged'} ${op} and Skill upgrades round-trip exactly`, async t => {
+  const format = (bom ? 'BOM+' : '') + (eol === '\n' ? 'LF' : 'CRLF');
+  test(`${version} ${managedInstall ? 'managed' : 'unmanaged'} ${format} ${op} and Skill upgrades round-trip exactly`, async t => {
     const { root, cli, install, agents, managed, backups } = await fixture(t);
-    const block = read('tests/fixtures/v0.5.1-block.txt').replaceAll('\r\n', '\n').trimEnd();
-    const bundle = read('tests/fixtures/v0.5.1-skill.txt').replaceAll('\r\n', '\n');
-    assert.equal(sha256(block), '92baf411a4e4f8fc97cbac788adf772eec89002834595db823c729bf36a069a4');
-    assert.equal(sha256(bundle), '2af1acd1b712d3f099c8c16949ebdaa53750375be5b9da0c86768428b3df36fe');
-    const eol = managedInstall ? '\n' : '\r\n';
+    const block = read(`tests/fixtures/${version}-block.txt`).replaceAll('\r\n', '\n').trimEnd();
+    const bundle = read(`tests/fixtures/${version}-skill.txt`).replaceAll('\r\n', '\n');
+    assert.deepEqual([sha256(block), sha256(bundle)], previousVersions[version]);
     const prefix = '\uFEFF# Local' + eol + eol, suffix = eol + 'Keep this  ';
     const old = prefix + block.replaceAll('\n', eol) + suffix;
-    const prior = bundle.replaceAll('\n', eol);
+    const prior = bom + bundle.replaceAll('\n', eol);
     const file = skill(root);
     const update = (...flags: string[]) => cli(op, '--generic', ...flags);
     if (managedInstall) {
@@ -86,6 +90,7 @@ for (const managedInstall of [false, true]) {
     const before = ids(backups);
     const ownership = () => existsSync(managed) ? read(managed) : undefined;
     const original = ownership();
+    assert.equal(original !== undefined, managedInstall);
     assert.match(await update('--dry-run'), /updated /);
     assert.match(await install('--generic', '--dry-run'), /updated /);
     assert.deepEqual(ids(backups), before);
@@ -98,10 +103,15 @@ for (const managedInstall of [false, true]) {
     assert.notEqual(upgraded, old);
     assert.ok(upgraded.startsWith(prefix) && upgraded.endsWith(suffix));
     assert.equal(upgraded, upgraded.replace(/\r?\n/g, eol));
-    assert.equal(read(file), bundled);
+    assert.equal(read(file), bom + bundled);
     assert.match(await update(), /up-to-date /);
     assert.match(await install('--generic'), /up-to-date /);
     assert.equal(ids(backups).length, before.length + 2);
+    await cli('uninstall');
+    assert.equal(read(agents), prefix + suffix);
+    assert.ok(!existsSync(file) && !existsSync(managed));
+    await cli('rollback', '--id', snapshot(backups, 'uninstall').id);
+    assert.deepEqual([read(agents), read(file)], [upgraded, bom + bundled]);
     await cli('rollback', '--id', skillBackup);
     await cli('rollback', '--id', fenceBackup);
     assert.deepEqual([read(agents), read(file), ownership()], [old, prior, original]);
@@ -112,6 +122,14 @@ for (const managedInstall of [false, true]) {
     await assert.rejects(install('--generic'), conflict);
     assert.deepEqual([read(agents), read(file), ownership()], [custom, prior + 'Local edit', original]);
   });
+}
+
+for (const managed of [false, true]) {
+  upgrade('v0.5.1', managed, managed ? '\n' : '\r\n');
+  upgrade('pre-rollover', managed, '\n');
+  upgrade('pre-rollover', managed, '\r\n');
+  upgrade('pre-rollover', managed, '\n', '\uFEFF');
+  upgrade('pre-rollover', managed, '\r\n', '\uFEFF');
 }
 
 test('project Skill dry runs and conflicts leave both hosts untouched, force saves a private snapshot', async t => {

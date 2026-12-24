@@ -74,6 +74,9 @@ sitrepd resume | brief [task_id] [--compact [--recent N] [--actor 名称] | --fu
   --full 展开阶段明细、失败路线及事件顺序，配合 --json 返回完整 events。交接只读。
 sitrepd start <目标> --next <下一步> [--task ID] [--no-bind] [--project 项目名] [--parent-task 父任务ID] [--open | --no-open]
   并行任务用 --no-bind 保留工作区绑定。start 忽略 SITREPD_TASK，未传 --task 时生成新 ID。
+sitrepd rollover (--expect-task <source> | --no-bind --task <source>) --expect-database <32-lowercase-hex> --base-version <version> --request-id <id> --actor <name> --summary <result> --evidence <proof> --goal <next-goal> --next <action> [--detail <text>] [--files <paths>] [--subtopic <stage>] [--json] [--workspace <dir>] [--port <port>] [--data-dir <dir>]
+  仅主 Agent 在交付已验证且同项目后续目标已获授权时使用。忽略 SITREPD_TASK，须在线，重试时保留全部参数。
+  从 doctor --json 的 service.database_id 获取数据库 ID。task_scale 仅提示复核。
 sitrepd progress | problem | decision | ask <文本> --next <下一步>
 sitrepd method <实际尝试的方法> --next <下一步> [--parent <问题或派发ID>] [--outcome adopted|dropped]
 sitrepd resolve <文本> --ref <问题 ID> --evidence <依据> --next <下一步>
@@ -94,7 +97,7 @@ sitrepd finish <文本> [--result done|failed|cancelled] [--evidence <依据>]
   只为实际尝试且有实质差异的方法上报 method，用 --parent 指向同一问题或派发节点。
   实测结果用 progress 指向各自方法，标记 --outcome adopted 或 dropped。
   resolve 用 --parent 挂到成功结果或方法下，--ref 指向原问题。
-会话回溯默认关闭。启用后，start、创建事件的 begin 和所有续报命令均可加
+会话回溯默认关闭。启用后，start、创建事件的 begin、rollover 和所有续报命令均可加
   --session-host <codex|claude|agy|generic> [--native-session-id <id>] [--turn-id <id>]
   省略 ID 时仅读取所选宿主的 CODEX_THREAD_ID 或 CLAUDE_CODE_SESSION_ID。agy 和 generic 需显式 ID。
 sitrepd session list --task <id> [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
@@ -105,7 +108,8 @@ sitrepd session resume-hint --task <id> --event <event_id> [--workspace <dir>] [
   需要独立的 session.token。query 需另行授权，内置宿主返回 unsupported。
   仅记录显式关联，不扫描私有会话文件，不存储会话原文，不自动恢复或续跑宿主会话。
 
-sitrepd mcp [--auto-start] [--enable-session-tools] [--enable-recall-tool] [--port 4317] [--data-dir 目录]
+sitrepd mcp [--auto-start] [--enable-session-tools] [--enable-recall-tool] [--enable-rollover-tool] [--port 4317] [--data-dir 目录]
+  --enable-rollover-tool 注册 rollover_task，也可设置 SITREPD_ENABLE_ROLLOVER_TOOL=1。
   --enable-recall-tool 注册只读工具 recall_experience，也可设置 SITREPD_ENABLE_RECALL_TOOL=1。
   --enable-session-tools 仅增加只读工具 locate_session 和 query_session。默认仍为五个工具。
 sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <dir>] [--dry-run] [--force]

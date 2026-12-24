@@ -8,7 +8,7 @@ use crate::{
     args::Args,
     config::Endpoint,
     project::Config,
-    protocol::{AppError, valid_id},
+    protocol::{AppError, reserved_event_id, valid_id, valid_rollover_request},
     security::{self, auth},
     store::Store,
 };
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use tokio::sync::OwnedMutexGuard;
 
-pub use commands::{capture, post_commit, requested, run, tool};
+pub use commands::{capture, post_commit, post_rollover, requested, rollover_claim, run, tool};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -171,13 +171,38 @@ struct Link {
     turn_id: Option<String>,
 }
 
+fn link_conflict() -> AppError {
+    AppError::new(409, "SESSION_LINK_CONFLICT", "该事件无法关联指定会话或轮次")
+}
+
 pub fn link(dir: &Path, store: &Store, body: Value) -> Result<Value, AppError> {
     let link: Link = serde_json::from_value(body).map_err(|_| invalid())?;
+    if reserved_event_id(&link.event_id) {
+        return Err(link_conflict());
+    }
     if !valid_id(&link.task_id) || !valid_id(&link.event_id) {
         return Err(invalid());
     }
     let native = context(&link.host, &link.native_session_id, link.turn_id.as_deref())?;
     storage::link(dir, store, &link.task_id, &link.event_id, &native)
+}
+
+pub fn link_rollover(dir: &Path, store: &Store, body: Value) -> Result<Value, AppError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Pair {
+        task_id: String,
+        request_id: String,
+        host: String,
+        native_session_id: String,
+        turn_id: Option<String>,
+    }
+    let pair: Pair = serde_json::from_value(body).map_err(|_| invalid())?;
+    if !valid_id(&pair.task_id) || !valid_rollover_request(&pair.request_id) {
+        return Err(invalid());
+    }
+    let native = context(&pair.host, &pair.native_session_id, pair.turn_id.as_deref())?;
+    storage::link_rollover(dir, store, &pair.task_id, &pair.request_id, &native)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

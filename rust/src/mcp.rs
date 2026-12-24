@@ -42,6 +42,9 @@ impl ServerHandler for Adapter {
         // Keep the original map (including "__proto__") until strict validation.
         let args = Value::Object(request.arguments.unwrap_or_default());
         let result = match request.name.as_ref() {
+            "rollover_task" if self.tools.iter().any(|t| t.name == "rollover_task") => {
+                return Ok(tasks::call(&self.client, "rollover_task", args).await);
+            }
             name @ ("begin_task" | "report_update" | "get_handoff") => {
                 return Ok(tasks::call(&self.client, name, args).await);
             }
@@ -57,7 +60,10 @@ impl ServerHandler for Adapter {
                         for k in ["task_id", "event_id", "base_version"] {
                             error[k] = e[k].clone();
                         }
-                        return Ok(failure(json!({"error":error}), None));
+                        let verified_id = e["task_id"]
+                            .as_str()
+                            .filter(|id| crate::security::request_task_id(id));
+                        return Ok(failure(json!({"error":error}), verified_id));
                     }
                 },
                 Err(e) => Err(e),
@@ -140,11 +146,16 @@ pub async fn run(argv: &[String]) -> Result<()> {
     let args = Args::parse(
         argv,
         &["port", "data-dir"],
-        &["auto-start", "enable-session-tools", "enable-recall-tool"],
+        &[
+            "auto-start",
+            "enable-session-tools",
+            "enable-recall-tool",
+            "enable-rollover-tool",
+        ],
     )?;
     ensure!(
         args.pos.is_empty(),
-        "用法 sitrepd mcp [--auto-start] [--enable-session-tools] [--enable-recall-tool] [--port 4317] [--data-dir 目录]"
+        "用法 sitrepd mcp [--auto-start] [--enable-session-tools] [--enable-recall-tool] [--enable-rollover-tool] [--port 4317] [--data-dir 目录]"
     );
     ensure!(args.get("data-dir") != Some(""), "请指定非空数据目录。");
     let endpoint = Endpoint::resolve(args.get("port"), args.get("data-dir"), None)?;
@@ -182,6 +193,33 @@ pub async fn run(argv: &[String]) -> Result<()> {
                     "limit":{"type":"integer","minimum":1,"maximum":5,"default":3},
                     "files":{"type":"array","maxItems":4,"items":{"type":"string","minLength":1,"maxLength":256}},
                     "workspace":{"type":"string","minLength":1,"maxLength":4096}
+                }
+            }
+        }))?);
+    }
+    if args.has("enable-rollover-tool")
+        || std::env::var("SITREPD_ENABLE_ROLLOVER_TOOL").as_deref() == Ok("1")
+    {
+        tools.push(serde_json::from_value(json!({
+            "name":"rollover_task",
+            "description":"Main agent only. Complete a verified deliverable and start authorized work in the same project. Retry with identical arguments.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["task_id","base_version","expect_database","request_id","actor","summary","evidence","goal","next"],
+                "properties":{
+                    "task_id":{"type":"string","minLength":1,"maxLength":128},
+                    "base_version":{"type":"integer","minimum":1,"maximum":crate::protocol::MAX_SAFE - 1},
+                    "expect_database":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+                    "request_id":{"type":"string","minLength":1,"maxLength":128},
+                    "actor":{"type":"string","minLength":1,"maxLength":64},
+                    "summary":{"type":"string","minLength":1,"maxLength":1000},
+                    "evidence":{"type":"string","minLength":1,"maxLength":1000},
+                    "goal":{"type":"string","minLength":1,"maxLength":1000},
+                    "next":{"type":"string","minLength":1,"maxLength":1000},
+                    "detail":{"type":"string","minLength":1,"maxLength":4000},
+                    "subtopic":{"type":"string","minLength":1,"maxLength":64},
+                    "files":{"type":"array","items":{"type":"string"}},
+                    "workspace":{"type":"string","minLength":1,"maxLength":4096},
+                    "no_bind":{"type":"boolean","default":false}
                 }
             }
         }))?);

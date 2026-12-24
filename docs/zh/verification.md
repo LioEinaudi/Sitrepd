@@ -67,6 +67,30 @@
 - [CLI](../../tests/cli.test.ts)核对默认完整回放和分批续播。[MCP 集成](../../tests/integration.test.ts)逐条核对回执、扩展字段、重启、冲突、幂等与最终验收。[旧版样例](../../tests/fixtures/legacy.ndjson)保留不传扩展字段的提问与答复流程。
 - [并发测试](../../tests/load.test.ts)使用两个客户端交叉写入 10 项任务，每项 100 条。成功 1,000 次，失败 0 次，额外 POST 0 次。逐任务读回并核对连续序号。[HTTP](../../tests/http.test.ts)和[存储测试](../../tests/store.test.ts)覆盖严格字段校验、`start` 的 `project`/`parent_task` 校验（跨项目或缺失父任务返回 `409 INVALID_PARENT_TASK`）、未迁移 `user_version=1` 旧快照、无效父节点、失败和取消、丢回执、回滚、锁等待与冷备恢复。
 
+## 任务切换与诊断验证
+
+- `rust/src/store/rollover/tests.rs` 验证 500 个任务和 10,000 条事件的 `EXPLAIN QUERY PLAN` 索引读取、`sitrepd.sqlite` 第二次写入回滚、权限撤销后与目标被占时的隐私复查、其他变更前的项目不匹配拦截以及缺失一条事件的切换记录。
+- `rust/src/session/storage.rs` 验证 `session-links.sqlite` 的第二次写入回滚。
+- `rust/src/outbox.rs` 验证加锁状态下的首次队列创建与歧义重复键记录。
+- `rust/tests/rollover.test.mjs` 检查请求 ID 中嵌入的 64 位十六进制串、端口被其他目录占用（`503 SERVICE_UNAVAILABLE`）、同目录换库或 HTTP 数据库 ID 不匹配（`409 DATABASE_CHANGED`）。还覆盖同任务 ID 的 `ENDPOINT_MISMATCH`、指针提前指向未提交的后继任务（`409 BINDING_CHANGED`）、后继任务推进后冷重启、同版本任务指针保存前后崩溃、队列损坏及回执丢失后重试被拒。
+- `rust/tests/rollover-concurrency.test.mjs` 验证完全相同的并发重试、版本竞争、跨轮次会话恢复和保留前缀单事件关联。单事件会话接口对 `ro-fin-*` 和 `ro-st-*` 返回 `409 SESSION_LINK_CONFLICT`。
+- `tests/boundary.test.ts` 验证 49/50 事件、23/24 阶段、隐私过滤后的项目大小写，并通过转发服务器核对诊断请求次数，确认 `begin`、`begin_task`、`report_update` 和 CLI 更新均不请求任务列表，完整 `doctor` 复用一次现有列表，仅召回模式只做一次完整健康读取。
+- `tests/init.test.ts`、`tests/lifecycle-config.test.ts` 与 `rust/src/skill.rs` 验证 LF、CRLF、BOM 升级路径及用户编辑冲突。
+- `tests/browser.ts` 验证被拒状态切换和持久化关联任务。
+
+运行大历史索引测试，可在 500 个任务和 10,000 条事件的规模下检查 `EXPLAIN QUERY PLAN`。
+
+```sh
+cargo test --manifest-path rust/Cargo.toml indexed_large_history -- --nocapture
+```
+
+运行完整测试套件与浏览器测试可使用仓库标准命令。
+
+```sh
+npm test
+npm run test:browser
+```
+
 ## 检索功能验证
 
 专项检查覆盖 Rust 检索逻辑、认证作用域、配对浏览器拒绝、工作区与策略变更、数据库替换、陈旧结果抑制、恶意响应处理、MCP 工具组合以及并发场景。

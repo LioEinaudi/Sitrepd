@@ -332,6 +332,24 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 针对恢复目录启动服务会自动生成新的分权凭据。先在恢复端口核对任务版本、最后一条简报和关联历史，再将宿主适配器或工作区指针指向恢复后的目录与端口。已读游标、界面语言（`sitrepd:lang`）和模块偏好保存在浏览器本地存储中。
 
+## 任务切换重试与恢复
+
+CLI 和 MCP 调用方须在首次请求前记录源任务、数据库 ID、版本和请求 ID。客户端在原服务上最多发送三次相同请求，始终保留 `base_version`。切换任务不会自动启动服务，也不会写入离线队列。若首次写入已经成功，即使服务重启或后续任务已有进展，重放相同请求体仍会返回原始回执。跨轮次的会话关联重试须复用同一宿主与原生会话。
+
+项目名称区分大小写，切换和历史检索都使用原始拼写。创建任务前可用 `sitrepd enable --project <Name>` 设置项目名。
+
+客户端校验 `same_dir(endpoint.data_dir, server_dir)`、`sitrepd.sqlite` 身份、`expected_database_id` 与完整健康接口 `database_id`。服务离线或端口被其他目录占用返回 `503 SERVICE_UNAVAILABLE`，同目录换库或 HTTP 数据库校验错误返回 `409 DATABASE_CHANGED`。
+
+源任务记为 `A`，后继任务记为 `B`，其他任务记为 `C`。绑定模式首次提交时，指针必须指向源任务 `A`（缺失返回 `409 MISSING_BINDING`，未提交 `B` 或无关 `C` 返回 `409 BINDING_CHANGED`）。仅当证明 `A` 已通过派生事件在 `base_version+1` 结束时，才允许在 `B`、`C` 或无指针下重放。收到双回执后， `A` 切至 `B` 或保持 `B`（`bound` 为 `true`），`C` 或无指针保持不动（`DUPLICATE_NOT_REBOUND`），指针写入失败则返回 `BINDING_NOT_SYNCED`、双回执、八项坐标和 `sitrepd use <B>`。
+
+绑定切换持有 `WorkspaceLock`，先校验指针端点（端口或目录漂移返回 `409 ENDPOINT_MISMATCH`），在 `Queue::lock` 前查询 `GET /api/tasks/{A}?after_seq={base_version}`，并在 `POST` 前释放客户端的队列锁，继续持有工作区锁。确认已提交时跳过队列检查。服务复用 `server_dir` 中的 `startup.guard`，缺失时在启动阶段创建。尚未创建待发队列时，首次提交对该文件加共享锁并复查队列，首个写入者须持排他锁创建队列目录。若已有队列，服务端使用非阻塞的 `File::try_lock_shared` 锁定 `<server_dir>/outbox/guard`，直至 `tx.commit()` 完成。记录含重复键时阻止新写入。服务端无法检查原始 HTTP 调用方在 `server_dir` 之外维护的队列。
+
+首次投递没有有效回执时，即使后续请求被拒，也可能已经提交。收到 `DELIVERY_UNCONFIRMED` 时，先依据错误载荷中的八项坐标（`request_id`、`previous_task_id`、`task_id`、`base_version`、`expected_database_id`、`finish_event_id`、`start_event_id`、`session_claim`）与服务端历史核对结果，再决定是否重试。
+
+- `PENDING_DELIVERY` 表示队列正忙、存在待发项或已损坏，先检查历史并运行 `sitrepd flush` 再重试。
+- `REQUEST_ID_CONFLICT` 表示相同 `request_id` 携带了不同的请求体，切勿在修改参数后复用该 ID。
+- 收到 `SESSION_LINK_NOT_SYNCED` 时，在原宿主和原生会话中原样重试切换，可跨轮次。
+
 ## 待补报队列存储、维护与传输恢复
 
 待补报的语义事实以未加密形式保存在属主私有的 `<data_dir>/outbox/` 目录中，Unix 使用 `0700`/`0600` 权限，Windows 使用私有 DACL。`<data_dir>` 必须位于代码仓库之外。入队和重放前，客户端会核对目录安全性、项目设置和已认证服务的隐私策略，并拒绝疑似密钥或凭证。

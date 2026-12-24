@@ -481,6 +481,75 @@ pub struct WorkspaceLock {
     identity: (u64, u64, u64),
     owner: String,
 }
+
+/// Keep the same guard across pointer validation, delivery and rebind.
+/// A workspace without metadata can only replay, and never gets a new pointer.
+pub(crate) struct RolloverBinding {
+    guard: Option<WorkspaceLock>,
+    pub current: Option<Pointer>,
+}
+
+impl RolloverBinding {
+    pub async fn read(root: &Path) -> Result<Self, crate::protocol::AppError> {
+        use crate::protocol::AppError;
+        let invalid = || AppError::new(400, "INVALID_POINTER", "Check the workspace binding.");
+        let Some(meta) = entry(&root.join(".sitrepd")).map_err(|_| invalid())? else {
+            return Ok(Self {
+                guard: None,
+                current: None,
+            });
+        };
+        if !meta.is_dir() {
+            return Err(invalid());
+        }
+        let dir = root.to_owned();
+        let guard = tokio::task::spawn_blocking(move || lock(&dir, 100))
+            .await
+            .map_err(|_| AppError::internal())?
+            .map_err(|_| AppError::new(409, "WORKSPACE_BUSY", "Cannot lock the workspace."))?;
+        Ok(Self {
+            guard: Some(guard),
+            current: pointer(root).map_err(|_| invalid())?,
+        })
+    }
+
+    pub fn validate_source(
+        &self,
+        source: &str,
+        committed: bool,
+    ) -> Result<(), crate::protocol::AppError> {
+        use crate::protocol::AppError;
+        match &self.current {
+            _ if committed => Ok(()),
+            None => Err(AppError::new(409, "MISSING_BINDING", "No current task.")),
+            Some(p) if p.task_id != source => Err(AppError::new(
+                409,
+                "BINDING_CHANGED",
+                "The current task changed.",
+            )),
+            Some(_) => Ok(()),
+        }
+    }
+
+    pub fn rebind(&self, root: &Path, source: &str, successor: &Pointer) -> Result<bool> {
+        match self.current.as_ref().map(|p| p.task_id.as_str()) {
+            Some(id) if id == successor.task_id => Ok(true),
+            Some(id) if id == source => {
+                // A non-cooperating filesystem writer must not be overwritten.
+                ensure!(
+                    pointer(root)?
+                        .is_some_and(|p| p.task_id == source && p.matches(&successor.endpoint()))
+                );
+                self.guard
+                    .as_ref()
+                    .context("Missing workspace lock")?
+                    .save_pointer(successor)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
 impl WorkspaceLock {
     fn release(&self) -> Result<()> {
         if Lock::load(&self.path)?.is_some_and(|held| {

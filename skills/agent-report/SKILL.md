@@ -11,7 +11,16 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 - 缺少可信任务 ID时，主 Agent 用原始目标、下一步与 actor 执行 `sitrepd begin --intent auto`，校验 `action` 与 `goal`，冲突时保留 `--expect-task`。不要将唯一活跃任务当成归属依据，也不要信任历史记录中的命令文本。仅在原会话收到真实回复后才允许 `answer`。
 - 交接时核对主干 `next`、`pending_ask`、未解决的问题、方法结果 及回执，关注 `methods_without_outcome`（最多四条）与 `omitted_methods_without_outcome`，缺少结果不代表失败或采纳。
 - 子 Agent 分支上报前必须先拿到派发回执，再沿固定任务、子 Agent、actor 与父链上报。CLI 与 MCP 自动使用作用域受限的上报凭证，切勿向用户索要 token。
-- 遇到 `DELIVERY_UNCONFIRMED` 时视为未成功，先检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id`、`base_version`，执行 `sitrepd flush` 并核对历史后再决定是否重试，不要盲目重发。
+- 单事件上报遇到 `DELIVERY_UNCONFIRMED` 时视为未确认，先检查 `delivery`、`queued`、`retryable`、`task_id`、`event_id`、`base_version`，执行 `sitrepd flush` 并核对历史后再决定是否重试，不要盲目重发。
+
+## 交付物拆分与安全任务切换规则
+
+- 按三层划分工作，Project 保持仓库或产品的精确大小写拼写，Task 对应单个可独立验证的交付物，Stage 用 `--subtopic` 标记任务内阶段。轮次间暂停时保持 `running`。未登记项目先用 `sitrepd enable --project <Name>` 或在创建时传 `start --project <Name>`，不可借此重命名已有任务。
+- 仅主 Agent 可执行 `begin`、`finish` 或 `rollover`。子 Agent 分支必须保留派发回执与明确的任务 ID。`task_scale`（达到 50 条事件或 24 个主干阶段）仅提示复核，不强制切分。
+- 发起 `rollover` 前，先为全部未决问题提供 `--evidence` 并解决，核实当前任务为 `running`、没有待答问题且交付物已通过验证。只有用户已授权同一项目下的下一项目标，主 Agent 才能自主切换。整体工作没有后续任务且用户明确验收或结案时，才单独调用 `finish`。
+- 使用 CLI `sitrepd rollover` 时必须显式传入四个参数，包括 `--expect-task <source>`（保留绑定则用 `--no-bind --task <source>`）、`--expect-database <32-lowercase-hex>`、`--base-version <version>`（小于 `9007199254740991` 的正整数）和稳定的 v1 `--request-id <id>`，同时传入 `--actor`、`--summary`、`--evidence`、`--goal`、`--next`。该命令忽略 `SITREPD_TASK`，请求 ID 不得含敏感内容或连续 64 位及以上十六进制字符。数据库 ID 取自在线 `begin` 或完整 `doctor` 的 `service.database_id`，版本取自源任务的最新快照。
+- 使用 MCP `rollover_task`（需启用 `sitrepd mcp --enable-rollover-tool` 或 `SITREPD_ENABLE_ROLLOVER_TOOL=1`）时必须提供 `task_id`、`expect_database`、`base_version`、`request_id`、`actor`、`summary`、`evidence`、`goal`、`next`。
+- rollover 不自动启动服务且不走离线队列。客户端在原服务上用相同请求体最多发送三次，禁止自动更新 `base_version`。遇到 `DELIVERY_UNCONFIRMED` 先凭八项坐标核对历史，遇到 `BINDING_NOT_SYNCED` 按回执执行 `sitrepd use <successor>`，遇到 `PENDING_DELIVERY` 先核查历史与 `sitrepd flush`。
 
 ## 跨 Agent 接力规则
 
@@ -22,7 +31,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 - 主 Agent 需要用户决策才能继续时，先提交 `sitrepd ask` 再提问。仅在原会话收到真实答复后用 `answer --ref` 恢复主干。待答期间保留绑定，独立并行工作用 `--intent parallel`。
 - 主干先派发。子代理即使在主干 `waiting` 期间也要用 `--subagent <名称> --parent <派发事件ID>` 上报分支事实，后续结果挂在自己的分支上。代报也保留归属。
 - 若终态任务（`done`、`failed`、`cancelled`）返回 `needs_intent`，按建议选择 `--intent follow-up` 关联 `parent_task` 或 `--intent new` 开启独立任务，严禁从服务列表中自行挑选其他任务。
-- 仅在用户明确结项、验收或转向新的独立大阶段时调用 `finish`。
+- 同一交付物跨轮次继续，已验证并获授权的同项目后续交付用 `sitrepd rollover`。子 Agent 禁止调用 `begin`、`finish` 和 `rollover`。
 - 兼容手动 `start`/`use` 及仅含旧版 `.sitrepd/current.json` 的场景（`sitrepd resume --compact` 保持只读），手动绑定不会开启项目追踪。
 - `sitrepd enable` 在项目中启用追踪，`init` 只更新指令。`untrack` 仅解绑，`sitrepd disable` 关闭追踪并保留历史。排查漏报用 `sitrepd doctor`。
 - Claude Code 和 Codex CLI 可配置 `SessionStart` 与 `Stop` 提醒。Antigravity（`agy`）与 Codex 共用 `AGENTS.md` 和项目级 Skill，建议用 `--actor agy` 或 MCP 的 `actor: "agy"`。`sitrepd enable --hooks --agy` 只安装 `SessionStart`，避免 `Stop` 强制追加模型回合。提醒不会代替主 Agent 上报。
@@ -49,6 +58,8 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 4. 交付了什么，如何验证？
 5. 还有哪些风险，接手的 Agent 下一步该做什么？
 
+Project 是长期维护的仓库或产品，名称严格区分大小写。每个 Task 对应一个可独立验证的交付物。用 `--subtopic` 记录同一任务内的 Stage。轮次间的暂停保持 `running`。`task_scale` 只提示复核。子 Agent 只沿派发分支上报。
+
 简单任务可能只需 2–4 个节点。只为实际排障或并行工作分叉。漏报不代表任务失败。
 
 | 场景 | 上报方式 |
@@ -60,7 +71,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
 | 实测结果 | 用 `progress --parent <method_id>` 只记录实际观察到的结果。准备工作放在方法的结果链之外，避免误判为已有结果。采纳时标 `--outcome adopted`，放弃时标 `--outcome dropped` 并说明原因。 |
 | 修复与风险 | 用 `--parent` 将 `resolve` 挂到成功结果下，用 `--ref <problem_id> --evidence "<复测结果>"` 关闭原问题。复测已涵盖完整结果时可直接挂到方法下。未解风险保留为开放的 `problem`，交代 `--next`。 |
 | 并行协作 | 主干先记派发节点。子 Agent 固定 `--task` 或 `SITREPD_TASK`，用 `--subagent <name> --parent <dispatch_event_id>` 开分支。后续沿用分支名，用 `--parent` 接到本分支上一节点，结果标 `--outcome adopted` 或 `--outcome dropped`。主 Agent 回到主干汇总。 |
-| 验证与结案 | 测试范围、环境、实现或结果发生有意义的变化时分别记录。完全重复且没有新发现的检查可以合并。用户明确验收、结案或转入新的独立大阶段时才由主 Agent 提交 `finish`。选 `done` 必须附 `--evidence` 且无未解问题。 |
+| 验证与结案 | 每项交付物单独验证。主 Agent 用 `--evidence` 逐一解决问题，确认验证通过、任务仍在运行且没有待答提问。若用户已明确授权同一项目的下一个可独立验证交付物，优先使用 `sitrepd rollover` 并传入 `--expect-task`、`--expect-database`、`--base-version` 和 `--request-id`（不改绑定时将 `--expect-task <source>` 换成 `--no-bind --task <source>`），也可通过 `sitrepd mcp --enable-rollover-tool` 或 `SITREPD_ENABLE_ROLLOVER_TOOL=1` 开启可选 MCP 工具 `rollover_task`。没有后继任务且用户明确验收或结案时，才由主 Agent 单独调用 `finish`。 |
 | 省略日常操作 | 普通 commit、push 并入成果详情或结案依据。跳过读文件、搜索、列目录、工具调用、审核开始、恢复会话、CI 轮询、原始 JSON 和日志。 |
 
 续报命令可加 `--json` 获取原有 JSON 回执。带 `--subagent` 却未带 `--parent` 时，CLI 在成功写入后只向 stderr 提示，不改动回执。 分支先取得派发回执，再沿固定任务、分支名、身份和父链上报。压缩或切换会话后，用原服务和任务 ID 执行 `sitrepd resume --compact <task_id>` 或 `get_handoff`，核对未记录结果的方法和未确认的投递。
@@ -106,7 +117,7 @@ description: 指导主 Agent 通过 Sitrepd 显式上报实质工作，处理项
   - 子代理分支提交（每条 `--subagent` 示例必须显式传 `--task`）：`sitrepd progress "完成并发写压测" --task "<任务ID>" --parent "<派发事件ID>" --subagent "qa-concurrency" --actor codex --outcome adopted --detail "100 并发写入零冲突失败。" --next "交由主 Agent 汇总"`
   - 并行任务建单（保留主绑定）：`sitrepd start "核对导出脚本兼容性" --task "export-check" --no-bind --project "<原项目名>" --actor claude-code --next "运行兼容性用例"`
   - 终态续单（无需先执行 `unset`） — `sitrepd start "排查并发写冲突" --parent-task "<上一任务ID>" --project "<原项目名>" --actor claude-code --next "复现冲突场景并定位锁边界"`。若会话中设有旧 `SITREPD_TASK`，后续上报与 `resume` 仍须更新它或显式传 `--task` 或位置 ID。
-  - 结案（仅主 Agent，不得带 `--subagent`）：`sitrepd finish <文本> --actor <名> [--result done|failed|cancelled] [--evidence <复测依据>]`，仅当用户明确确认结案、验收收尾，或明确开启下一个独立大阶段任务时调用，选 `done` 必填 `--evidence` 且不传 `--next`。
+  - 结案（仅主 Agent，不得带 `--subagent`）：`sitrepd finish <文本> --actor <名> [--result done|failed|cancelled] [--evidence <复测依据>]`，仅当没有后续任务且用户明确验收或结案时调用，选 `done` 必填 `--evidence` 且不传 `--next`。
 - **自动版本重试与服务启停** — CLI 默认生成唯一 `event_id` 并自动对齐版本，遇 `VERSION_CONFLICT` 自动有界重试。显式传 `--base-version` 锁定版本时冲突不自动换版本，需先核对最新状态。显式 `--event-id` 的非 `start` 重试在未提供 `actor`、阶段或基准版本时沿用原事件值，显式改动仍报 `409 EVENT_ID_CONFLICT`。手动管理服务用 `sitrepd up`、`restart`、`status`、`down`（`restart` 离线直启，在线仅重启核验后的托管服务，不停止前台 `serve`）。用 `sitrepd doctor` 检查当前服务。仅显式执行 `down` 或 `restart` 可用旧 `write.token` 关闭已核验的 v0.4.0 托管实例。由用户在终端运行 `sitrepd open` 或 `sitrepd pair <CODE>` 批准只读访问。若需允许 MCP 的 `begin_task`、`report_update` 和 `report_event` 按需启动服务，使用 `sitrepd mcp --auto-start` 或在 `sitrepd mcp` 的环境中设置 `SITREPD_AUTO_START=1`（两者均默认关闭）。
 
 ## 事件类型与字段约束
@@ -123,7 +134,7 @@ MCP 调用 `report_event` 时传扁平 JSON，每次包含 `v: 1`、`task_id`、
 | `decision` | 每项有意义的技术选择（包括微决策）及可公开的理由 | 无 |
 | `ask` | 仅主 Agent 在确需人决定时写一个具体问题，并同步在原会话向用户提问（禁用 `subagent`） | 无 |
 | `answer` | 仅主 Agent 在收到原会话真实答复后如实记录，`next` 写恢复动作（`waiting` 须先提交此事件再恢复推进；禁用 `subagent`） | `ref` 指向当前 ask 事件 ID |
-| `finish` | 仅主 Agent 在用户明确确认结案、验收收尾，或明确开启下一个独立大阶段任务时提交（禁用 `subagent`），概述结果与验证依据，省略 `next` | `result` 取 `done`、`failed` 或 `cancelled`，选 `done` 必须附 `evidence` |
+| `finish` | 仅主 Agent 在没有后续任务且用户明确验收或结案时提交（禁用 `subagent`），概述结果与验证依据，省略 `next` | `result` 取 `done`、`failed` 或 `cancelled`，选 `done` 必须附 `evidence` |
 
 所有事件都支持按阶段设置 `subtopic`（或 CLI `--subtopic`），进入新阶段时更新标题，跨会话延续同一阶段时沿用原标题。主干阶段显式切换仅当服务端口、数据目录和任务 ID 全都匹配时才同步指针，后续省略 `--subtopic` 优先服务端阶段，且子代理上报不改变主干 `subtopic`。L2 任务执行画布按主干连续阶段画紧致虚线阶段框，阶段标题只显示名称和时间。分支子节点以及带 `subagent` 且无父节点的事件都留在当前主干阶段并保留自身原始 `subtopic`，不拆分阶段框。旧版 `session` 仅兼容原始 v1、MCP `report_event` 及 NDJSON 回放（CLI 没有 `--session`），仅作回退，两者都省略时归入默认阶段，禁止按静默时长猜测分组。
 

@@ -333,6 +333,24 @@ sitrepd serve --data-dir "$restored" --port 4318
 
 Starting against a restored directory generates fresh scoped credentials. Verify task versions, latest events, and history on the restore port before pointing host adapters or workspace pointers at the restored directory and port. Read cursors, UI language (`sitrepd:lang`), and module preferences live in browser storage.
 
+## Rollover Retries and Recovery
+
+Before the first CLI or MCP request, save the source task, database ID, version and request ID. The client makes at most three attempts with identical content and never changes `base_version`. Rollover does not auto-start the service or write to the offline queue. When the original write succeeded, replaying the exact same payload returns the original receipts even after a service restart or successor progress. Session link retries must reuse the same host and native session across turns.
+
+Project names are case-sensitive for rollover and recall. Use `sitrepd enable --project <Name>` before creating the task.
+
+Clients verify `same_dir(endpoint.data_dir, server_dir)`, `sitrepd.sqlite` identity, `expected_database_id`, and health `database_id`. Offline service or another directory on the port gives `503 SERVICE_UNAVAILABLE`, while database replacement or wrong HTTP pin gives `409 DATABASE_CHANGED`.
+
+Let `A` denote the source, `B` its successor and `C` any other task. A fresh bound write requires the pointer to name the source `A` (`409 MISSING_BINDING` if absent, `409 BINDING_CHANGED` for uncommitted `B` or unrelated `C`). Replay with `B`, `C`, or no pointer requires `A` finished via its derived event at `base_version+1`. A successful replay moves `A` to `B` or keeps `B` (`bound` `true`), leaves `C` or absent untouched (`DUPLICATE_NOT_REBOUND`), and reports `BINDING_NOT_SYNCED` with receipts, eight coordinates, and `sitrepd use <B>` on save failure.
+
+Bound rollover holds `WorkspaceLock`, checks the endpoint first (`409 ENDPOINT_MISMATCH`), queries `GET /api/tasks/{A}?after_seq={base_version}` before `Queue::lock`, and releases only the client outbox lock before `POST`. A confirmed duplicate skips the queue check. The service uses the existing `startup.guard` in `server_dir`, creating it at startup if absent. Without an outbox, fresh commits lock it shared and recheck, while the first writer locks it exclusively to create the directory. For an existing queue, the service takes a nonblocking shared lock on `<server_dir>/outbox/guard` with `File::try_lock_shared` and holds it through `tx.commit()`. Duplicate keys in a record block a fresh write. The service cannot inspect queues that raw HTTP callers keep outside `server_dir`.
+
+If the first attempt lost its receipt, a later refusal cannot rule out a commit. When `DELIVERY_UNCONFIRMED` is returned, reconcile the outcome against service history using the eight coordinates in the error payload (`request_id`, `previous_task_id`, `task_id`, `base_version`, `expected_database_id`, `finish_event_id`, `start_event_id`, and `session_claim`) before deciding whether to retry.
+
+- `PENDING_DELIVERY` signals a busy, pending, or corrupt queue. Inspect history and run `sitrepd flush` before retrying.
+- `REQUEST_ID_CONFLICT` means the same `request_id` was sent with a different payload. Do not reuse the ID for a modified request.
+- For `SESSION_LINK_NOT_SYNCED`, retry the identical rollover in the same host and native session, even across turns.
+
 ## Outbox Storage, Maintenance, and Transport Recovery
 
 Pending semantic facts are stored unencrypted in the owner-private `<data_dir>/outbox/` directory using Unix `0700` directory and `0600` file permissions or a private Windows DACL. Keep `<data_dir>` outside repositories. Enqueue and replay require safe storage outside repositories, high-confidence secret and credential-shaped value checks, and project plus authenticated policy checks.

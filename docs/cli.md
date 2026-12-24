@@ -85,6 +85,7 @@ Press `Enter` on a task. Move through execution nodes with `j` and `k`, press `S
 | `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <dir>] [--dry-run] [--force]` | Sync only the bundled `agent-report` Skill. The default is all three hosts. `--agy` targets `~/.gemini/config/skills/agent-report/SKILL.md`. With `--project <dir>`, Codex, Antigravity and Generic share `.agents/skills/agent-report/SKILL.md`, written and printed once. Globally, Generic shares `~/.agents/skills/agent-report/SKILL.md` with Codex. `start --project <name>` takes a logical project name. |
 | `sitrepd init [--workspace <dir>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]` | Create, append, or update in place the fenced Sitrepd tracking block in `AGENTS.md` and `CLAUDE.md` at the nearest Git root (or selected dir if no Git). `--agents`, `--agy` and `--generic` select `AGENTS.md` once. `--claude` selects `CLAUDE.md`. `--dry-run` previews the edits. `init` never binds a task or enables tracking. |
 | `sitrepd start <text> --next <step> [--task <id>] [--project <name>] [--parent-task <task_id>] [--actor <name>] [--subtopic <stage>] [--no-bind] [--open]` | Start the service on demand, ignore `SITREPD_TASK` and generate a new task ID unless `--task` is given, optionally attach `--project` / `--parent-task`, and bind `.sitrepd/current.json`. Pass `--no-bind` with a new `--task` for parallel tasks. |
+| `sitrepd rollover` | Close a verified task and start its authorized successor in the same project atomically. See [flags and recovery](#atomic-rollover-and-scale-diagnostics). |
 | `sitrepd use <task_id> [--actor <name>] [--subtopic <stage>]` | Bind the workspace pointer `.sitrepd/current.json` to an existing task and remember its `project`. |
 | `sitrepd untrack [--workspace <dir>] [--port <port>] [--data-dir <path>]` | Verify the binding against `--port` and `--data-dir` (when given) and remove only the validated `.sitrepd/current.json` pointer; keeps project rules, service data, history, and task state intact. |
 | `sitrepd resume [task_id] [--compact [--recent <1-20>] [--actor <name>]\|--full] [--json]` (alias `brief`) | Read a stage briefing without creating a task. Choose `--compact` for a prioritized handoff and one command block, or `--full` for every event in order. |
@@ -92,7 +93,7 @@ Press `Enter` on a task. Move through execution nodes with `j` and `k`, press `S
 | `sitrepd method <text> --next <step>` | Record a distinct technique actually tried. Accepts the reporting flags of `progress` except `--prompt`. |
 | `sitrepd resolve <text> --ref <id> --evidence <proof> --next <step>` | Close an open `problem` with re-test evidence. |
 | `sitrepd answer <text> --ref <id> --next <step>` | Record a real reply received in the original host session for the pending `ask`. |
-| `sitrepd finish <text> [--result done\|failed\|cancelled] [--evidence <proof>]` | End the task only on explicit user closure, acceptance wrap-up, or starting the next independent major phase (omits `--next`; requires `--evidence` for the default result `done`). |
+| `sitrepd finish <text> [--result done\|failed\|cancelled] [--evidence <proof>]` | End the work on explicit user acceptance or closure without a successor. Omit `--next` and supply `--evidence` for the default result `done`. |
 | `sitrepd open [--task <id>]` / `sitrepd pair <code>` | Open the canvas and confirm a matching code, or approve a tab for read-only access. |
 | `sitrepd privacy apply` | Sync workspace privacy settings to the service. |
 | `sitrepd serve` / `mcp` | Start the foreground HTTP service (add `--temp --demo --seed [--lang zh\|en]` for a demo) or the stdio MCP adapter (`--auto-start` is opt-in). |
@@ -126,6 +127,57 @@ sitrepd privacy apply --workspace .
 ```
 
 These examples use the default endpoint. For a custom service, pass the same `--port` and `--data-dir` on each command. Use the actual code within 120 seconds. If the project has no name, enabling privacy assigns a `workspace-` identifier.
+
+## Atomic Rollover and Scale Diagnostics
+
+Use `sitrepd rollover` from the main agent when closing a verified deliverable and opening its authorized same-project successor. The command ignores `SITREPD_TASK` and requires four explicit pins so retries and concurrent updates cannot target the wrong task or database.
+
+- `--expect-task <source>` pins the currently bound source task. Replace it with `--no-bind --task <source>` to leave the local binding unchanged.
+- `--expect-database <32-lowercase-hex>` pins the target database ID returned by full `doctor` (`service.database_id`) or online `begin`.
+- `--base-version <version>` pins the verified source task version as a positive integer less than `9007199254740991`.
+- `--request-id <id>` supplies a stable explicit v1 ID for idempotent retries. The ID must contain no secrets or runs of 64 or more hexadecimal characters, even with a prefix.
+
+Pass `--actor`, `--summary`, `--evidence`, `--goal`, and `--next` alongside the pins, plus optional `--detail`, comma-separated `--files`, and `--subtopic` for the successor task.
+
+Replace the example IDs, version and evidence with verified values.
+
+```sh
+sitrepd rollover \
+  --expect-task tsk-20260401-a1b2 \
+  --expect-database 0123456789abcdef0123456789abcdef \
+  --base-version 14 \
+  --request-id req-rollover-01 \
+  --actor main-agent \
+  --summary "Completed parser validation" \
+  --evidence "npm test passed" \
+  --goal "Add streaming export" \
+  --next "Define export interface" \
+  --subtopic export \
+  --files src/export.ts,tests/export.test.ts \
+  --json
+```
+
+Full `doctor` returns `service.database_id` when online, `task_scale` when a threshold is reached (otherwise `null`), and `project_casing` for authorized case collisions. Online `begin` also includes `database_id`. The `task_scale` object triggers at 50 events or 24 trunk stages (subagent branches do not add stages) and contains `event_count`, `stage_count`, `threshold_reached`, `rollover_ready`, `blocked_by`, and `database_id`. It prompts review only and may also appear on outer `begin`, `begin_task` and `report_update` responses or main-agent non-JSON CLI stderr. Existing five-field raw event receipts and handoffs remain unchanged.
+
+Use `--task` only with `--no-bind` and omit `--expect-task` in that mode. Use `--expect-task=-id` for a leading hyphen. See [retries and recovery](operations.md#rollover-retries-and-recovery).
+
+To keep recovery output safe, the clients reject sensitive source IDs before access and allow verified IDs generated by `begin`. Enable MCP `rollover_task` with `sitrepd mcp --enable-rollover-tool` or `SITREPD_ENABLE_ROLLOVER_TOOL=1` (default 5 tools, 9 with all options). The tool requires `task_id`, `expect_database`, `base_version`, `request_id`, `actor`, `summary`, `evidence`, `goal`, and `next`, accepts optional `no_bind`, `workspace`, `detail`, array `files`, and `subtopic`, and performs no auto-start or offline queuing.
+
+A bound call first checks the pointer’s port and data directory. A fresh write requires the source task `A`. Only a matching finish event at `base_version + 1` on the completed source allows replay when the pointer names the successor `B`, another task `C`, or is absent. Replay always targets `A`. On success the pointer moves from `A` to `B` or stays on `B`, both with `bound: true`.
+
+| Code | Status | Cause and recovery |
+| --- | --- | --- |
+| `ENDPOINT_MISMATCH` | `409` | The port or data directory differs from the pointer, even for the same task ID. |
+| `MISSING_BINDING` | `409` | Fresh bound call found no workspace pointer. |
+| `BINDING_CHANGED` | `409` | Fresh bound call found uncommitted successor `B` or unrelated `C`. |
+| `DATABASE_CHANGED` | `409` | Local database was replaced or the HTTP database pin did not match. |
+| `ROLLOVER_UNSUPPORTED` | `409` | Target service does not advertise `rollover.v=1`. |
+| `REQUEST_ID_CONFLICT` | `409` | Same `request_id` was reused with a changed payload or occupied ID. |
+| `PENDING_DELIVERY` | `409` | The source outbox is busy, pending, or corrupt. Check `sitrepd flush` and task history. |
+| `SERVICE_UNAVAILABLE` | `503` | Service is offline or another data directory owns the port. |
+| `DELIVERY_UNCONFIRMED` | `503` | `POST` left delivery uncertain, even after a later refusal. Output carries `request_id`, `previous_task_id`, `task_id`, `base_version`, `expected_database_id`, `finish_event_id`, `start_event_id`, and `session_claim`. |
+| `BINDING_NOT_SYNCED` | — | Rollover committed, pointer save failed. Output keeps both validated receipts, all eight coordinates, and `sitrepd use <successor>`. |
+| `DUPLICATE_NOT_REBOUND` | — | Replay matched a committed rollover while binding was absent or unrelated, leaving binding untouched with `bound` set to `false`. |
 
 ## Cross-Project Recall
 
@@ -274,7 +326,7 @@ Revoke queries with `sitrepd enable --no-allow-session-query` or disable tracing
 
 ### Link a report
 
-Add `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` to `start`, `begin` when creating an event, `progress`, `decision`, `problem`, `method`, `resolve`, `ask`, `answer` or `finish`. Choose a session independently for each main, subagent or later report. Omit the flags to skip capture.
+Add `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` to `start`, `begin` when creating an event, `progress`, `decision`, `problem`, `method`, `resolve`, `ask`, `answer` `finish` or `rollover`. Choose a session independently for each main, subagent or later report. Omit the flags to skip capture.
 
 Safe IDs must match `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`, and secret detection rejects suspicious values. When `--native-session-id` is omitted, `codex` reads only `CODEX_THREAD_ID` and `claude` reads only `CLAUDE_CODE_SESSION_ID` if available (inherited environment variables may be stale). `agy` and `generic` accept an explicit `--native-session-id` only. Sitrepd performs no private file scanning, transcript storage, or host execution.
 
@@ -289,9 +341,11 @@ Each operation requires the separate `session.token` credential. All `session` c
 
 ### Failure and Relink Behavior
 
-Session link metadata is written after the v1 event commit receipt. If linking fails after commit, the CLI prints `event committed, session unlinked` to stderr. Never resend the event to repair a failed link.
+For an ordinary event, session link metadata is written after the v1 event commit receipt. If linking fails after commit, the CLI prints `event committed, session unlinked` to stderr. Never resend the event to repair a failed link.
 
 Identical relinks return `duplicate: true`. Changed link metadata returns `409 SESSION_LINK_CONFLICT`. Lookup rechecks `task_id`, `event_id`, `seq`, `received_at`, and `subagent`, and returns `SESSION_EVENT_MISMATCH` on mismatched restores.
+
+When a rollover reports `session_warning: SESSION_LINK_NOT_SYNCED`, retry the exact rollover in the same host and native session, even across turns. The `session_claim` depends only on the host and native session ID, excluding `turn_id`. `POST /api/session-links/rollover` can restore one or both missing links. A different native session, an unclaimed pair or a single-event link for `ro-fin-*` or `ro-st-*` returns `409 SESSION_LINK_CONFLICT`.
 
 ## Server Flags & Environment Variables
 
@@ -306,12 +360,13 @@ Identical relinks return `duplicate: true`. Changed link metadata returns `409 S
 | `--demo` | — | Marks the canvas with a simulated-data badge (`Demo` / `模拟数据`). Use a separate demo directory for manual replays. |
 | `--seed` | — | Valid only with `--temp --demo`, replaying all 24 sample events before allowing anonymous reads. Further writes are disabled. |
 | `--lang` | — | Valid only with `--seed` (`zh` default or `en`). Selects the demo sample language only, separate from the UI language toggle. |
-| `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. Only the CLI reads this variable. |
+| `--task` | `SITREPD_TASK` | `start` accepts `--task` but ignores the variable. For later reports, `--task` overrides the variable. `resume` and `brief` take a positional ID instead of `--task`. Only the CLI reads this variable. `rollover` ignores the variable and requires `--task` only with `--no-bind`. |
 | `--auto-start` (`sitrepd mcp`) | `SITREPD_AUTO_START` | Off by default. Pass the flag or set the variable to `1` to allow `begin_task`, `report_update` and `report_event` to start the service. Listing and reads never start it. |
 | `--session-trace` (`serve`, `up`, `restart`) | `SITREPD_SESSION_TRACE` | Set to `1` to enable tracing on the server. Use `enable --session-trace` to opt in for the workspace. `--seed` disables tracing and queries. |
 | `--allow-session-query` (`serve`, `up`, `restart`) | `SITREPD_ALLOW_SESSION_QUERY` | Set to `1` to allow queries. Requires tracing and separate workspace approval. |
 | `--no-session-trace` (`enable`) | — | Separate workspace option disabling session tracing |
 | `--no-allow-session-query` (`enable`) | — | Separate workspace option disabling session queries |
+| `--enable-rollover-tool` (`mcp`) | `SITREPD_ENABLE_ROLLOVER_TOOL` | Set to `1` to add the optional `rollover_task` tool. |
 | `--enable-session-tools` (`mcp`) | `SITREPD_ENABLE_SESSION_TOOLS` | Set to `1` to add read-only `locate_session` and `query_session` tools with no extra grants |
 | `--agent claude` (`visualize`) | `SITREPD_CLAUDE_VISUALIZER_SHA256` | Pin the SHA-256 of the approved native Claude executable. |
 | `--agent generic --command <absolute-path>` (`visualize`) | `SITREPD_VISUALIZER_SHA256` | Specify the native executable by absolute path and pin its SHA-256. |

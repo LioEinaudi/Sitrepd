@@ -219,7 +219,7 @@ impl Connection {
         let key = self.authenticate(endpoint, scope).await?;
         let request = if let Some(value) = body {
             let mut post = Request::post(path).header("content-type", "application/json");
-            if path == "/api/recall"
+            if matches!(path, "/api/recall" | "/api/rollover")
                 && let Some(p) = privacy
             {
                 post = post.header("x-sitrepd-privacy", serde_json::to_string(p)?);

@@ -73,6 +73,30 @@ All 8 screenshots across English and Chinese (4 per language) were captured in C
 - **CLI & MCP Integration ([`tests/cli.test.ts`](../tests/cli.test.ts), [`tests/integration.test.ts`](../tests/integration.test.ts))** — Verifies full default replay and ranged incremental replay, receipts, extended v1 fields, restart resilience, version/ID conflicts, idempotency, and final QA state. [`tests/fixtures/legacy.ndjson`](../tests/fixtures/legacy.ndjson) validates backward compatibility with legacy `ask`/`answer` events omitting extended fields.
 - **Load, HTTP & Storage ([`tests/load.test.ts`](../tests/load.test.ts), [`tests/http.test.ts`](../tests/http.test.ts), [`tests/store.test.ts`](../tests/store.test.ts))** — Two clients interleave writes across 10 tasks × 100 events with **1,000 successes, 0 failures, 0 extra POSTs**. Read-back verifies contiguous sequences per task. Additional tests cover strict schema validation, `start` `project`/`parent_task` validation (`409 INVALID_PARENT_TASK` for cross-project or missing parent tasks), unmigrated `user_version=1` legacy snapshots, invalid `parent_id`, `failed`/`cancelled` closures, dropped HTTP receipts, bounded retries, transaction rollback, SQLite lock wait, and cold backup restore.
 
+## Rollover and Diagnostics Verification
+
+- `rust/src/store/rollover/tests.rs` verifies `EXPLAIN QUERY PLAN` indexed reads on 500 tasks and 10,000 events, second-write rollback in `sitrepd.sqlite`, privacy rechecks after revocation and on occupied targets, project mismatch before other mutations, and partial pairs.
+- `rust/src/session/storage.rs` verifies second-write rollback in `session-links.sqlite`.
+- `rust/src/outbox.rs` verifies first queue creation under lock and ambiguous duplicate-key outbox records.
+- `rust/tests/rollover.test.mjs` checks embedded runs of 64 hex characters, port reuse by another directory (`503 SERVICE_UNAVAILABLE`), database replacement and raw HTTP pin mismatch (`409 DATABASE_CHANGED`). It also covers same-ID `ENDPOINT_MISMATCH`, a dangling successor pointer (`409 BINDING_CHANGED`), cold restart after successor progress, crashes before and after saving pointers to same-version tasks, corrupt queues and refusal after a lost receipt.
+- `rust/tests/rollover-concurrency.test.mjs` verifies identical concurrent retries, version contention, cross-turn session recovery, and reserved single-event links. Single-event session links for `ro-fin-*` and `ro-st-*` return `409 SESSION_LINK_CONFLICT`.
+- `tests/boundary.test.ts` verifies 49/50 events, 23/24 stages, privacy-filtered project casing, and forwarding-server diagnostic request counts confirming no task list request on `begin`, `begin_task`, `report_update`, or CLI updates while full `doctor` reuses one existing list and recall-only makes one full health read.
+- `tests/init.test.ts`, `tests/lifecycle-config.test.ts`, and `rust/src/skill.rs` verify LF, CRLF, and BOM upgrade paths alongside user edit conflicts.
+- `tests/browser.ts` verifies rejected transitions and durable linked tasks.
+
+Run the indexed history query-plan check to verify `EXPLAIN QUERY PLAN` against 500 tasks and 10,000 events.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml indexed_large_history -- --nocapture
+```
+
+Run the full unit, integration, and browser suites with the standard repository commands.
+
+```sh
+npm test
+npm run test:browser
+```
+
 ## Recall Verification
 
 Focused checks cover Rust recall queries, auth scopes, paired browser rejection, workspace and policy changes, database replacement, staleness suppression, malicious responses, MCP tool combinations, and concurrency.

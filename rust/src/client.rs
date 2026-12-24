@@ -312,6 +312,125 @@ impl Client {
             });
         Ok(receipt)
     }
+    /// Pin the authenticated instance on every subsequent socket. Rollover
+    /// cannot bootstrap a daemon, switch databases, or use a remote queue.
+    pub(crate) async fn rollover(
+        endpoint: &Endpoint,
+        expected: &str,
+    ) -> Result<(Self, Value), AppError> {
+        let unavailable = || {
+            AppError::new(
+                503,
+                "SERVICE_UNAVAILABLE",
+                "Check the service and data directory.",
+            )
+        };
+        let client = Self::new(endpoint.clone(), false);
+        let health = client.require_online().await.map_err(|_| unavailable())?;
+        let server_dir = std::path::Path::new(health["data_dir"].as_str().ok_or_else(unavailable)?);
+        if !crate::config::same_dir(&endpoint.data_dir, server_dir) {
+            return Err(unavailable());
+        }
+        if health["rollover"]["v"] != 1 {
+            return Err(AppError::new(
+                409,
+                "ROLLOVER_UNSUPPORTED",
+                "This service does not support rollover.",
+            ));
+        }
+        if health["database_id"] != expected
+            || !crate::outbox::database_id(&endpoint.data_dir).is_ok_and(|id| &id[..32] == expected)
+        {
+            return Err(AppError::new(
+                409,
+                "DATABASE_CHANGED",
+                "Check the original database before retrying.",
+            ));
+        }
+        let instance = health["instance"].as_str().ok_or_else(unavailable)?;
+        Ok((client.for_instance(instance), health))
+    }
+
+    pub(crate) async fn submit_rollover(
+        &self,
+        request: &crate::protocol::Rollover,
+        privacy: Option<&crate::security::privacy::Privacy>,
+    ) -> Result<Value, AppError> {
+        let body = serde_json::to_value(request).map_err(|_| AppError::internal())?;
+        let (task, finish, start) = crate::protocol::rollover_ids(
+            &request.task_id,
+            &request.request_id,
+            request.session_claim.as_deref(),
+        );
+        let mut dispatched = false;
+        for delay in [0, 150, 450] {
+            if delay > 0 {
+                sleep(Duration::from_millis(delay)).await;
+            }
+            let mut sent = false;
+            let attempt = self
+                .send(
+                    Scope::Report,
+                    "/api/rollover",
+                    Some(&body),
+                    &mut sent,
+                    privacy,
+                )
+                .await;
+            let previous_dispatch = dispatched;
+            dispatched |= sent;
+            let Ok((status, data)) = attempt else {
+                continue;
+            };
+            if status.is_client_error() {
+                // A rejection on replay cannot rule out an earlier commit
+                // whose reply was lost, e.g. after a privacy policy change.
+                if previous_dispatch {
+                    break;
+                }
+                // Only this route can report a server-side outbox barrier.
+                if status == hyper::StatusCode::CONFLICT
+                    && data["error"]["code"] == "PENDING_DELIVERY"
+                {
+                    return Err(AppError::new(
+                        409,
+                        "PENDING_DELIVERY",
+                        "Check pending reports before rollover.",
+                    ));
+                }
+                return Err(response_error(status, &data));
+            }
+            if status != hyper::StatusCode::OK || !data["duplicate"].is_boolean() {
+                continue;
+            }
+            let receipt = |id: &str, event: &str, seq: u64| {
+                serde_json::json!({
+                    "task_id":id,"event_id":event,"seq":seq,"version":seq,"duplicate":data["duplicate"]
+                })
+            };
+            let expected = serde_json::json!({
+                "finish":receipt(&request.task_id,&finish,request.base_version+1),
+                "start":receipt(&task,&start,1), "duplicate":data["duplicate"]
+            });
+            if data == expected {
+                return Ok(expected);
+            }
+        }
+        Err(if dispatched {
+            AppError::new(
+                503,
+                "DELIVERY_UNCONFIRMED",
+                "Check both receipts and retry with identical arguments.",
+            )
+        } else {
+            AppError::new(
+                503,
+                "NOT_SENT",
+                "Check the service and credentials before retrying.",
+            )
+        })
+    }
+
     async fn send(
         &self,
         scope: Scope,

@@ -85,6 +85,7 @@ sitrepd tui [--workspace <dir>] [--port <port>] [--data-dir <dir>]
 | `sitrepd install-skill [--all] [--claude] [--codex] [--agy] [--generic] [--project <目录>] [--dry-run] [--force]` | 仅同步内嵌的 `agent-report` Skill，默认同步三个宿主。`--agy` 写入 `~/.gemini/config/skills/agent-report/SKILL.md`。指定 `--project <目录>` 后，Codex、Antigravity 和 Generic 共用 `.agents/skills/agent-report/SKILL.md`，只写入和输出一次。全局安装时，Generic 与 Codex 共用 `~/.agents/skills/agent-report/SKILL.md`。`start --project <项目名>` 使用逻辑项目名。 |
 | `sitrepd init [--workspace <目录>] [--agents] [--claude] [--agy] [--generic] [--dry-run] [--force]` | 在最近 Git 根（无 Git 则用所选目录）创建、追加或原地更新 `AGENTS.md` 和 `CLAUDE.md` 的围栏追踪指令，跳过已最新内容并保留其余规则。`--agents`、`--agy` 和 `--generic` 共用 `AGENTS.md`，只处理一次。`--claude` 选择 `CLAUDE.md`。用 `--dry-run` 预览。`init` 不创建指针也不启动追踪。 |
 | `sitrepd start <文本> --next <步骤> [--task <id>] [--project <项目名>] [--parent-task <父任务ID>] [--actor <名>] [--subtopic <阶段>] [--no-bind] [--open]` | 按需拉起服务，永远忽略 `SITREPD_TASK`，仅显式传 `--task` 时指定 ID，否则总是新建，可选归入项目或关联前置任务，并绑定 `.sitrepd/current.json`。并行任务传 `--no-bind` 与新 `--task` 保留主绑定 |
+| `sitrepd rollover` | 在同一项目中原子结束已验证的任务，并创建用户授权的后继任务。见[切换参数与恢复](#原子切换与规模诊断)。 |
 | `sitrepd use <task_id> [--actor <名>] [--subtopic <阶段>]` | 将工作区指针 `.sitrepd/current.json` 绑定到已有任务，同时记住所属 `project` |
 | `sitrepd untrack [--workspace <目录>] [--port <端口>] [--data-dir <路径>]` | 按给定 `--port`、`--data-dir` 核对绑定，仅删除校验通过的 `.sitrepd/current.json`，保留项目规则、服务数据、历史与任务状态 |
 | `sitrepd resume [task_id] [--compact [--recent <1-20>] [--actor <name>]\|--full] [--json]`（别名 `brief`） | 只读输出阶段简报，不创建任务。用 `--compact` 获取按重要性筛选的交接摘要与唯一命令块，用 `--full` 按顺序查看全部事件 |
@@ -92,7 +93,7 @@ sitrepd tui [--workspace <dir>] [--port <port>] [--data-dir <dir>]
 | `sitrepd method <方法> --next <步骤>` | 记录实际尝试且有实质差异的方法。沿用 `progress` 的上报参数，不支持 `--prompt` |
 | `sitrepd resolve <文本> --ref <问题ID> --evidence <依据> --next <步骤>` | 带复测依据关闭未解决的问题 |
 | `sitrepd answer <文本> --ref <提问ID> --next <步骤>` | 记录原会话中收到的真实答复 |
-| `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在用户明确确认结案、验收收尾或开启下个独立大阶段时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
+| `sitrepd finish <文本> [--result done\|failed\|cancelled] [--evidence <依据>]` | 仅在没有后续任务且用户明确验收或结案时结束任务（省略 `--next`，默认结果 `done` 必须提供 `--evidence`） |
 | `sitrepd open [--task <id>]` / `sitrepd pair <code>` | 打开画布并核对配对码，或批准当前标签页的只读访问 |
 | `sitrepd privacy apply` | 将工作区的隐私设置同步到服务 |
 | `sitrepd serve` / `mcp` | 启动前台 HTTP 服务（演示时加 `--temp --demo --seed [--lang zh\|en]`），或启动 stdio MCP 适配器（`--auto-start` 默认关闭） |
@@ -126,6 +127,57 @@ sitrepd privacy apply --workspace .
 ```
 
 示例使用默认端点。自定义服务须在每条命令中指定同一 `--port` 和 `--data-dir`。配对码有效期为 120 秒。未指定项目名时，首次设置项目策略会生成 `workspace-` 开头的项目标识。
+
+## 原子切换与规模诊断
+
+主 Agent 在结束已验证的交付物并开启同一项目下已授权的后续交付物时，可使用 `sitrepd rollover`。该命令忽略 `SITREPD_TASK`，并通过四个显式参数避免重试或并发写入命中错误任务或数据库。
+
+- `--expect-task <source>` 指定当前绑定的源任务。若希望保留本地绑定不变，改用 `--no-bind --task <source>`。
+- `--expect-database <32-lowercase-hex>` 指定目标数据库 ID，可从完整 `doctor` 的 `service.database_id` 或在线 `begin` 响应获取。
+- `--base-version <version>` 指定已核实的源任务版本号，须为小于 `9007199254740991` 的正整数。
+- `--request-id <id>` 提供稳定的显式 v1 ID 以支持幂等重试。请求 ID 不得含敏感内容或连续 64 位及以上十六进制字符，带前缀也不例外。
+
+除四个参数外，还需传入 `--actor`、`--summary`、`--evidence`、`--goal` 和 `--next`，并可为后续任务选填 `--detail`、逗号分隔的 `--files` 以及 `--subtopic`。
+
+示例中的 ID、版本和验证结果须替换成已核实的值。
+
+```sh
+sitrepd rollover \
+  --expect-task tsk-20260401-a1b2 \
+  --expect-database 0123456789abcdef0123456789abcdef \
+  --base-version 14 \
+  --request-id req-rollover-01 \
+  --actor main-agent \
+  --summary "Completed parser validation" \
+  --evidence "npm test passed" \
+  --goal "Add streaming export" \
+  --next "Define export interface" \
+  --subtopic export \
+  --files src/export.ts,tests/export.test.ts \
+  --json
+```
+
+完整 `doctor` 在服务在线时返回 `service.database_id`，触发阈值时返回 `task_scale`（否则为 `null`），并通过 `project_casing` 列出允许查看且仅大小写不同的项目名。在线 `begin` 也会附加 `database_id`。`task_scale` 在达到 50 条事件或 24 个主干阶段时触发（子 Agent 分支不增加阶段数），包含 `event_count`、`stage_count`、`threshold_reached`、`rollover_ready`、`blocked_by` 和 `database_id`，仅用于提示复核。它也可出现在外层 `begin`、`begin_task`、`report_update` 响应和主 Agent 非 JSON 的 CLI stderr 中。现有的五字段原始事件回执和交接结构保持不变。
+
+`--task` 仅可与 `--no-bind` 同用，禁止与 `--expect-task` 混用。参数值以连字符开头时写成 `--expect-task=-id`。详见[重试与恢复](operations.md#任务切换重试与恢复)。
+
+为保证恢复信息可安全显示，客户端会在访问前拒绝包含敏感内容的源任务 ID，允许经核实的 `begin` 生成 ID。通过 `sitrepd mcp --enable-rollover-tool` 或 `SITREPD_ENABLE_ROLLOVER_TOOL=1` 可启用 MCP 的 `rollover_task`（默认 5 个工具，全部开启为 9 个）。该工具必填 `task_id`、`expect_database`、`base_version`、`request_id`、`actor`、`summary`、`evidence`、`goal` 和 `next`，可选 `no_bind`、`workspace`、`detail`、数组 `files` 和 `subtopic`，且不触发自动启动或离线排队。
+
+绑定模式先校验端口与数据目录。首次提交时，指针必须指向源任务 `A`。只有确认 `A` 已在 `base_version + 1` 以本次结束事件完成，才可在指针指向后继任务 `B`、其他任务 `C` 或指针缺失时重放。重放始终针对 `A`。成功后，指向 `A` 的指针切至 `B`，原先指向 `B` 的保持不动，这两种情况均返回 `bound: true`。
+
+| 错误码 | 状态码 | 原因与恢复方式 |
+| --- | --- | --- |
+| `ENDPOINT_MISMATCH` | `409` | 指针端口或数据目录不一致，即便任务 ID 相同也会触发。 |
+| `MISSING_BINDING` | `409` | 首次提交时未找到工作区指针。 |
+| `BINDING_CHANGED` | `409` | 首次提交时指针指向未提交的后继任务 `B` 或无关任务 `C`。 |
+| `DATABASE_CHANGED` | `409` | 本地数据库已被替换或 HTTP 数据库校验值不匹配。 |
+| `ROLLOVER_UNSUPPORTED` | `409` | 目标服务未声明 `rollover.v=1` 能力。 |
+| `REQUEST_ID_CONFLICT` | `409` | 相同 `request_id` 携带了变更后的载荷，或目标 ID 已被占用。 |
+| `PENDING_DELIVERY` | `409` | 源任务 outbox 队列正忙、存在待发送项或已损坏，请检查 `sitrepd flush` 和任务历史。 |
+| `SERVICE_UNAVAILABLE` | `503` | 服务离线或端口被其他数据目录占用。 |
+| `DELIVERY_UNCONFIRMED` | `503` | `POST` 发出后未获校验响应，即便后续重试被拒也无法确认是否已投递。输出包含 `request_id`、`previous_task_id`、`task_id`、`base_version`、`expected_database_id`、`finish_event_id`、`start_event_id` 和 `session_claim`。 |
+| `BINDING_NOT_SYNCED` | — | 切换已提交但指针保存失败。输出保留两份已校验回执、全部八项坐标和 `sitrepd use <successor>`。 |
+| `DUPLICATE_NOT_REBOUND` | — | 重放命中已提交切换且当前无绑定或指向无关任务，保持原绑定不变且 `bound` 为 `false`。 |
 
 ## 跨项目经验检索
 
@@ -274,7 +326,7 @@ sitrepd session locate --task audit --event e1 --json
 
 ### 为事件关联会话
 
-为 `start`、创建事件的 `begin`、`progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer` 或 `finish` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
+为 `start`、创建事件的 `begin`、`progress`、`decision`、`method`、`problem`、`resolve`、`ask`、`answer`、`finish` 或 `rollover` 加上 `--session-host codex|claude|agy|generic [--native-session-id <id>] [--turn-id <id>]` 即可关联。主干、子代理和跨会话续报的每个事件都可独立选择会话。省略这些参数时不采集会话信息。
 
 合法 ID 需匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`，且敏感信息检测会拒绝可疑值。未显式传入 `--native-session-id` 时，`codex` 仅在可用时读取 `CODEX_THREAD_ID`，`claude` 仅在可用时读取 `CLAUDE_CODE_SESSION_ID`（继承的环境变量可能过时）。`agy` 与 `generic` 仅接受显式 `--native-session-id`。Sitrepd 不扫描私有文件，不存储会话逐字稿，也不执行宿主程序。
 
@@ -289,9 +341,11 @@ sitrepd session locate --task audit --event e1 --json
 
 ### 失败与重复关联行为
 
-会话关联元数据在 v1 事件提交回执之后写入。若提交后关联失败，标准错误会输出 `event committed, session unlinked`。切勿重发事件来修复关联。
+普通事件的会话关联元数据在 v1 事件提交回执之后写入。若提交后关联失败，标准错误会输出 `event committed, session unlinked`。切勿重发事件来修复关联。
 
 完全相同的重复关联返回 `duplicate: true`，变更内容则返回 `409 SESSION_LINK_CONFLICT`。查询时会重新核对 `task_id`、`event_id`、`seq`、`received_at` 与 `subagent`，恢复点不一致时返回 `SESSION_EVENT_MISMATCH`。
+
+当切换返回 `session_warning: SESSION_LINK_NOT_SYNCED` 时，可在同一宿主和原生会话中原样重试，跨轮次也适用。切换的 `session_claim` 只关联宿主与原生会话 ID，不含 `turn_id`。`POST /api/session-links/rollover` 可补齐一条或两条缺失的关联。更换原生会话、缺少会话声明或用单事件接口关联 `ro-fin-*`、`ro-st-*` 都会收到 `409 SESSION_LINK_CONFLICT`。
 
 ## 服务参数与环境变量
 
@@ -306,12 +360,13 @@ sitrepd session locate --task audit --event e1 --json
 | `--demo` | — | 给本次画布加“模拟数据”标记，手动回放时使用单独的演示目录。 |
 | `--seed` | — | 仅与 `--temp --demo` 合用，自动回放全部 24 条演示简报后才开放匿名读取，并禁止继续写入。 |
 | `--lang` | — | 仅与 `--seed` 合用，可选 `zh`（默认）或 `en`，只控制演示样例语言，与界面语言无关。 |
-| `--task` | `SITREPD_TASK` | `start` 接受 `--task` 但忽略环境变量。后续上报时 `--task` 优先于该变量。`resume` 和 `brief` 使用位置 ID，不接受 `--task`。只有 CLI 会读取此变量。 |
+| `--task` | `SITREPD_TASK` | `start` 接受 `--task` 但忽略环境变量。后续上报时 `--task` 优先于该变量。`resume` 和 `brief` 使用位置 ID，不接受 `--task`。只有 CLI 会读取此变量。 `rollover` 忽略该变量，仅在 `--no-bind` 下接受并要求 `--task`。 |
 | `--auto-start`（`sitrepd mcp`） | `SITREPD_AUTO_START` | 默认关闭。传入该选项或将环境变量设为 `1`，允许 `begin_task`、`report_update` 和 `report_event` 按需启动服务。列出工具和读取任务都不会启动服务。 |
 | `--session-trace`（`serve`、`up`、`restart`） | `SITREPD_SESSION_TRACE` | 设为 `1` 允许服务端追踪会话。工作区另用 `enable --session-trace` 开启。`--seed` 禁用追踪与查询。 |
 | `--allow-session-query`（`serve`、`up`、`restart`） | `SITREPD_ALLOW_SESSION_QUERY` | 设为 `1` 允许服务端查询会话。须先开启追踪，工作区也须单独授权。 |
 | `--no-session-trace`（`enable`） | — | 独立的工作区选项，禁用会话追踪 |
 | `--no-allow-session-query`（`enable`） | — | 独立的工作区选项，禁用会话查询 |
+| `--enable-rollover-tool`（`mcp`） | `SITREPD_ENABLE_ROLLOVER_TOOL` | 设为 `1` 以开启可选工具 `rollover_task`。 |
 | `--enable-session-tools`（`mcp`） | `SITREPD_ENABLE_SESSION_TOOLS` | 设为 `1` 为 `mcp` 增加只读工具 `locate_session` 与 `query_session`，不授予额外权限 |
 | `--agent claude`（`visualize`） | `SITREPD_CLAUDE_VISUALIZER_SHA256` | 指定受信任的 Claude 原生可执行文件的 SHA-256。 |
 | `--agent generic --command <absolute-path>`（`visualize`） | `SITREPD_VISUALIZER_SHA256` | 指定原生可执行文件的绝对路径及其 SHA-256。 |

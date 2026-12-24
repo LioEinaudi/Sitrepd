@@ -165,6 +165,12 @@ Press `Ctrl+C` to exit. See the [Step-by-Step Demo](demo/README.md) for incremen
 
 Running `sitrepd` with no arguments in an interactive terminal opens the native keyboard interface so you can browse projects, tasks, and execution nodes without automatically starting a service. You can also launch it explicitly with `sitrepd tui`. Press `?` for key bindings and `q` or `Ctrl+C` to quit while leaving any running service untouched. To run the foreground server instead, use `sitrepd serve`, pass server flags, or redirect standard input or output.
 
+## Deliverables and Rollover
+
+Use one **project** for a repository or product, one **task** per independently verifiable deliverable, and `--subtopic` for each **stage** within a task. Keep a task `running` between turns. Privacy, recall and rollover use the exact project spelling.
+
+Set the name with `sitrepd enable --project <Name>` before creating tasks or pass `--project` to `start`. Existing tasks keep their original project. Once the main agent has resolved all problems with evidence, verified delivery and confirmed authorization for the next deliverable, [`sitrepd rollover`](docs/cli.md#atomic-rollover-and-scale-diagnostics) closes the task and starts its linked successor in the same project.
+
 ## Cross-Project Recall
 
 Search shared local history for resolutions backed by evidence and accepted decisions. Recall is off by default. It runs only on request and uses no remote model.

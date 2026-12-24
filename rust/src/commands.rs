@@ -660,6 +660,15 @@ async fn report(command: &str, args: &[String]) -> Result<()> {
         if result.delivery == DeliveryOutcome::ConfirmedWithWarning {
             eprintln!("简报已送达，工作区阶段未同步。{}", result.sync_warning);
         }
+        if !opts.has("json")
+            && !opts.has("subagent")
+            && let Some(scale) = crate::boundary::reported(&client, &health, &result.receipt).await
+        {
+            eprintln!(
+                "task_scale {scale} · Review the deliverable before rollover (--expect-database {}).",
+                scale["database_id"].as_str().unwrap()
+            );
+        }
         result.receipt
     };
     crate::session::post_commit(&client, &ack, native).await;

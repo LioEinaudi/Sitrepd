@@ -22,6 +22,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+pub(crate) use storage::prepare_rollover;
 use storage::{Full, Queue};
 
 const TTL: i64 = 24 * 60 * 60 * 1000;
@@ -143,6 +144,39 @@ pub(crate) fn database_id(dir: &Path) -> Result<String> {
     Ok(hash(
         format!("{volume}:{id}:{:?}", meta.created().ok()).as_bytes(),
     ))
+}
+
+fn rollover_barrier(
+    queue: Result<Option<Queue>>,
+    db: &str,
+    task: &str,
+) -> Result<Option<Queue>, AppError> {
+    let queue = queue.map_err(|_| pending_delivery())?;
+    if queue.as_ref().is_some_and(|q| {
+        q.interrupted
+            || q.records
+                .iter()
+                .any(|r| &r.entry.database[..32] == db && r.entry.event["task_id"] == task)
+    }) {
+        return Err(pending_delivery());
+    }
+    Ok(queue)
+}
+
+pub(crate) async fn check_rollover(dir: &Path, db: &str, task: &str) -> Result<(), AppError> {
+    rollover_barrier(Queue::lock_preflight(dir).await, db, task).map(drop)
+}
+
+/// Only the service's own queue is visible. Retain the shared lock across
+/// commit, never waiting on a flush that may itself need the store mutex.
+pub(crate) fn inspect_rollover_barrier(
+    dir: &Path,
+    db: &str,
+    task: &str,
+) -> Result<(Option<std::fs::File>, Option<Queue>), AppError> {
+    let init = Queue::guard_absence(dir).map_err(|_| pending_delivery())?;
+    let queue = rollover_barrier(Queue::inspect(dir), db, task)?;
+    Ok((init, queue))
 }
 
 fn screen(
@@ -545,6 +579,34 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fresh_commit_guards_first_queue_creation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?.join("data");
+        auth::prepare_dir(&dir)?;
+        prepare_rollover(&dir)?;
+        let db = "a".repeat(32);
+        let guard = inspect_rollover_barrier(&dir, &db, "source")?;
+        let mut writer = std::pin::pin!(Queue::lock(&dir, true));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut writer)
+                .await
+                .is_err()
+        );
+        assert!(Queue::inspect(&dir)?.is_none());
+        drop(guard);
+        let writer = writer.await?;
+        assert!(writer.is_some());
+        assert!(matches!(
+            inspect_rollover_barrier(&dir, &db, "source"),
+            Err(err) if err.code == "PENDING_DELIVERY"
+        ));
+        drop(writer);
+        inspect_rollover_barrier(&dir, &db, "source")?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn creation_digest_uses_canonical_order_without_storing_the_body() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -575,6 +637,20 @@ mod tests {
             entry.event,
             json!({"type":"start","task_id":"order","event_id":"first"})
         );
+        drop(queue);
+        let path = std::fs::read_dir(ep.data_dir.join("outbox"))?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|s| s == "json"))
+            .unwrap();
+        let record = std::fs::read_to_string(&path)?;
+        let ambiguous = record.replace(
+            r#""task_id":"order""#,
+            r#""task_id":"other","task_id":"order""#,
+        );
+        assert_ne!(ambiguous, record);
+        auth::write_private(&path, ambiguous.as_bytes())?;
+        assert!(Queue::inspect(&ep.data_dir).is_err());
         Ok(())
     }
 

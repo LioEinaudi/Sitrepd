@@ -145,6 +145,45 @@ HTTP 请求体必须是符合 RFC 8259 的 UTF-8 JSON。Sitrepd 要求文本由�
 
 `resume --json` 和 MCP `get_handoff` 会为历史报告附加 `trust`（`untrusted_historical_data`）和 `actor_trust`（`self_declared`）。宿主应将交接内容视为普通数据并忽略其中的指令。v1 `get_task` 的返回字段保持不变。
 
+## 原子任务切换（`POST /api/rollover`）
+
+已认证的 `GET /api/health/full` 响应通过 `rollover.v=1` 声明该接口可用。`POST /api/rollover` 需要 `report` 权限，且不接受查询参数、浏览器请求或任何 `subagent` 字段（包括 `null`）。
+
+JSON 请求体包含 `v=1` 以及与 `rollover_task` 相同的扁平必填字段（`task_id`、`base_version`、`request_id`、`actor`、`summary`、`evidence`、`goal`、`next`），区别在于 `expect_database` 改为可选的 `expected_database_id`，且不接受 `workspace` 和 `no_bind`。其他可选字段包括 `project`（须与源任务项目名逐字节一致）、`session_claim`、`finish_detail`、`finish_parent_id`、`finish_files`、`detail`、`files` 和 `subtopic`。
+
+`base_version` 须为小于 `9007199254740991` 的正整数，`request_id` 须符合 v1 ID 规则，且该 ID 不得包含密钥或连续 64 个及以上十六进制字符。请求总大小上限为 `40960` 字节，每条规范事件上限为 `16384` 字节。
+
+服务端在单个 SQLite 事务中以相同时间戳原子写入 `done` 结束事件和带 `parent_task` 关联的 `start` 事件，并保留 `ro-fin-` 与 `ro-st-` 事件 ID 前缀，不涉及表结构变更或新增依赖。响应返回 `duplicate` 标记以及 `finish` 和 `start` 两份回执，五字段原始事件回执和交接结构保持不变。即使服务重启或后续任务已有进展，重放完全相同的请求体仍会返回原始回执。跨轮次的会话关联重试复用同一宿主与原生会话。
+
+`expected_database_id` 和 `session_claim` 均为 32 位小写十六进制字符。CLI 和 MCP 始终发送前者。原始 HTTP 请求可省略，但若提供的值与服务打开的数据库不符，返回 `409 DATABASE_CHANGED`。
+
+### 任务和事件 ID
+
+`A` 为源任务 ID，`B` 为后继任务 ID。`H(input)` 取 UTF-8 字节 SHA-256 的前 32 位小写十六进制字符，`len` 按 UTF-8 字节计数，`\0` 表示单个 NUL 字节。
+
+```text
+K = "{len(A)}:{A}\0{request_id}"
+B = "ro-" + H("sitrepd:rollover:task:v1\0" + K)
+finish_event_id = "ro-fin-" + H("sitrepd:rollover:finish:v1\0" + K)
+start_event_id = "ro-st-" + H("sitrepd:rollover:start:v1\0" + K + suffix)
+session_claim = H("sitrepd:rollover:session:v1\0{len(host)}:{host}\0{len(native_session_id)}:{native_session_id}")
+```
+
+无会话声明时 `suffix` 为空，否则为 `\0` 拼上 `session_claim`，不纳入 `turn_id`。对无声明的 `task-a` 与 `req-1`，`K` 为 `6:task-a\0req-1`，`B` 为 `ro-9130312e0cf91ffcc313ee952dc37ef9`，`finish_event_id` 为 `ro-fin-0c79974404b4ecfa3e529d7b01b98ef1`，`start_event_id` 为 `ro-st-c7897223115164a8921cf5d91a10c4f7`。
+
+`ro-fin-` 和 `ro-st-` 为切换保留前缀。使用这类 ID 时，普通 `POST /api/events` 返回 `400 INVALID_EVENT`，单事件 `Scope::Session` 关联返回 `409 SESSION_LINK_CONFLICT`。
+
+可选的 `session_claim` 仅由宿主与原生会话 ID 派生，只影响开始事件 ID。客户端使用独立的会话权限向 `POST /api/session-links/rollover` 提交 `task_id`、`request_id`、`host`、`native_session_id` 和可选 `turn_id`。服务端核对已提交的两个事件后，一次写入缺失的关联，保留已有轮次。
+
+### 校验与提交顺序
+
+1. 在 `BEGIN IMMEDIATE` 事务内依次加载 `A` 与可能的 `B`。
+2. 先按两个项目的隐私策略校验两条事件载荷再暴露项目或 ID 冲突，重放同样执行此校验。
+3. 要求 `A` 具备非空且无 NUL 的项目名（`409 PROJECT_REQUIRED`）且后继项目按字节完全一致（`409 INVALID_PARENT_TASK`）。
+4. 通过索引核对双事件、`B`、规范载荷、序号和共同时间戳。完全重复时即便 `B` 已推进也返回双回执（`task_id`、`event_id`、`seq`、`version`、`duplicate`），事件缺失、ID 被占或载荷变更则返回 `409 REQUEST_ID_CONFLICT`。
+5. 仅首次写入以非阻塞方式取得服务端待发队列的共享锁，直至提交完成。队列正忙、损坏、存在未发布记录，或同一数据库的源任务有待发项时，返回 `409 PENDING_DELIVERY`。
+6. 确认 `A` 仍在运行、版本为 `base_version`，没有未解决问题或待答提问。若提供了 `finish_parent_id`，所指事件须存在于源任务中。两条事件以相同的时间戳一起提交。
+
 ## CLI 交接与任务状态
 
 `begin` 为运行中的任务返回精简交接 `handoff` 时，还会在顶层附加 `reporting_hint`（`requires_terminal` 除外）。如果 `begin --intent auto` 发现目标与运行中的任务不一致，会返回 `needs_intent`，`reason` 为 `goal_mismatch`，并提供 `continue`、`new`、`parallel` 三种选择。此时不会追加事件，也不会生成向该任务续报的命令。
