@@ -2125,8 +2125,13 @@ test('vertical project animates shell, clips and handoffs independently of the c
     const trace = await traceExpansion(page, width, reverse ? action : undefined);
     const { samples, reversal, placements, replacements, p95 } = trace;
     const first = samples[0], last = samples.at(-1)!;
-    const middle = samples.filter(s => s.active && s.width > 384 * view.zoom + .1 &&
-      s.width < width * view.zoom - .1 && s.height > 272 * view.zoom + .1 && s.height < height * view.zoom - .1);
+    // Detail arrival starts at the settled placeholder. Collapse continues
+    // past that height all the way to the smaller summary card.
+    const loading = samples.find(s => s.state === 'loading' && !s.active);
+    const lower = action === 'collapse' ? last : loading ?? first;
+    const upper = reverse ? samples[reversal] ?? first : action === 'collapse' ? first : last;
+    const middle = samples.filter(s => s.active && s.width > lower.width + .1 && s.width < upper.width - .1 &&
+      s.height > lower.height + .1 && s.height < upper.height - .1);
     const widths = new Set(middle.map(s => s.width)).size;
     const paths = new Set(middle.map(s => s.path)).size;
     const matrices = new Set(samples.map(s => s.matrix)).size;
@@ -2161,7 +2166,6 @@ test('vertical project animates shell, clips and handoffs independently of the c
       }
     }
     if (action === 'expand') {
-      const loading = samples.find(s => s.state === 'loading' && !s.active);
       assert.ok(loading);
       assert.equal(trace.firstReadyPath, loading.path);
       assert.equal(last.state, 'ready');
