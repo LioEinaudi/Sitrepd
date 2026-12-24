@@ -6,11 +6,11 @@ This guide covers managed daemon operations, remote SSH access, upgrades, local 
 
 ## Install a pinned version or try the binary directly
 
-The commands below install `v0.5.1`. If you are upgrading, [stop the service and back up your data](hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
+The commands below install `v0.6.0`. If you are upgrading, [stop the service and back up your data](hosts.md#upgrading-from-v040) before updating the CLI and daemon together.
 
 ### Linux GNU
 
-Prebuilt `x86_64` and ARM64 binaries require **glibc >= 2.39**. Ubuntu 24.04+, Debian 13+ and Fedora 40+ meet this minimum. Check the service host with `LC_ALL=C getconf GNU_LIBC_VERSION`. The `install.sh` script pinned to `v0.5.1` checks glibc on Linux and exits before downloading any release files if the version is too old, missing or unrecognized.
+Prebuilt `x86_64` and ARM64 binaries require **glibc >= 2.39**. Ubuntu 24.04+, Debian 13+ and Fedora 40+ meet this minimum. Check the service host with `LC_ALL=C getconf GNU_LIBC_VERSION`. The `install.sh` script pinned to `v0.6.0` checks glibc on Linux and exits before downloading any release files if the version is too old, missing or unrecognized.
 
 In earlier tests, running the `x86_64` binary directly on glibc 2.35–2.38 could trigger a loader warning about a weak dependency on `GLIBC_2.39` even when the command succeeded. This occurred on Debian 12 (2.36). Below 2.35, missing required symbol versions can prevent startup. Debian 11 (2.31) cannot load the binary because it lacks `GLIBC_2.32` through `GLIBC_2.34`. Version 2.34 itself is untested and unsupported.
 
@@ -21,15 +21,15 @@ If the host uses an older glibc or a different libc such as musl, [build from so
 Download and inspect the pinned script before running it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.1/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.sh
 less install.sh
-sh install.sh --version v0.5.1
+sh install.sh --version v0.6.0
 ```
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.5.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.5.1
+.\install.ps1 -Version v0.6.0
 ```
 
 The current installers still default to the latest release and always check `SHA256SUMS.txt`. For releases with build provenance, add `--verify-attestation` or `-VerifyAttestation`. With this option, installers exit before extraction if `gh` is unavailable or verification fails.
@@ -43,7 +43,7 @@ Manual release download and checksum verification in a fresh directory (Linux `x
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.5.1
+  tag=v0.6.0
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"

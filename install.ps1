@@ -3,7 +3,7 @@
 Install Sitrepd on Windows with required SHA256SUMS.txt verification.
 
 .PARAMETER Version
-Install a pinned release tag such as v0.5.1. Defaults to latest when omitted.
+Install a pinned release tag such as v0.6.0. Defaults to latest when omitted.
 
 .PARAMETER VerifyAttestation
 Verify GitHub build provenance with gh before extraction on attested releases. Fails before extraction if gh is unavailable or verification fails.
@@ -12,13 +12,13 @@ Verify GitHub build provenance with gh before extraction on attested releases. F
 Skip adding the install directory to the user PATH.
 
 .EXAMPLE
-.\install.ps1 -Version v0.5.1
+.\install.ps1 -Version v0.6.0
 
 .EXAMPLE
 .\install.ps1 -Version $Tag -VerifyAttestation
 
 .EXAMPLE
-.\install.ps1 -Version v0.5.1 -NoModifyPath
+.\install.ps1 -Version v0.6.0 -NoModifyPath
 #>
 [CmdletBinding()]
 param(
