@@ -4,14 +4,19 @@ export type TreeKey = `project:${string}` | `task:${string}`;
 export type SidebarView = 'featured' | 'all';
 export type SidebarTree = {
   key: TreeKey;
+  project: string | null;
   rows: Summary[];
   fingerprint: string;
   pinned: boolean;
-  overLimit: boolean;
+  autoSelected: boolean;
 };
 
+export function isParentProject(row: Summary): row is Summary & { project: string } {
+  return typeof row.project === 'string' && row.project.length > 0;
+}
+
 export function treeKey(row: Summary): TreeKey {
-  return row.project ? `project:${row.project}` : `task:${row.task_id}`;
+  return isParentProject(row) ? `project:${row.project}` : `task:${row.task_id}`;
 }
 
 // SHA-256 round constants from FIPS 180-4, section 4.2.2.
@@ -68,11 +73,12 @@ export function sha256Base64Url(input: string): string {
     .replaceAll('+', '-').replaceAll('/', '_').replace('=', '');
 }
 
+export function projectTreeFingerprint(project: string): string {
+  return 'p:' + sha256Base64Url(JSON.stringify(['sitrepd:featured:v1', 'project', project]));
+}
+
 export function treeFingerprint(row: Summary): string {
-  const scope = 'sitrepd:featured:v1';
-  return row.project
-    ? 'p:' + sha256Base64Url(JSON.stringify([scope, 'project', row.project]))
-    : 't:' + sha256Base64Url(JSON.stringify([scope, 'task', row.task_id, row.started_at]));
+  return isParentProject(row) ? projectTreeFingerprint(row.project) : '';
 }
 
 const priority = { waiting: 0, running: 1, done: 2, failed: 2, cancelled: 2 };
@@ -88,49 +94,47 @@ export function projectSidebar(
   view: SidebarView, query: string, selected?: string, project?: string,
 ) {
   const groups = new Map<TreeKey, SidebarTree>();
-  let active: TreeKey | undefined = project ? `project:${project}` : undefined;
+  let active: TreeKey | undefined = typeof project === 'string' && project.length > 0 ? `project:${project}` : undefined;
   for (const row of tasks) {
     const key = treeKey(row);
     if (row.task_id === selected) active = key;
     const tree = groups.get(key);
     if (tree) tree.rows.push(row);
     else {
-      // Automatic selection needs no hashes for the trees outside the limit.
+      const name = isParentProject(row) ? row.project : null;
       let fingerprint: string | undefined;
       groups.set(key, {
-        key, rows: [row], pinned: false, overLimit: false,
-        get fingerprint() { return fingerprint ??= treeFingerprint(row); },
+        key, project: name, rows: [row], pinned: false, autoSelected: false,
+        get fingerprint() { return name === null ? '' : fingerprint ??= projectTreeFingerprint(name); },
       });
     }
   }
 
   const all = [...groups.values()];
+  const projects = all.filter(tree => tree.project !== null);
+  const ranked = projects.map(tree => ({
+    tree, best: tree.rows.reduce((a, b) => compare(a, b) <= 0 ? a : b),
+  }));
+  ranked.sort((a, b) => compare(a.best, b.best));
   const featured: SidebarTree[] = [];
-  let overflowCount = 0;
-  if (pins === null) {
-    const ranked = all.map(tree => ({
-      tree, best: tree.rows.reduce((a, b) => compare(a, b) <= 0 ? a : b),
-    }));
-    ranked.sort((a, b) => compare(a.best, b.best));
-    for (const { tree } of ranked.slice(0, maxTrees)) featured.push(tree);
-  } else {
-    const available = new Map(all.map(tree => [tree.fingerprint, tree]));
+  for (const { tree } of ranked.slice(0, maxTrees)) {
+    tree.autoSelected = true;
+    if (pins === null) featured.push(tree);
+  }
+  if (pins !== null) {
+    const available = new Map(projects.map(tree => [tree.fingerprint, tree]));
     for (const pin of pins) {
       const tree = available.get(pin);
-      if (!tree) continue;
+      if (!tree || tree.pinned) continue;
       tree.pinned = true;
-      if (featured.length < maxTrees) featured.push(tree);
-      else {
-        tree.overLimit = true;
-        overflowCount++;
-      }
+      featured.push(tree);
     }
   }
 
   const term = query.trim().toLowerCase();
   let trees = view === 'all' ? all : featured;
   if (term) {
-    const matches = (row: Summary) => [row.project ?? '', row.task_id, row.actor, row.goal]
+    const matches = (row: Summary) => [isParentProject(row) ? row.project : '', row.task_id, row.actor, row.goal]
       .some(field => field.toLowerCase().includes(term));
     trees = [];
     for (const tree of all) {
@@ -139,7 +143,7 @@ export function projectSidebar(
     }
   }
   return {
-    trees, featuredCount: featured.length, totalCount: all.length, overflowCount,
+    trees, projects, featuredCount: featured.length, totalCount: all.length,
     searchingAll: view === 'featured' && !!term,
     activeOutside: view === 'featured' && !term && active !== undefined && groups.has(active)
       && !featured.some(tree => tree.key === active),

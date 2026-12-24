@@ -62,11 +62,21 @@
     <div class="search"><input id="query" type="search" placeholder="Search projects, tasks, goals or agents" aria-label="Search tasks" data-label-zh="搜索任务"></div>
     <p id="searching-all" class="muted" role="status" data-zh="正在搜索全部" hidden>Searching all</p>
     <button id="show-current" hidden></button>
-    <div id="featured-settings" hidden>
-      <label for="featured-limit" data-zh="精选数量上限">Featured limit</label>
-      <select id="featured-limit"></select>
+    <div id="featured-bar" class="line" hidden>
       <span id="featured-status" role="status"></span>
-      <button id="featured-auto" data-zh="恢复自动精选" hidden>Restore automatic selection</button>
+      <button id="featured-toggle" type="button" aria-expanded="false" aria-controls="featured-settings">
+        <span data-zh="选择项目">Choose projects</span>
+      </button>
+    </div>
+    <div id="featured-settings" hidden>
+      <div class="featured-controls">
+        <label class="line featured-limit-row" for="featured-limit">
+          <span data-zh="自动精选上限">Auto limit</span>
+          <select id="featured-limit"></select>
+        </label>
+        <button id="featured-auto" type="button" data-zh="恢复自动精选" hidden>Restore automatic selection</button>
+      </div>
+      <div id="featured-projects" role="group" aria-label="Parent projects" data-label-zh="父项目选择"></div>
     </div>
     <nav aria-label="Task list" data-label-zh="任务列表"></nav>
   </aside>
@@ -140,7 +150,7 @@
       <dt data-zh="100% / 全图与小地图">100% / Fit &amp; Minimap</dt>
       <dd data-zh="点缩放百分比还原到 100%，点「全图」或双击空白处查看全图，点击或拖动小地图移动视角。">Click the zoom percentage for 100%, choose Fit (or double-click empty space) for the whole map, or click or drag the minimap to move around.</dd>
       <dt data-zh="项目与任务侧栏">Sidebar</dt>
-      <dd data-zh="按 Ctrl / ⌘ B 浏览「精选」或「全部」，可搜索所有项目和任务，或固定常用项。">Press Ctrl / ⌘ B to browse Featured or All, search everything, or pin favorites.</dd>
+      <dd data-zh="按 Ctrl+B 或 ⌘B 打开「项目与任务」。在「精选」中点「选择项目」可勾选父项目或设置自动精选上限。独立任务可在「全部」或搜索结果中找到。">Press Ctrl+B or ⌘B to open Projects &amp; tasks. In Featured, use Choose projects to pick parent projects or set the automatic limit. Find standalone tasks in All or search.</dd>
       <dt data-zh="手势与快捷键">Gestures &amp; Keys</dt>
       <dd>
         <span data-zh="拖动空白处平移，滚动或双指捏合缩放，点击节点看详情。">Drag empty space to pan, scroll or pinch to zoom, and click a node for details.</span>
@@ -275,7 +285,7 @@
       </section>
       <section>
         <h3 data-zh="侧边栏">Sidebar</h3>
-        <label for="setting-featured-limit" data-zh="精选数量上限">Featured limit</label>
+        <label for="setting-featured-limit" data-zh="自动精选项目上限">Automatic project limit</label>
         <select id="setting-featured-limit"></select>
         <div class="line selection">
           <span id="setting-featured-status" role="status" class="muted"></span>

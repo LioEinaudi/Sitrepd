@@ -187,17 +187,27 @@ function validLimit(n: number) {
   return Number.isSafeInteger(n) && n >= 1 && n <= MAX_TREES;
 }
 
-function validPin(value: unknown) {
+function validLegacyPin(value: unknown): value is string {
   return typeof value === 'string' && /^[pt]:[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+export function validProjectPin(value: unknown): value is string {
+  return typeof value === 'string' && /^p:[A-Za-z0-9_-]{43}$/.test(value);
 }
 
 function featuredTrees(raw: string | null): FeaturedTrees {
   try {
     const value = JSON.parse(raw ?? 'null');
-    if (value?.v === 1 && Object.keys(value).length === 3 && validLimit(value.maxTrees)) {
-      const { pins } = value;
-      if (pins === null || (Array.isArray(pins) && pins.length <= MAX_PINS &&
-          pins.every(validPin) && new Set(pins).size === pins.length)) return value;
+    if (value?.v === 1 && Object.keys(value).length === 3 && 'maxTrees' in value && 'pins' in value &&
+        validLimit(value.maxTrees)) {
+      const { maxTrees, pins } = value;
+      if (pins === null) return value;
+      // Validate the original array before dropping any legacy task fingerprints.
+      if (Array.isArray(pins) && pins.length <= MAX_PINS && pins.every(validLegacyPin) &&
+          new Set(pins).size === pins.length) {
+        const projects = pins.filter(validProjectPin);
+        return { v: 1, maxTrees, pins: pins.length && !projects.length ? null : projects };
+      }
     }
   } catch { /* Ignore malformed browser data. */ }
   return { v: 1, maxTrees: 5, pins: null };
@@ -208,8 +218,9 @@ export function setupFeaturedTrees(update: (value: FeaturedTrees) => void) {
   // only if access fails, so an actual removal still restores the defaults.
   let snapshot: string | null = null;
   function read(refresh = false) {
-    snapshot = get(featuredKey, refresh, snapshot);
-    return featuredTrees(snapshot);
+    const value = featuredTrees(get(featuredKey, refresh, snapshot));
+    snapshot = JSON.stringify(value);
+    return value;
   }
   function commit(value: FeaturedTrees) {
     snapshot = JSON.stringify(value);
@@ -235,7 +246,7 @@ export function setupFeaturedTrees(update: (value: FeaturedTrees) => void) {
     setPinned(fp: string, pinned: boolean) {
       const latest = read();
       const pins = latest.pins ?? [];
-      if (!validPin(fp) || pins.includes(fp) === pinned || (pinned && pins.length >= MAX_PINS)) {
+      if (!validProjectPin(fp) || pins.includes(fp) === pinned || (pinned && pins.length >= MAX_PINS)) {
         return update(latest);
       }
       commit({ ...latest, pins: pinned ? [fp, ...pins] : pins.filter(pin => pin !== fp) });
@@ -373,7 +384,7 @@ export function setupSidebar(beforeOpen: () => void) {
   const isMac = navigator.platform.startsWith('Mac');
   sidebar.querySelector('kbd')!.textContent = isMac ? '⌘ B' : 'Ctrl B';
   function labels() {
-    toggle.title = t('浏览、搜索或固定项目和任务 (Ctrl / ⌘ B)', 'Browse, search or pin projects and tasks (Ctrl / ⌘ B)');
+    toggle.title = t('浏览或搜索项目和任务，选择精选项目 (Ctrl / ⌘ B)', 'Browse tasks, search or choose featured projects (Ctrl / ⌘ B)');
     toggle.setAttribute('aria-label', sidebar.inert ? t('展开项目与任务栏', 'Show projects and tasks') : t('收起项目与任务栏', 'Hide projects and tasks'));
   }
   function set(collapsed: boolean) {
@@ -473,17 +484,31 @@ export function setupPreferences(canvas: ReturnType<typeof setupCanvasSettings>,
   }
   let initial: ReturnType<typeof read>;
   let draft: ReturnType<typeof read>;
+  let limitEdited = false;
+  let restoreRequested = false;
   let resetAuxiliary = false;
 
   function selection() {
     automatic.disabled = draft.featured.pins === null;
     status.textContent = describe(draft.featured);
   }
+  function syncFeatured() {
+    if (!dialog.open) return;
+    const latest = featured.read();
+    draft.featured.pins = resetAuxiliary || restoreRequested ? null : latest.pins;
+    if (!resetAuxiliary && !limitEdited) {
+      draft.featured.maxTrees = latest.maxTrees;
+      limit.value = String(latest.maxTrees);
+    }
+    selection();
+  }
   limit.onchange = () => {
+    limitEdited = true;
     draft.featured.maxTrees = Number(limit.value);
     selection();
   };
   automatic.onclick = () => {
+    restoreRequested = true;
     draft.featured.pins = null;
     selection();
   };
@@ -540,11 +565,16 @@ export function setupPreferences(canvas: ReturnType<typeof setupCanvasSettings>,
   }
 
   function discard() {
-    if (!dialog.open) return;
-    dialog.close();
-    document.getElementById('theme-toggle')!.before(language);
-    list.replaceChildren();
+    if (dialog.open) {
+      dialog.close();
+      document.getElementById('theme-toggle')!.before(language);
+      list.replaceChildren();
+    }
     status.textContent = '';
+    limit.value = '';
+    automatic.disabled = true;
+    limitEdited = false;
+    restoreRequested = false;
     resetAuxiliary = false;
   }
   settings.onclick = () => {
@@ -562,6 +592,8 @@ export function setupPreferences(canvas: ReturnType<typeof setupCanvasSettings>,
   document.getElementById('cancel')!.onclick = discard;
   document.getElementById('reset')!.onclick = () => {
     resetAuxiliary = true;
+    limitEdited = false;
+    restoreRequested = false;
     draft = { canvas: { ...defaults }, featured: featuredTrees(null), modules: defaultModules() };
     render();
   };
@@ -573,13 +605,14 @@ export function setupPreferences(canvas: ReturnType<typeof setupCanvasSettings>,
     const rows = reset ? draft.modules : mergeModules(initial.modules, draft.modules, latest.modules);
     const modulesChanged = reset || draft.modules.some(({ id, visible }, i) =>
       id !== initial.modules[i].id || visible !== initial.modules[i].visible);
-    const maxTrees = reset || draft.featured.maxTrees !== initial.featured.maxTrees ? draft.featured.maxTrees : undefined;
-    const restoreAuto = reset || initial.featured.pins !== null && draft.featured.pins === null;
+    const maxTrees = reset || limitEdited ? draft.featured.maxTrees : undefined;
+    const restoreAuto = reset || restoreRequested;
     discard();
     if (maxTrees !== undefined || restoreAuto) featured.commitFeatured({ maxTrees, restoreAuto });
     if (modulesChanged) save(settingsKey, JSON.stringify(rows.map(({ id, visible }) => ({ id, visible }))));
     if (modulesChanged || maxTrees !== undefined || restoreAuto || JSON.stringify(initial.canvas) !== JSON.stringify(draft.canvas))
       canvas.commit(parseCanvasSettings(JSON.stringify(next)), modulesChanged, reset);
   };
-  return { labels, discard };
+  discard();
+  return { labels, discard, syncFeatured };
 }
