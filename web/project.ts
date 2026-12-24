@@ -190,6 +190,7 @@ export function headerBox(slot: Box, view: View, safe: SafeArea, height: number,
 
 type Point = [number, number];
 type Anchor = { tile: Tile; points: Point[] };
+export type ProjectReveal = { shell: number; content: number };
 export type HandoffAnchors = { entry?: Anchor; exit?: Anchor };
 type Scene = ReturnType<typeof layoutTree>;
 const clearance = 5;
@@ -291,11 +292,11 @@ function approach(points: Point[], progress: number) {
 }
 
 function endpoint(tile: ProjectTile, slot: ProjectSlot | undefined, anchor: Anchor | undefined,
-    entry: boolean, narrow: boolean, reveal = 1): Endpoint {
+    entry: boolean, narrow: boolean, { shell, content }: ProjectReveal = { shell: 1, content: 1 }): Endpoint {
   const { width, header, pad } = projectMetrics(narrow);
   const y = entry ? tile.y : tile.y + tile.height;
   const center = tile.x + Math.min(width, tile.width) / 2;
-  if (!slot || !reveal) return { points: [[center, y]] };
+  if (!slot || !shell) return { points: [[center, y]] };
   const { origin } = slot;
   const right = tile.x + tile.width, bottom = tile.y + tile.height;
   // The execution clip stops halfway through the padding. Leave the
@@ -305,23 +306,23 @@ function endpoint(tile: ProjectTile, slot: ProjectSlot | undefined, anchor: Anch
   if (anchor && node && origin.x + node.x >= tile.x + pad / 2 && origin.y + node.y >= tile.y + header &&
       anchor.points.every(([x, y]) => x + origin.x <= right - clearance && y + origin.y <= bottom - clearance)) {
     const space = Math.min(right - origin.x - node.x - node.width, bottom - origin.y - node.y - node.height);
-    progress = Math.max(0, Math.min(1, space / (pad / 2) - 1, reveal));
+    progress = Math.max(0, Math.min(1, space / (pad / 2) - 1, content));
   }
   const approachPoints = progress && anchor ? anchor.points.map(([x, y]): Point => [origin.x + x, origin.y + y]) : [];
   if (entry) {
-    const x = mix(center, tile.x + pad / 2, Math.min(1, reveal * 2));
+    const x = mix(center, tile.x + pad / 2, Math.min(1, shell * 2));
     const start: Point = [x, y];
     if (progress === 1) return { points: [start, [x, approachPoints[0][1]], ...approachPoints], node: node?.id };
-    const shellY = y + (header + pad) * reveal;
+    const shellY = y + (header + pad) * shell;
     if (progress < .25) {
       const shellX = tile.x + pad + Math.min(178, tile.width - 2 * pad) / 2;
-      return { points: [start, [x, shellY], [mix(mix(center, shellX, reveal), x, progress * 4), shellY]] };
+      return { points: [start, [x, shellY], [mix(mix(center, shellX, shell), x, progress * 4), shellY]] };
     }
     const route: Point[] = [[x, shellY], [x, approachPoints[0][1]], ...approachPoints];
     return { points: [start, ...approach(route, (progress - .25) / .75)] };
   }
   const gate = anchor ? origin.x + anchor.points.at(-1)![0] : center;
-  const x = mix(center, Math.min(right - pad, gate), reveal);
+  const x = mix(center, Math.min(right - pad, gate), content);
   if (!progress) return { points: [[x, y]] };
   if (progress === 1) return { points: [...approachPoints, [gate, y]], node: node?.id };
   const route: Point[] = [[x, y], [x, y - clearance], [gate, y - clearance], ...approachPoints.reverse()];
@@ -329,7 +330,7 @@ function endpoint(tile: ProjectTile, slot: ProjectSlot | undefined, anchor: Anch
 }
 
 export function handoffPath({ from, to }: ProjectEdge, layout: ProjectLayout,
-    anchors: ReadonlyMap<string, HandoffAnchors>, narrow = false, reveal?: ReadonlyMap<string, number>) {
+    anchors: ReadonlyMap<string, HandoffAnchors>, narrow = false, reveal?: ReadonlyMap<string, ProjectReveal>) {
   const { inset, rowGap } = projectMetrics(narrow);
   const a = from.task.task_id, b = to.task.task_id;
   const source = endpoint(from, layout.slots.get(a), anchors.get(a)?.exit, false, narrow, reveal?.get(a));
@@ -359,7 +360,7 @@ export function projectEdge({ from, to, recovery }: ProjectEdge) {
 }
 
 export function updateProjectEdge(path: SVGPathElement, edge: ProjectEdge, layout: ProjectLayout,
-    anchors: ReadonlyMap<string, HandoffAnchors>, narrow = false, reveal?: ReadonlyMap<string, number>) {
+    anchors: ReadonlyMap<string, HandoffAnchors>, narrow = false, reveal?: ReadonlyMap<string, ProjectReveal>) {
   const { d, fromNode, toNode } = handoffPath(edge, layout, anchors, narrow, reveal);
   path.classList.toggle('handoff', layout.slots.has(edge.from.task.task_id) || layout.slots.has(edge.to.task.task_id));
   if (fromNode) path.dataset.fromNode = fromNode;

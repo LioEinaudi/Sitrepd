@@ -2058,6 +2058,11 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
         path: path.getAttribute('d'), retained: owner.isConnected && path.isConnected && upstream.isConnected && unaffected.isConnected,
       };
     };
+    let firstReadyPath: string | null = null;
+    const arrival = new MutationObserver(() => {
+      if (owner.dataset.state === 'ready') firstReadyPath ??= path.getAttribute('d');
+    });
+    arrival.observe(owner, { attributes: true, attributeFilter: ['data-state'] });
     const samples = [sample()];
     const expanding = !owner.matches('.project-slot');
     let reversal = -1;
@@ -2075,11 +2080,12 @@ async function traceExpansion(page: Page, fullWidth: number, reverseAt?: number)
       }
       if (!pose.active && (!expanding || reversal >= 0 || pose.state === 'ready')) break;
     } while (performance.now() < deadline);
+    arrival.disconnect();
     observer.disconnect();
     window.requestAnimationFrame = frame;
     restore.forEach(fn => fn());
     return {
-      samples, reversal, placements, replacements, moving,
+      samples, reversal, placements, replacements, moving, firstReadyPath,
       measured: initial > 0 && count('composeProject') > 0, newLayouts: count('placeTree') - initial,
       p95: work.sort((a, b) => a - b)[Math.ceil(work.length * .95) - 1],
     };
@@ -2154,7 +2160,9 @@ test('vertical project animates shell, clips and handoffs independently of the c
       }
     }
     if (action === 'expand') {
-      assert.ok(samples.some(s => s.state === 'loading' && !s.active));
+      const loading = samples.find(s => s.state === 'loading' && !s.active);
+      assert.ok(loading);
+      assert.equal(trace.firstReadyPath, loading.path);
       assert.equal(last.state, 'ready');
       assert.equal(await page.locator('.task-tiles[data-task-id=middle] .node').count(), 101);
       approx(last.width, width * view.zoom);
@@ -2171,6 +2179,25 @@ test('vertical project animates shell, clips and handoffs independently of the c
   assert.ok(instant.samples.every(s => !s.active));
   approx(instant.samples.at(-1)!.width, width * view.zoom);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // Delay a different task until after collapse. Its loading notice has no
+  // execution layer to cross-fade with the restored task summary.
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/tasks/before?after_seq=0', async route => {
+    await pending;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await expand(page, 'before').evaluate((button: HTMLElement) => button.click());
+    await page.locator('.project-node[data-task-id=before][data-state=loading]').waitFor();
+    await projectSettled(page);
+    const summaryOpacity = await expand(page, 'before').evaluate((button: HTMLElement) => {
+      button.click();
+      return getComputedStyle(document.querySelector('.project-node[data-task-id=before] .project-open')!).opacity;
+    });
+    assert.equal(summaryOpacity, '1');
+  } finally { release(); }
+  await projectSettled(page);
   assert.equal(await page.evaluate(() => {
     document.querySelector<HTMLButtonElement>('.project-slot-header[data-task-id=middle] .project-expand')!.click();
     const animating = document.querySelector('[data-project-animating]') !== null;

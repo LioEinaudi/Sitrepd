@@ -7,7 +7,7 @@ import { canvasSettings, recordHistoryChoice, resolveInitialHistoryMode, seen, t
 import type { Reminders } from './reminders.js';
 import { composeProject, defaultExpandedTaskId, handoffAnchors, headerBox, interpolateProject, layoutProject,
   projectEdge, projectMetrics, projectTile, projectTone, updateProjectEdge, type HandoffAnchors,
-  type ProjectLayout, type ProjectSlot } from './project.js';
+  type ProjectLayout, type ProjectReveal, type ProjectSlot } from './project.js';
 import { edge, frame, tile, tone, topicLabel } from './tiles.js';
 import { setupTopicRail } from './topic-rail.js';
 import { capsuleId, NODE_KINDS, nodeKind, projectTree, type Capsule, type NodeKind, type ProjectedTree } from './projection.js';
@@ -156,7 +156,6 @@ class TaskGroup {
   language?: string;
   status?: Summary['status'];
   anchors?: HandoffAnchors;
-  opacity = 0;
 
   constructor(id: string, serial: number) {
     this.edges.classList.add('task-edges');
@@ -176,7 +175,6 @@ class TaskGroup {
     const { pad, header } = projectMetrics(compact);
     const left = slot.x + pad / 2 - x, top = slot.y + header - y;
     const width = Math.max(0, slot.width - pad), height = Math.max(0, slot.height - header - pad / 2);
-    this.opacity = opacity;
     for (const layer of [this.frames, this.tiles]) {
       layer.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       layer.style.clipPath = `xywh(${left}px ${top}px ${width}px ${height}px)`;
@@ -204,7 +202,7 @@ class ProjectMotion {
   private groups = new Map<string, TaskGroup>();
   private handoffs = svg('g');
   private paths = new Map<string, SVGPathElement>();
-  private reveal = new Map<string, number>();
+  private reveal = new Map<string, ProjectReveal>();
   private serial = 0;
   private frame = 0;
   private commit?: () => void;
@@ -286,12 +284,12 @@ class ProjectMotion {
     for (const [key, path] of this.paths) if (!paths.has(key)) path.remove();
     this.paths = paths;
     const initial = new Map(this.reveal);
-    const opacity = new Map<string, number>();
     for (const [id, group] of this.groups) {
       const outgoing = !target.slots.has(id);
       group.tiles.inert = group.frames.inert = outgoing;
-      this.shells.get(id)!.toggleAttribute('data-collapsing', outgoing);
-      opacity.set(id, group.opacity);
+      const shell = this.shells.get(id)!;
+      shell.toggleAttribute('data-collapsing', outgoing);
+      if (!outgoing) shell.style.removeProperty('--summary');
     }
     const paint = (u: number) => {
       const pose = this.pose = interpolateProject(from, target, u);
@@ -309,12 +307,13 @@ class ProjectMotion {
         const slot = pose.slots.get(id);
         if (!slot) continue;
         const expanded = target.slots.has(id);
-        const reveal = (1 - u) * (initial.get(id) ?? 0) + (expanded ? u : 0);
-        this.reveal.set(id, reveal);
-        if (!expanded) shell.style.setProperty('--summary', String(1 - reveal));
         const group = this.groups.get(id)!;
-        const visible = expanded && group.scene?.tiles.size;
-        group.paint(slot, compact, (1 - u) * opacity.get(id)! + (visible ? u : 0));
+        const start = initial.get(id);
+        // A loading shell may already be fully open when its first nodes arrive.
+        const content = (1 - u) * (start?.content ?? 0) + (expanded && group.scene?.tiles.size ? u : 0);
+        this.reveal.set(id, { shell: (1 - u) * (start?.shell ?? 0) + (expanded ? u : 0), content });
+        if (!expanded) shell.style.setProperty('--summary', String(1 - content));
+        group.paint(slot, compact, content);
       }
       for (const edge of pose.edges) {
         if (area) {

@@ -109,7 +109,8 @@ test('wide sibling expansion keeps the owner fixed and clears cards and corridor
       assert.equal(right.x - left.width, narrow ? 28 : 48);
       assert.ok(pose.tiles.get('next')!.y >= left.y + left.height + (narrow ? 36 : 74) - .001);
       for (const edge of pose.edges) {
-        const reveal = new Map([['left', u], ['right', u]]);
+        const phase = { shell: u, content: 0 };
+        const reveal = new Map([['left', phase], ['right', phase]]);
         const { d } = handoffPath(edge, pose, new Map(), narrow, reveal);
         avoids(d, [...pose.tiles.values()].filter(tile => tile !== edge.from && tile !== edge.to));
       }
@@ -223,10 +224,15 @@ test('the approach to an execution node opens progressively with the clip and re
   const local = new Map([['a', anchors], ['b', anchors]]);
   const startPose = composeProject(skeleton, new Map());
   const endPose = composeProject(skeleton, new Map([['a', scene.bounds], ['b', scene.bounds]]));
+  const loading = composeProject(skeleton, new Map([['a', empty], ['b', empty]]));
+  const pending = { shell: 1, content: 0 };
+  assert.deepEqual(handoffPath(loading.edges[0], loading, local, false, new Map([['a', pending], ['b', pending]])),
+    handoffPath(loading.edges[0], loading, new Map()));
   const paths = new Set<string>();
   for (const u of [0, .25, .5, .75, .875, 1]) {
     const pose = interpolateProject(startPose, endPose, u);
-    const reveal = new Map([['a', u], ['b', u]]);
+    const phase = { shell: u, content: u };
+    const reveal = new Map([['a', phase], ['b', phase]]);
     const path = handoffPath(pose.edges[0], pose, local, false, reveal);
     const reverse = interpolateProject(pose, startPose, 0);
     assert.deepEqual(handoffPath(reverse.edges[0], reverse, local, false, reveal), path);
