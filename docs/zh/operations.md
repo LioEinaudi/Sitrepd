@@ -237,6 +237,104 @@ sitrepd pair CODE --port 5400 --data-dir "$HOME/sitrepd-data"
 
 在 `.sitrepd/config.json` 的 `privacy` 对象中设置 `policy`，可选 `allow_files`、`allow_detail`、`detail_max`、`evidence_max` 和 `retention_days`。编辑后运行 `sitrepd privacy apply`。项目由任务首次 `start` 确定。服务端、已登记项目和可选 `X-Sitrepd-Privacy` 请求头中最严格的规则生效。任一规则禁用字段即禁用，长度上限按 UTF-16 码元取最小值。`retention_days` 仅供 `doctor` 展示，不删除历史。服务拒绝违规事件，不改写原文。策略收紧后，原样重试已提交事件仍返回 `duplicate: true`。
 
+## 私有 Git 同步运维说明
+
+源码构建版本通过 `sitrepd sync` 提供按需启用的私有 Git 事件历史同步。同步默认关闭且仅手动触发，只有显式执行 `sitrepd sync` 时才会调用 Git，本地守护进程保持监听 `127.0.0.1`，不存在后台自动同步。
+
+### 环境准备与目录隔离
+
+先准备一个由受信任协作者控制的空专用私有 Git 仓库。每台参与同步的设备需安装 Git 2.30 及以上版本。
+
+在每台设备上选择一个独立且为空的私有本地 vault 目录，无需预先存在工作副本。vault 目录、Sitrepd 数据目录与工作区必须在物理路径上完全互不重叠，且不得包含符号链接或重解析点。切勿将 vault 放入项目 Git 工作树中。
+
+```bash
+sitrepd sync init --vault "$HOME/.sitrepd-vault" --remote https://example.org/team/private-vault.git --project Payments
+sitrepd sync status --json
+sitrepd sync run
+```
+
+请将示例中的占位主机、仓库路径和本地 vault 目录替换为你的实际路径。
+
+### 存储格式与 Git 底层写入
+
+同步仓库采用 `sitrepd-sync-v1` 格式。每次提交包含精确的 `manifest.json` 以及位于 `v1/tasks/<k2>/<task_key>/<seq_start_10d>-<seq_end_10d>-<sha256_16>.ndjson` 的不可变 LF 换行 NDJSON 分段。`task_key` 为 UTF-8 任务 ID 的 SHA-256 哈希，`k2` 为其前两位十六进制字符。
+
+每个分段均受以下格式上限约束。
+
+- 规范化载荷不超过 16 KiB
+- 单行 NDJSON 不超过 20 KiB
+- JSON 嵌套深度不超过 4
+- 单个分段不超过 4 MiB，且不超过 2,048 行
+
+Sitrepd 通过标准输入流式调用 `hash-object` 与 `update-index` 配合临时索引写入对象，仅写入 `100644` blob，并使用匿名提交身份 `sitrepd <sitrepd@localhost>`。推送时会校验 fast-forward 祖先关系、保留历史分段，并使用带预期值的 `--force-with-lease` 非强制 refspec。整个流程不执行 Git hooks，也不检出工作树。
+
+### Vault 归属、Generation 与在线/离线模式
+
+每个 vault 中的 `owner.json` 记录了与数据目录物理句柄绑定的归属证明。直接复制 `sync.json` 或数据目录无法转移归属，触发 `VAULT_ALREADY_BOUND`。
+
+数据目录锁与 vault 锁用于串行化并发操作。每次抓取会写入新的 `generations/<id>` 裸仓库，未发生变更的拉取会复用当前生效的 generation。数据目录中的 `sync.json` 以原子方式切换已校验的 generation 与水位线，`sync.intent` 在 SQLite 提交中断时锚定目标。请勿手动删除 vault 或同步元数据文件。
+
+在线同步先在同一个本机回环连接上验证 `/api/auth/proof`，再发送管理员凭据。索引会锁定服务端实例、数据库、策略版本及目标版本，按每片最多 64 条读取并在导出前复核锚点。不超过 32 KiB 的导入请求会暂存到每个服务独享的私有临时文件，闲置 30 秒过期，上传阶段不持有写锁。每个组件在单个 SQLite `IMMEDIATE` 事务内校验版本、父任务及滚动接力对，单组件上限为 128 MiB 与 65,536 条事件。
+
+离线同步持有启动锁，确认没有其他端口上的守护进程占用该数据目录后直接打开 SQLite。
+
+### 安全、信任边界、隐私与冲突处理
+
+Git 仓库以明文保存数据，同步的报告正文和历史文件路径提示可能包含敏感信息。你需要信任初始远端历史及每一位具备写入权限的协作者，同时将单条报告内容视为不可信数据。
+
+同步会保留规范化 v1 载荷、本地事件序号以及 UTC 毫秒级 `received_at` 时间戳，即使设备间存在时钟偏差也保持原值。数据库副本、凭据、原生会话链接、隐私配置文件、recall 授权、outbox 队列与工作区指针均不参与同步。本地 recall 授权仅绑定到当前本地数据库，需要在每台设备上分别授予。
+
+导入与导出双向均强制执行当前本地隐私策略和敏感信息筛查，`Standard` 策略仍允许符合条件的详情、文件与证据字段。遇到策略拦截、分叉（包括 1 毫秒时间戳差异）、缺失父任务或竞争后继时，整条 `parent_task` 与滚动接力链会被整体阻止或跳过。`retention_days` 按该组件内最近一次活动时间计算。
+
+Sitrepd 不做重编号、不覆盖也不自动合并。请保留双方历史，在分别检查受信任副本后于新任务中完成整合。收紧隐私策略、数据过期或执行 `purge-history` 无法删除已发布到远端的历史。如发生敏感信息泄露，请立即轮换相关凭据并按远端托管平台的历史清理流程处理。
+
+### 传输协议与认证
+
+生产环境仅接受 `https://`、`ssh://` 或 `[user@]host:path` 三种远端地址，拒绝 HTTP userinfo、内嵌密码、查询参数、片段、本地路径及不安全协议。
+
+认证复用全局 Git 凭据助手、TLS CA 配置与 SSH agent，请在同步前完成认证准备。启用 `--non-interactive`、`--json` 或重定向标准输入时，Sitrepd 会应用 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、`SSH_ASKPASS_REQUIRE=never`、置空的 `GIT_ASKPASS` 与 `SSH_ASKPASS`、`-c core.askPass=` 及 SSH `-o BatchMode=yes`。
+
+`git remote get-url --all origin` 与 `git remote get-url --push --all origin` 必须同时返回唯一且未经改写的已校验 URL，额外的 `pushurl` 或 URL 重写会触发 `REMOTE_URL_MISMATCH`。
+
+HTTPS 传输经由本地 CONNECT 计量代理并保持端到端 TLS，支持级联明文 HTTP 上游 CONNECT 代理。SSH 采用直连模式，禁用 `ControlMaster` 与 `ControlPath`，且计量用 `ProxyCommand` 优先于自定义的 `ProxyJump` 或 `ProxyCommand`。
+
+### 资源配额与进程限制
+
+如果 Git 在传输完成前停止，检查是否出现 `VAULT_BUDGET_EXCEEDED` 或 `GIT_TIMEOUT`。诊断输出上限为 4 MiB。
+
+入站数据受以下七项资源上限约束。
+
+- 原始接收字节数不超过 96 MiB（含协议开销与加密握手）
+- 单个 generation 磁盘占用不超过 128 MiB
+- 累计解压体积不超过 128 MiB
+- 对象数不超过 131,072 且分段数不超过 65,536
+- 单个对象不超过 4 MiB 且不允许 tag 对象
+- JSON 嵌套深度不超过 4
+- 本地 Git 命令墙钟时间不超过 30 秒，网络命令不超过 120 秒
+
+出站配额限制磁盘占用（含 pack 索引）不超过 48 MiB、总解压体积不超过 48 MiB、对象数不超过 65,536、分段数不超过 32,768。
+
+操作系统级防护提供额外进程约束。Windows 通过 Job Object 限制单进程与作业内存为 256 MiB、作业用户态 CPU 为 10 秒。Linux 将 `RLIMIT_AS` 设为 1 GiB。Linux 与 macOS 将单进程 `RLIMIT_FSIZE` 设为 128 MiB、`RLIMIT_CPU` 设为 10 秒，并约每 35 毫秒采样一次 Unix 进程组 RSS（上限 256 MiB）与目录体积（采样可能遗漏瞬时峰值）。抓取完成以及 repack 与 prune 之后都会执行精确目录体积校验。Sitrepd 在 `fsck` 前扫描包括不可达对象在内的全部对象头，并要求清理后不可达对象为零。
+
+### 恢复流程
+
+恢复逻辑会比对事件前缀、保留并发本地追加，仅推进已确认的组件。
+
+- `OUTBOX_PENDING` 可在在线时附加 `--flush` 或运行 `sitrepd flush` 解除。
+- `REMOTE_PUSH_FAILED` 在 `run` 完成本地导入后留下 `local_committed: true` 与 `push_pending: true`，检查 `sitrepd sync status --json` 后重试 `sitrepd sync run`。
+- `LEASE_RACE` 在远端并发更新时中止 `push`，`run` 最多自动重新拉取、审计并重新规划一次。
+- `REMOTE_HISTORY_CHANGED` 会阻止远端历史改写，恢复前需先核实远端分支。
+- `HISTORY_RESET_DETECTED` 与 `SYNC_COMMIT_UNCONFIRMED` 需要先备份并检查本地与远端历史。可通过 `sitrepd sync pull --restore` 在 fast-forward 后也重新核查完整目标以补齐缺失前缀，或使用 `sitrepd sync push --adopt-database` 将当前数据库接受为本地基线且不擦除远端历史，以便后续 `pull` 重新导入。
+
+### 设计参考
+
+私有 Git 同步架构借鉴了以下三个开源项目的思路。
+
+- [kirill-sviridov/handoff-mcp](https://github.com/kirill-sviridov/handoff-mcp)（MIT License），参考其按需启用的私有 Git vault 目录及显式 `init`、`pull`、`push` 明文交接方式。
+- [entireio/cli](https://github.com/entireio/cli)（MIT License），参考其与主项目分支分离的 Git 原生检查点存储及 LF 换行规范化。
+- [Gregor-von-Vitek/agent-sessions-sync](https://github.com/Gregor-von-Vitek/agent-sessions-sync)，参考其跨 Windows 和 Linux 的私有 Git 同步、非破坏性冲突隔离以及本地运行状态与凭据隔离思路。
+
+
 ## 跨项目检索运维指南
 
 ### 守护进程读取作用域与隔离

@@ -179,6 +179,78 @@ sitrepd rollover \
 | `BINDING_NOT_SYNCED` | — | 切换已提交但指针保存失败。输出保留两份已校验回执、全部八项坐标和 `sitrepd use <successor>`。 |
 | `DUPLICATE_NOT_REBOUND` | — | 重放命中已提交切换且当前无绑定或指向无关任务，保持原绑定不变且 `bound` 为 `false`。 |
 
+## `sitrepd sync`
+
+源码构建版本通过 `sitrepd sync` 提供手动私有 Git 事件历史同步。同步默认关闭，仅在显式调用时需要 Git 2.30 及以上版本，不会在后台自动运行。请在工作区目录内执行同步命令。
+
+### 子命令
+
+- `sitrepd sync init --vault <dir> --remote <url> [--branch <name>] [--project <name>]...` 将一个 Sitrepd 数据目录绑定到一个空的本地 vault 目录和一个私有远端 URL。`--vault <dir>` 与 `--remote <url>` 为必填项。`--branch <name>` 默认为 `main`。`--project <name>` 可重复传入，按项目名称精确匹配，省略时默认同步所有符合条件的项目。`init` 不访问远端。
+- `sitrepd sync status` 读取已保存配置，仅将本地历史与最近一次经审计的远端本地快照做对比。`status` 不访问远端。
+- `sitrepd sync pull [--restore]` 从已配置远端拉取并导入符合条件的历史。`--restore` 会在发生 fast-forward 后也重新检查完整目标，以恢复缺失的事件前缀。
+- `sitrepd sync push [--adopt-database] [--flush]` 将本地新增历史发布到已配置远端。`--adopt-database` 会将当前本地数据库接受为本地基线且不清除远端历史，后续 `pull` 仍可重新导入远端记录。`--flush` 会在操作开始前通过守护进程发送 outbox 中积压的报告。
+- `sitrepd sync run [--flush]` 使用已保存配置依次执行拉取与推送。`--flush` 会在操作开始前通过守护进程发送 outbox 中积压的报告。遇到 `LEASE_RACE` 时，`run` 最多自动重新拉取、审计并重新规划一次。
+
+初始化完成后，其余子命令均沿用已保存的 vault、远端、分支与项目设置，无需预先准备 Git 工作副本。
+
+### 通用选项
+
+- `--port <n>` 指定本地回环守护进程端口。
+- `--data-dir <dir>` 指定 Sitrepd 数据目录。
+- `--workspace <dir>` 指定工作区目录。
+- `--dry-run` 仅预览操作结果，不提交本地导入也不推送到远端。预览期间 `pull`、`push` 与 `run` 仍可能执行远端抓取。
+- `--non-interactive` 禁用交互式凭据和 SSH 提示。
+- `--json` 输出结构化 JSON。
+- `--help` 或 `-h` 显示命令帮助。
+
+未知选项以及重复传入的单值选项会被拒绝。
+
+### 快速示例
+
+将 `https://example.org/team/private-vault.git` 与 `$HOME/.sitrepd-vault` 替换为你的私有远端地址，以及位于工作区和数据目录之外的空本地 vault 目录。
+
+```bash
+sitrepd sync init --vault "$HOME/.sitrepd-vault" --remote https://example.org/team/private-vault.git --project Payments
+sitrepd sync status --json
+sitrepd sync run
+```
+
+在两台设备间同步时，在源设备执行 `sitrepd sync push`，再到第二台设备执行 `sitrepd sync pull` 与 `sitrepd resume <task_id> --compact`。
+
+### 非交互模式行为
+
+在非交互环境下运行前，请先配置好全局 Git 凭据助手、TLS CA 设置或 SSH agent。当传入 `--non-interactive`、`--json` 或标准输入被重定向时，Sitrepd 会应用 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`、`SSH_ASKPASS_REQUIRE=never`、置空的 `GIT_ASKPASS` 与 `SSH_ASKPASS`、`-c core.askPass=` 以及 SSH `-o BatchMode=yes`。
+
+### JSON 输出与退出状态
+
+使用 `--json` 且执行成功时，标准输出返回包含 `ok: true` 及以下字段的 JSON 对象。
+
+- `configured` 表示当前数据目录是否已完成同步初始化。
+- `branch` 为已配置的远端分支名。
+- `project_count` 为已配置的项目过滤数量。
+- `dry_run` 表示本次是否处于预览模式。
+- `active_generation` 与 `last_verified_commit` 分别标识当前生效的本地 generation 与最近一次通过校验的远端提交，不可用时为 `null`。
+- `outbox_pending`、`pending_export` 与 `pending_import` 表示待处理计数。执行 `status` 时，待处理计数基于远端的本地快照计算。
+- `conflicts`、`policy_blocked` 与 `skipped` 统计被隔离的组件数量。这些计数不会导致其他健康组件失败，因此即便 `ok` 为 `true` 也应检查各项计数。
+- `rolled_back` 统计提交失败且可重试的组件数量。
+- `imported` 与 `exported` 统计已传输条目数量。
+- `local_committed` 与 `push_pending` 分别表示本地导入是否已提交，以及是否仍有待完成的推送。
+
+失败时进程以非零状态退出。传入 `--json` 时，标准错误输出包含 `ok: false`、固定错误字符串及安全计数的 JSON 对象。
+
+### 常见错误码与恢复
+
+- `OUTBOX_PENDING` 会阻止 `push` 与 `run`，直到所有待处理报告清空。在线时可附加 `--flush` 或先执行 `sitrepd flush`，再重新尝试。
+- `REMOTE_PUSH_FAILED` 出现在 `run` 已完成本地导入但推送失败的场景，此时输出包含 `local_committed: true` 与 `push_pending: true`。检查 `sitrepd sync status --json` 后重试 `sitrepd sync run`。
+- `REMOTE_URL_MISMATCH` 表示 `git remote get-url --all origin` 与 `git remote get-url --push --all origin` 未同时返回唯一且未经改写的已校验远端 URL。请检查额外的 `pushurl` 配置与 Git URL 重写规则。
+- `LEASE_RACE` 会在远端分支发生并发更新时停止 `push`。`run` 会自动重新拉取、审计并重新规划一次。若单独执行 `push`，可改用 `sitrepd sync pull` 或 `sitrepd sync run`。
+- `REMOTE_HISTORY_CHANGED` 会阻止远端非 fast-forward 历史改写。继续操作前请先核查远端仓库状态。
+- `VAULT_ALREADY_BOUND` 表示 `owner.json` 已将该 vault 绑定到另一个物理数据目录句柄。复制 `sync.json` 或数据目录无法转移归属，请为每个数据目录初始化独立的空 vault。
+- `HISTORY_RESET_DETECTED` 表示已记录的历史缺失或发生变更，或本地数据库已被替换。请先备份并检查本地与远端历史，再视情况使用 `sitrepd sync pull --restore` 或 `sitrepd sync push --adopt-database`。
+- `SYNC_COMMIT_UNCONFIRMED` 表示中断的提交状态不明确。请先备份并检查本地与远端历史，再选择 `pull --restore` 或 `push --adopt-database`。
+- `VAULT_BUDGET_EXCEEDED` 表示触发入站或出站资源上限并终止操作，具体配额见 [./operations.md](./operations.md)。
+
+
 ## 跨项目经验检索
 
 ### 服务启动参数

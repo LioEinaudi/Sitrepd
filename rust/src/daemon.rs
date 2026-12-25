@@ -317,7 +317,7 @@ pub async fn ensure_tracing(endpoint: &Endpoint, trace: Option<Trace>) -> Result
 
 // Only the launcher holds this non-inheritable File. Never unlink the guard:
 // all waiters must coordinate on the same file, including after a crash.
-async fn startup_guard(dir: &Path) -> Result<fs::File> {
+pub(crate) async fn startup_guard(dir: &Path) -> Result<fs::File> {
     auth::prepare_dir(dir).context("请检查 --data-dir 权限。")?;
     let path = dir.join("startup.guard");
     let deadline = Instant::now() + START_TIMEOUT;
@@ -334,7 +334,7 @@ async fn startup_guard(dir: &Path) -> Result<fs::File> {
     }
 }
 
-async fn check_owner(endpoint: &Endpoint) -> Result<()> {
+pub(crate) async fn check_owner(endpoint: &Endpoint) -> Result<()> {
     let Some(owner) = read_owner(&endpoint.data_dir.join("daemon.json"))? else {
         return Ok(());
     };

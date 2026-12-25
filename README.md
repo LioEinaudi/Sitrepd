@@ -8,7 +8,7 @@ A local-first execution canvas and structured handoff CLI for Claude Code, Codex
 
 [![Rust · Single Binary](https://img.shields.io/badge/Rust-Single%20Binary-95452a?style=flat-square&logo=rust)](rust/Cargo.toml)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](docs/protocol.md)
-![Local-Only · SQLite WAL](https://img.shields.io/badge/Local--Only-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Local-First · SQLite WAL](https://img.shields.io/badge/Local--First-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)
 [![MIT License](https://img.shields.io/badge/License-MIT-227645?style=flat-square)](LICENSE)
 
 **English** | [简体中文](docs/zh/README.md)
@@ -171,6 +171,39 @@ Running `sitrepd` with no arguments in an interactive terminal opens the native 
 Use one **project** for a repository or product, one **task** per independently verifiable deliverable, and `--subtopic` for each **stage** within a task. Keep a task `running` between turns. Privacy, recall and rollover use the exact project spelling.
 
 Set the name with `sitrepd enable --project <Name>` before creating tasks or pass `--project` to `start`. Existing tasks keep their original project. Once the main agent has resolved all problems with evidence, verified delivery and confirmed authorization for the next deliverable, [`sitrepd rollover`](docs/cli.md#atomic-rollover-and-scale-diagnostics) closes the task and starts its linked successor in the same project.
+
+## Optional private Git sync
+
+Use `sitrepd sync` to hand off task history between trusted machines through a dedicated private Git repository. This opt-in feature is available in source builds and requires Git 2.30 or newer. The daemon stays on `127.0.0.1`. Sync runs only when you request it.
+
+Create one empty private repository. On **each machine**, choose an empty local vault outside both your workspace and the Sitrepd data directory. Run these commands in the workspace with your own remote URL and project name. Omit `--project` to include all eligible projects.
+
+```bash
+sitrepd sync init --vault "$HOME/.sitrepd-vault" --remote https://example.org/team/private-vault.git --project Payments
+sitrepd sync status --json
+```
+
+To hand off work between two machines, push from the source machine and pull on the second machine. Replace `example-task` with the task ID. Use `sitrepd sync run` for a pull followed by a push.
+
+```bash
+# Source machine
+sitrepd sync push
+
+# Second machine
+sitrepd sync pull
+sitrepd resume --compact example-task
+```
+
+Sync stores canonical v1 event payloads, local event sequences, and UTC millisecond `received_at` timestamps as plain text in Git. Database copies, credentials, native session links, privacy files, recall grants, outbox queues, and workspace pointers stay local. Both import and export enforce current local privacy policies and secret screening. Policy failures, forks, missing parents, or competing successors isolate the affected task chain with no automatic merge. See [docs/cli.md](docs/cli.md) for the full command reference and [docs/operations.md](docs/operations.md) for storage, security, and recovery details.
+
+### Design credits
+
+The private Git sync design draws on ideas from three open-source projects.
+
+- [kirill-sviridov/handoff-mcp](https://github.com/kirill-sviridov/handoff-mcp) (MIT License) for an opt-in private Git vault directory and explicit `init`, `pull`, and `push` plain-text handoff.
+- [entireio/cli](https://github.com/entireio/cli) (MIT License) for Git-native checkpoint storage separate from main project branches and LF normalization.
+- [Gregor-von-Vitek/agent-sessions-sync](https://github.com/Gregor-von-Vitek/agent-sessions-sync) for private Windows and Linux Git synchronization, non-destructive conflict handling, and isolating local runtime state and credentials.
+
 
 ## Cross-Project Recall
 

@@ -289,6 +289,24 @@ pub(crate) fn inspect(root: &Path, ep: &Endpoint) -> Option<DeliveryCounts> {
     Some(counts)
 }
 
+/// Sync exports a database, not just the current workspace. Include pending
+/// verifications, blocked deliveries and interrupted publications in the gate.
+pub(crate) fn pending(data: &Path) -> Result<usize> {
+    Ok(Queue::inspect(data)?.map_or(0, |q| q.records.len() + usize::from(q.interrupted)))
+}
+
+pub(crate) async fn sync_flush(ep: &Endpoint, root: &Path) -> Result<()> {
+    if let Some(config) = project::read(root)? {
+        ensure!(config.enabled && config.matches(ep));
+    }
+    let client = Client::new(ep.clone(), false);
+    let health = client.require_online().await?;
+    let instance = health["instance"].as_str().context("missing instance")?;
+    drain(&client.for_instance(instance), root, &health, None).await?;
+    ensure!(pending(&ep.data_dir)? == 0, "OUTBOX_PENDING");
+    Ok(())
+}
+
 async fn clear_entries(data: &Path, dry: bool) -> Result<Option<Queue>> {
     let mut queue = if dry {
         Queue::inspect(data)?
