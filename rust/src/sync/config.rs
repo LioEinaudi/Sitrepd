@@ -201,18 +201,23 @@ fn validate_remote(remote: &str) -> Result<()> {
     if let Some((scheme, rest)) = remote.split_once("://") {
         ensure!(matches!(scheme, "ssh" | "https"), REMOTE);
         let (authority, path) = rest.split_once('/').context(REMOTE)?;
+        // A URL parser can skip extra slashes and treat the first path
+        // component as an authority. Require the literal authority as well.
+        ensure!(!authority.is_empty() && remote_path(path), REMOTE);
         let u = Url::parse(remote).context(REMOTE)?;
         ensure!(
             u.password().is_none()
                 && u.port() != Some(0)
-                && remote_path(path)
+                && remote_path(u.path())
                 && !authority.ends_with(':')
                 && (u.host_str().is_some_and(host) || matches!(u.host(), Some(url::Host::Ipv6(_)))),
             REMOTE
         );
-        if authority.contains('@') {
+        if scheme == "https" {
+            ensure!(u.username().is_empty() && !authority.contains('@'), REMOTE);
+        } else if authority.contains('@') {
             ensure!(
-                scheme == "ssh" && host(u.username()) && authority.matches('@').count() == 1,
+                host(u.username()) && authority.matches('@').count() == 1,
                 REMOTE
             );
         }
@@ -1011,6 +1016,11 @@ mod tests {
             "http://h/x",
             "https://@h/x",
             "https://u@h/x",
+            "https:///u@example.org/repo",
+            "https:////u@example.org/repo",
+            "https:///example.org",
+            "https:///example.org/repo",
+            "ssh:///u@example.org/repo",
             "ext::command",
             "git://h/x",
             "ssh://a:b@h/c",

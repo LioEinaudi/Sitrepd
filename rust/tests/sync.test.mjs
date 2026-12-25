@@ -483,6 +483,7 @@ describe('sync', { concurrency: 4 }, () => {
       await p.fails(['init', '--vault', p.vault, ...args], 'INVALID_OPTIONS');
     }
     const invalid = ['https://CANARY@host/path', 'https://host/path?CANARY', 'http://host/CANARY',
+      'https:///CANARY@host/path', 'https:////CANARY@host/path', 'https:///host', 'https:///host/path',
       'ssh://-CANARY@host/path', '-CANARY@host:path',
       'git://host/CANARY', 'ssh://user:CANARY@host/path', 'ext::CANARY', '-CANARY', 'host:path#CANARY',
       'ssh://host/CANARY\nfoo', 'Authorization: Bearer CANARY', f.remote, new URL('file:///CANARY').href];
@@ -490,6 +491,7 @@ describe('sync', { concurrency: 4 }, () => {
       await p.fails(['init', '--vault', p.vault, '--remote=' + remote], 'INVALID_REMOTE',
         { SITREPD_TEST_LOCAL_REMOTE: '0' });
     }
+    assert.ok(!existsSync(p.file('sync.json')) && !existsSync(p.vault));
     for (const mode of ['--internal-tcp-meter', '--internal-upload-pack-meter', '--internal-receive-pack-meter']) {
       const args = mode.includes('tcp') ? [host, String(await freePort())] : [f.remote];
       await assert.rejects(p.cli('sync', mode, ...args));
