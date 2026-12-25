@@ -112,31 +112,52 @@ impl Source {
     }
 
     pub(crate) async fn open(ep: &Endpoint) -> anyhow::Result<Self> {
-        if let Some(info) = daemon::bounded_health(ep, 2 * 1024 * 1024).await? {
-            let id = outbox::database_id(&ep.data_dir)?;
-            ensure!(info["database_id"] == id[..32]);
-            let instance = info["instance"].as_str().context("missing instance")?;
+        const ENDPOINT: &str = "SYNC_ENDPOINT_UNVERIFIED";
+        const UNSAFE: &str = "UNSAFE_PATH";
+        if let Some(info) = daemon::bounded_health(ep, 2 * 1024 * 1024)
+            .await
+            .context(ENDPOINT)?
+        {
+            let id = outbox::database_id(&ep.data_dir).context(ENDPOINT)?;
+            ensure!(info["database_id"] == id[..32], ENDPOINT);
+            let instance = info["instance"].as_str().context(ENDPOINT)?;
             return Ok(Self(Access::Online(
                 Client::new(ep.clone(), false).for_instance(instance),
             )));
         }
 
         let dir = &ep.data_dir;
-        let guard = daemon::startup_guard(dir).await?;
-        daemon::check_owner(ep).await?;
+        let classify = |fallback: &'static str| {
+            move |error: anyhow::Error| {
+                let code = if error.is::<daemon::DirectoryBusy>() {
+                    "SYNC_BUSY"
+                } else {
+                    fallback
+                };
+                error.context(code)
+            }
+        };
+        let guard = daemon::startup_guard(dir).await.map_err(classify(UNSAFE))?;
+        daemon::check_owner(ep).await.map_err(classify(ENDPOINT))?;
         let db = dir.join("sitrepd.sqlite");
         for suffix in ["", "-journal", "-wal", "-shm"] {
             let path = dir.join(format!("sitrepd.sqlite{suffix}"));
-            if let Some(meta) = workspace::entry(&path)? {
-                ensure!(workspace::single_file(&path, &meta)?);
+            if let Some(meta) = workspace::entry(&path).context(UNSAFE)? {
+                ensure!(
+                    workspace::single_file(&path, &meta).context(UNSAFE)?,
+                    UNSAFE
+                );
             }
         }
-        if workspace::entry(&db)?.is_none() {
+        if workspace::entry(&db).context(UNSAFE)?.is_none() {
             workspace::guard_options().create_new(true).open(&db)?;
         }
-        let database_id = outbox::database_id(dir)?;
+        let database_id = outbox::database_id(dir).context(UNSAFE)?;
         let mut store = Store::open(&db, true)?;
-        ensure!(database_id == outbox::database_id(dir)?);
+        ensure!(
+            database_id == outbox::database_id(dir).context(UNSAFE)?,
+            "SYNC_SNAPSHOT_CHANGED"
+        );
         store.privacy = Registry::load(dir, None)?;
         let binding = Binding {
             dir: dir.clone(),

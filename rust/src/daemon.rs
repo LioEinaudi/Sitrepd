@@ -315,6 +315,18 @@ pub async fn ensure_tracing(endpoint: &Endpoint, trace: Option<Trace>) -> Result
     ensure_with_stale(endpoint, 1800, None, trace, false).await
 }
 
+// Let sync distinguish contention from a failed safety or ownership check
+// without parsing the launcher's localized diagnostics.
+#[derive(Debug)]
+pub(crate) struct DirectoryBusy(String);
+
+impl std::fmt::Display for DirectoryBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for DirectoryBusy {}
+
 // Only the launcher holds this non-inheritable File. Never unlink the guard:
 // all waiters must coordinate on the same file, including after a crash.
 pub(crate) async fn startup_guard(dir: &Path) -> Result<fs::File> {
@@ -329,7 +341,10 @@ pub(crate) async fn startup_guard(dir: &Path) -> Result<fs::File> {
             ensure!(workspace::handle_identity(&private)? == workspace::handle_identity(&guard)?);
             return Ok(guard);
         }
-        ensure!(Instant::now() < deadline, "等待 startup.guard 超时。");
+        ensure!(
+            Instant::now() < deadline,
+            DirectoryBusy("等待 startup.guard 超时。".into())
+        );
         sleep(Duration::from_millis(30)).await;
     }
 }
@@ -354,11 +369,10 @@ pub(crate) async fn check_owner(endpoint: &Endpoint) -> Result<()> {
                 info["pid"] == owner.pid && info["started_at"] == owner.started_at,
                 "daemon.json 与在线服务不匹配，请检查 --data-dir。"
             );
-            bail!(
+            bail!(DirectoryBusy(format!(
                 "数据目录已由端口 {0} 使用，无法以 --port {1} 启动。请复用 --port {0} 或指定其他 --data-dir。",
-                owner.port,
-                endpoint.port
-            );
+                owner.port, endpoint.port
+            )));
         }
     }
     Ok(())

@@ -145,8 +145,8 @@ fn command(dir: &Path, hooks: &Path, quiet: bool) -> Command {
 #[cfg(windows)]
 fn sample_file(entry: &fs::DirEntry) -> Result<Option<fs::Metadata>> {
     use std::os::windows::fs::MetadataExt;
-    // Windows captures this metadata in the directory enumeration. Opening
-    // a pack again while Git renames or deletes it can hit a sharing violation.
+    // DirEntry::metadata preserves the link's own reparse attributes from
+    // WIN32_FIND_DATAW. Reopening a pack during a rename can hit a sharing violation.
     let info = entry.metadata()?;
     ensure!(info.file_attributes() & 0x400 == 0, "{INVALID}");
     if info.is_dir() {
@@ -1256,7 +1256,7 @@ impl Git {
         let identity = config::dir_identity(&path)?;
         // Also reject redirects within the test bare repo, including refs
         // and object fanout directories used by upload-pack/receive-pack.
-        disk(&path, true, u64::MAX)?;
+        disk(&path, true, u64::MAX).context(INVALID)?;
         let file = path.join("config");
         let meta = workspace::entry(&file)?.context(INVALID)?;
         ensure!(

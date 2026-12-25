@@ -5,7 +5,7 @@ import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync,
+  cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { Agent, createServer, request } from 'node:http';
@@ -582,16 +582,63 @@ describe('sync', { concurrency: 4 }, () => {
     await p.start();
     await p.init();
     await p.add('locked');
-    await p.fails(['push', '--port', String(await freePort())]);
+    await p.fails(['push', '--port', String(await freePort())], 'SYNC_BUSY');
     await p.stop();
     const db = new DatabaseSync(p.file('sitrepd.sqlite'));
     try {
       db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;');
-      await p.fails(['pull']);
+      await p.fails(['pull'], 'STORE_BUSY');
     } finally { db.close(); }
     assert.equal(p.inspect().events.length, 1);
   });
 
+  test('an unverified endpoint and unsafe database paths have distinct diagnostics', async t => {
+    const f = fixture(t);
+    const p = await f.peer('original');
+    await p.start();
+    await p.init();
+    const other = await f.peer('other');
+    await other.start();
+    await p.fails(['status', '--port', String(other.port)], 'SYNC_ENDPOINT_UNVERIFIED');
+    await other.stop();
+    await p.stop();
+    const db = p.file('sitrepd.sqlite');
+    const alias = p.file('alias');
+    linkSync(db, alias);
+    try {
+      await p.fails(['status'], 'UNSAFE_PATH');
+    } finally { rmSync(alias); }
+    const sidecar = p.file('sitrepd.sqlite-journal');
+    write(alias, 'CANARY');
+    linkSync(alias, sidecar);
+    try {
+      await p.fails(['pull'], 'UNSAFE_PATH');
+    } finally { rmSync(sidecar); }
+    assert.equal(read(alias), 'CANARY');
+    assert.equal((await p.sync(['status'])).configured, true);
+  });
+
+  test('bare repository enumeration rejects reparse points before transport', async t => {
+    const f = fixture(t);
+    const p = await f.peer('redirect');
+    const link = join(f.remote, 'objects', 'redirect');
+    const outside = dir(join(f.root, 'outside'));
+    symlinkSync(outside, link, windows ? 'junction' : 'dir');
+    try {
+      await p.fails(['init', '--vault', p.vault, '--remote', f.remote], 'VAULT_INVALID');
+    } finally { rmSync(link); }
+    write(join(outside, 'file'), 'CANARY');
+    try { symlinkSync(join(outside, 'file'), link, 'file'); }
+    catch (err) {
+      if (!windows || err.code !== 'EPERM') throw err;
+      t.diagnostic('File symlink unavailable on this account. Junction rejection verified.');
+    }
+    if (existsSync(link)) {
+      try { await p.fails(['init', '--vault', p.vault, '--remote', f.remote], 'VAULT_INVALID'); }
+      finally { rmSync(link); }
+    }
+    assert.equal((await p.init()).configured, true);
+  });
 
   async function upload(a, records) {
     const { session } = await a.begin(records);

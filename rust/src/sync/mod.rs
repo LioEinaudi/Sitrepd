@@ -94,7 +94,9 @@ fn error_code(err: &anyhow::Error) -> &'static str {
         "GIT_FAILED",
         "GIT_TIMEOUT",
         "SYNC_BUSY",
+        "SYNC_ENDPOINT_UNVERIFIED",
         "STORE_BUSY",
+        "UNSUPPORTED_DATABASE",
         "NOT_CONFIGURED",
         "VAULT_ALREADY_BOUND",
         "ALREADY_CONFIGURED",
@@ -287,7 +289,10 @@ async fn execute(argv: &[String], report: &mut Report) -> Result<bool> {
     }
     let explicit = opts.has("restore") || opts.has("adopt-database");
     let residual = vault.intent()?;
-    let existing = outbox::database_id(dir).ok();
+    let existing = workspace::entry(&dir.join("sitrepd.sqlite"))
+        .context(UNSAFE)?
+        .map(|_| outbox::database_id(dir).context(UNSAFE))
+        .transpose()?;
     if !explicit {
         // A restore may be interrupted after replacing a purged database.
         // Its intent binds the current transaction to the replacement.
@@ -307,7 +312,7 @@ async fn execute(argv: &[String], report: &mut Report) -> Result<bool> {
         if report.dry_run && existing.is_none() && !dir.join("sitrepd.sqlite").try_exists()? {
             Source::empty()
         } else {
-            Source::open(&ep).await.context("SYNC_BUSY")?
+            Source::open(&ep).await?
         };
     let mut session = Session {
         cfg,
