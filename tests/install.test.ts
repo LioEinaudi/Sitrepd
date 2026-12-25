@@ -39,7 +39,7 @@ test('Linux installer checks the complete GNU libc version before download or re
   // The empty getconf case must still pass the earlier tool availability checks.
   for (const tool of ['curl', 'tar', 'awk', 'sha256sum']) stub('missing/' + tool, 'exit 99');
 
-  const prefix = 'sitrepd-v0.6.0-x86_64-unknown-linux-gnu';
+  const prefix = 'sitrepd-v0.6.1-x86_64-unknown-linux-gnu';
   mkdirSync(join(work, prefix));
   stub(prefix + '/sitrepd', '[ "$1" = --help ] || exit 1\nif [ -n "$WARNING" ]; then echo "$WARNING" >&2; fi');
   const archive = execFileSync('tar', ['-czf', '-', '-C', work, prefix], { windowsHide: true });
@@ -58,7 +58,7 @@ test('Linux installer checks the complete GNU libc version before download or re
     const path = libc === undefined ? './tools:./missing' : './tools:/usr/bin:/bin:$PATH';
     return runAsync(shell, ['-c', 'PATH="' + path + '" exec /bin/sh ./install.sh'], {
       cwd: work, windowsHide: true, timeout: 15000,
-      env: { ...process.env, SITREPD_VERSION: 'v0.6.0', SITREPD_INSTALL_DIR: './installed',
+      env: { ...process.env, SITREPD_VERSION: 'v0.6.1', SITREPD_INSTALL_DIR: './installed',
         SITREPD_BASE_URL: 'http://127.0.0.1:' + address.port, TMPDIR: '.', TEST_LIBC: libc, WARNING: warning },
     });
   };
@@ -91,7 +91,7 @@ test('install script verifies SHA-256 checksums, installs runnable sitrepd, and 
   const work = mkdtempSync(join(tmpdir(), 'sitrepd-installer-'));
   t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
 
-  const version = 'v0.6.0';
+  const version = 'v0.6.1';
   const target = targetTriple();
   const prefix = `sitrepd-${version}-${target}`;
   const isWin = process.platform === 'win32';
