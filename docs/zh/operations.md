@@ -6,11 +6,11 @@
 
 ## 固定版本安装与免脚本试用
 
-以下命令固定安装 `v0.6.0`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
+以下命令固定安装 `v0.6.1`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
 
 ### Linux GNU
 
-`x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。Ubuntu 24.04+、Debian 13+ 和 Fedora 40+ 满足这一要求。在服务主机上运行 `LC_ALL=C getconf GNU_LIBC_VERSION` 可检查版本。下方固定到 `v0.6.0` 的 `install.sh` 会在 Linux 上检查 glibc。若版本过低、缺失或无法识别，脚本会在下载发布文件前退出。
+`x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。Ubuntu 24.04+、Debian 13+ 和 Fedora 40+ 满足这一要求。在服务主机上运行 `LC_ALL=C getconf GNU_LIBC_VERSION` 可检查版本。下方固定到 `v0.6.1` 的 `install.sh` 会在 Linux 上检查 glibc。若版本过低、缺失或无法识别，脚本会在下载发布文件前退出。
 
 在此前的测试中，直接在 glibc 2.35–2.38 上运行 `x86_64` 二进制文件时，即使命令成功，加载器也可能因该文件对 `GLIBC_2.39` 的弱依赖而发出警告。Debian 12（2.36）已复现该现象。低于 2.35 时，缺少必需的符号版本可能导致启动失败。Debian 11（2.31）缺少 `GLIBC_2.32` 至 `GLIBC_2.34`，因此无法加载该文件。2.34 本身未经测试，也不在支持范围内。
 
@@ -21,15 +21,15 @@
 先下载并检查脚本内容，再执行安装。
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.1/install.sh
 less install.sh
-sh install.sh --version v0.6.0
+sh install.sh --version v0.6.1
 ```
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.1/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.6.0
+.\install.ps1 -Version v0.6.1
 ```
 
 当前仓库中的安装脚本默认安装 `latest`，强制校验 `SHA256SUMS.txt`，并支持 `--verify-attestation` 或 `-VerifyAttestation`。启用该选项后，若 `gh` 不可用或校验失败，脚本会在解压前报错退出。
@@ -43,7 +43,7 @@ Get-Content install.ps1
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.6.0
+  tag=v0.6.1
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"

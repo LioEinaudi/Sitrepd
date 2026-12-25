@@ -77,7 +77,7 @@ Sitrepd 以单个 Rust 可执行文件交付，内置 Web 界面。开发者与 
 
 Linux GNU 的 `x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。安装前请运行 `LC_ALL=C getconf GNU_LIBC_VERSION` 检查版本。旧版系统请参阅 [Linux 兼容性说明和源码构建步骤](operations.md#linux-gnu)。
 
-以下命令固定安装 `v0.6.0`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
+以下命令固定安装 `v0.6.1`。从旧版升级时，请先[停止服务并备份数据](hosts.md#从-v040-升级)，再一起更新 CLI 和守护进程。
 
 #### 固定版本安装脚本
 
@@ -86,17 +86,17 @@ Linux GNU 的 `x86_64` 和 ARM64 预编译包都要求 **glibc >= 2.39**。安�
 macOS 与 Linux
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.sh
+curl -fsSLO https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.1/install.sh
 less install.sh
-sh install.sh --version v0.6.0
+sh install.sh --version v0.6.1
 ```
 
 Windows PowerShell
 
 ```powershell
-Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/LioEinaudi/Sitrepd/v0.6.1/install.ps1 -OutFile install.ps1
 Get-Content install.ps1
-.\install.ps1 -Version v0.6.0
+.\install.ps1 -Version v0.6.1
 ```
 
 当前仓库中的安装脚本默认安装 `latest`，强制校验 `SHA256SUMS.txt`，并支持 `--verify-attestation` 或 `-VerifyAttestation`。启用该选项后，若 `gh` 不可用或校验失败，脚本会在解压前终止。
@@ -110,7 +110,7 @@ Get-Content install.ps1
   set -eu
   work=$(mktemp -d)
   cd "$work"
-  tag=v0.6.0
+  tag=v0.6.1
   base="https://github.com/LioEinaudi/Sitrepd/releases/download/$tag"
   archive="sitrepd-$tag-x86_64-unknown-linux-gnu.tar.gz"
   curl -fsSLO "$base/$archive"
