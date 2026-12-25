@@ -438,6 +438,21 @@ pub(super) enum Locations {
 }
 
 impl Vault {
+    fn vacant(vault: &Path) -> Result<()> {
+        ensure!(
+            workspace::entry(&vault.join("owner.json"))?.is_none(),
+            OWNER
+        );
+        for item in fs::read_dir(vault)? {
+            let item = item?;
+            ensure!(item.file_name() == "sitrepd-sync.lock", UNSAFE);
+            let path = item.path();
+            let meta = workspace::entry(&path)?.context(UNSAFE)?;
+            ensure!(workspace::single_file(&path, &meta)?, UNSAFE);
+        }
+        Ok(())
+    }
+
     pub fn paths(dir: &Path, cfg: &Config, root: &Path, mode: Locations) -> Result<()> {
         let vault = checked_path(&cfg.vault_dir)?;
         let data = checked_path(dir)?;
@@ -495,12 +510,12 @@ impl Vault {
                     }
                 }
             }
+            // Inspect before creating locks or preparing either directory.
+            // Recheck under the locks before publishing an owner.
+            if vault.try_exists()? {
+                Self::vacant(&vault)?;
+            }
             if mode == Locations::Preview {
-                if vault.try_exists()? {
-                    for item in fs::read_dir(&vault)? {
-                        ensure!(item?.file_name() == "sitrepd-sync.lock", UNSAFE);
-                    }
-                }
                 return Ok(());
             }
             auth::prepare_dir(&data)?;
@@ -528,11 +543,8 @@ impl Vault {
             UNSAFE
         );
         if init {
-            ensure!(workspace::entry(&marker)?.is_none(), OWNER);
+            Self::vacant(vault)?;
             ensure!(workspace::entry(&config)?.is_none(), "ALREADY_CONFIGURED");
-            for item in fs::read_dir(vault)? {
-                ensure!(item?.file_name() == "sitrepd-sync.lock", UNSAFE);
-            }
             config_guard::private_dir(&generations)?;
             publish(&marker, &serde_json::to_vec(&owner)?).context(OWNER)?;
             if let Err(e) = publish(&config, &serde_json::to_vec_pretty(cfg)?) {

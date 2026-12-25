@@ -253,17 +253,21 @@ async fn execute(argv: &[String], report: &mut Report) -> Result<bool> {
         };
         cfg.validate()?;
         ensure!(config::load(dir)?.is_none(), "ALREADY_CONFIGURED");
-        let mode = if report.dry_run {
-            Locations::Preview
-        } else {
-            Locations::Create
+        let check_paths = |mode| {
+            Vault::paths(dir, &cfg, &root, mode).map_err(|error| {
+                if error_code(&error) == "VAULT_ALREADY_BOUND" {
+                    error
+                } else {
+                    error.context(UNSAFE)
+                }
+            })
         };
-        Vault::paths(dir, &cfg, &root, mode).context(UNSAFE)?;
+        check_paths(Locations::Preview)?;
         let tmp = tempfile::tempdir()?;
         let check = Git::new(tmp.path(), &cfg.remote_url, &cfg.branch, quiet).await?;
         check.check_remote().await?;
         if !report.dry_run {
-            Vault::paths(dir, &cfg, &root, Locations::Transfer).context(UNSAFE)?;
+            check_paths(Locations::Create)?;
             Vault::lock(dir, &cfg, true)?;
             report.config(&cfg);
         }

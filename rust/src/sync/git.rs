@@ -1410,6 +1410,37 @@ impl Git {
             .unwrap_or_else(|| "ssh".into()))
     }
 
+    #[cfg(windows)]
+    async fn windows_ssh(&self, base: String) -> Result<String> {
+        // Git for Windows adds its own usr/bin to PATH. Use that exact SSH
+        // for both the configuration probe and Git, even when the parent
+        // can only see Git/cmd or a different system OpenSSH installation.
+        let (program, rest) = ssh_word(base.trim())?;
+        if !program.eq_ignore_ascii_case("ssh") && !program.eq_ignore_ascii_case("ssh.exe") {
+            return Ok(base);
+        }
+        let output = self
+            .run(self.base().arg("--exec-path"), &[], 32768, Transport::Local)
+            .await?;
+        ensure!(output.status.success(), "{FAILED}");
+        let exec = Path::new(
+            std::str::from_utf8(&output.stdout)
+                .context(FAILED)?
+                .trim_end(),
+        );
+        if exec.is_absolute()
+            && exec.ends_with("libexec/git-core")
+            && let Some(root) = exec.ancestors().nth(3)
+        {
+            let bundled = root.join("usr/bin/ssh.exe");
+            if bundled.is_file() {
+                let binary = bundled.to_str().context(FAILED)?.replace('\\', "/");
+                return Ok(format!("{}{rest}", quote(&binary)));
+            }
+        }
+        Ok(base)
+    }
+
     async fn ssh_endpoint(&self, ssh: &str) -> Result<String> {
         let (destination, port) = if self.remote.starts_with("ssh://") {
             let url = url::Url::parse(&self.remote).context(URL_ERROR)?;
@@ -1492,7 +1523,10 @@ impl Git {
                 .args(&args[1..]);
             (action, path.to_str().context(INVALID)?.to_owned())
         } else {
-            let ssh = ssh_command(&self.ssh_base().await?, &helper_path, self.quiet)?;
+            let base = self.ssh_base().await?;
+            #[cfg(windows)]
+            let base = self.windows_ssh(base).await?;
+            let ssh = ssh_command(&base, &helper_path, self.quiet)?;
             let target = self.ssh_endpoint(&ssh).await?;
             cmd.env("GIT_ALLOW_PROTOCOL", "ssh")
                 .env("GIT_SSH_VARIANT", "ssh")
@@ -1920,7 +1954,10 @@ mod tests {
             b"Host alias.test\n  HostName target.example.test\nMatch user git\n  Port 2222\n",
         )?;
         let file = quote(&config.to_str().context(FAILED)?.replace('\\', "/"));
-        let ssh = ssh_command(&format!("ssh -F {file}"), "bin with spaces/sitrepd", true)?;
+        let base = format!("ssh -F {file}");
+        #[cfg(windows)]
+        let base = git.windows_ssh(base).await?;
+        let ssh = ssh_command(&base, "bin with spaces/sitrepd", true)?;
         assert_eq!(git.ssh_endpoint(&ssh).await?, "target.example.test:2222");
         git.remote = "ssh://git@alias.test:2223/vault.git".into();
         assert_eq!(git.ssh_endpoint(&ssh).await?, "target.example.test:2223");

@@ -497,6 +497,7 @@ describe('sync', { concurrency: 4 }, () => {
       await assert.rejects(p.cli('sync', mode, ...args));
     }
     await p.fails(['init', '--vault', p.vault, '--remote', f.remote], 'GIT_UNAVAILABLE', badPath);
+    assert.ok(!existsSync(p.dataDir) && !existsSync(p.vault));
     if (!windows) {
       const git = join(badPath.PATH, 'git');
       writeFileSync(git, '#!/bin/sh\necho git version 2.29.9\n', { mode: 0o700 });
@@ -529,7 +530,17 @@ describe('sync', { concurrency: 4 }, () => {
     assert.match(JSON.parse(owner).owner_proof, /^[0-9a-f]{64}$/);
     const orphan = 'a'.repeat(32);
     dir(join(a.vault, 'generations', orphan));
-    await b.fails(['init', '--vault', a.vault, '--remote', f.remote], 'VAULT_ALREADY_BOUND');
+    const occupied = dir(join(f.root, 'occupied'));
+    write(join(occupied, 'unrelated'), 'keep');
+    const mode = statSync(occupied).mode;
+    for (const flags of [['--dry-run'], []]) {
+      await b.fails(['init', '--vault', a.vault, '--remote', f.remote, ...flags], 'VAULT_ALREADY_BOUND');
+      await b.fails(['init', '--vault', occupied, '--remote', f.remote, ...flags], 'UNSAFE_PATH');
+      assert.deepEqual(readdirSync(occupied), ['unrelated']);
+      assert.equal(read(join(occupied, 'unrelated')), 'keep');
+      assert.equal(statSync(occupied).mode, mode);
+      assert.ok(!existsSync(b.dataDir));
+    }
     if (windows) {
       cpSync(a.dataDir, c.dataDir, { recursive: true });
     } else {
@@ -1392,6 +1403,18 @@ describe('sync', { concurrency: 4 }, () => {
     assert.match(banners[0], /^SSH-2\.0-OpenSSH/);
     const home = dir(join(f.root, 'home with spaces'));
     write(join(home, 'ssh-config'), read(config));
+    if (windows) {
+      const root = join(f.git(['--exec-path']).trim(), '..', '..', '..');
+      if (existsSync(join(root, 'cmd', 'git.exe')) && existsSync(join(root, 'usr', 'bin', 'ssh.exe'))) {
+        write(join(dir(join(home, '.ssh')), 'config'), read(config));
+        const before = banners.length;
+        await p.fails(['pull'], 'REMOTE_FETCH_FAILED', {
+          PATH: join(root, 'cmd'), HOME: home, USERPROFILE: f.root, ProgramData: f.root,
+        });
+        assert.equal(banners.length, before + 1);
+        assert.match(banners.at(-1), /^SSH-2\.0-OpenSSH/);
+      }
+    }
     f.config('core.sshCommand', 'ssh -F ~/ssh-config');
     for (const command of ['ssh -F ~/ssh-config', 'ssh -F ~/ssh-config -o IdentityFile=~/.ssh/id_ed25519', '']) {
       const before = banners.length;
