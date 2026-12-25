@@ -479,6 +479,8 @@ impl Pairs {
         let valid =
             |s: &str, prefix: &str| s.strip_prefix(prefix).is_some_and(|id| auth::hex(id, 32));
         let p = &row.canonical_payload;
+        // Ordinary tasks may omit the project. Store::rollover explicitly
+        // returns PROJECT_REQUIRED for that source before writing either half.
         let project = project
             .filter(|p| crate::security::privacy::valid_project(p))
             .ok_or_else(invalid)?;
@@ -565,6 +567,33 @@ mod tests {
             &expected,
             rows.iter().map(|r| Ok(Cow::Borrowed(r))),
         )
+    }
+
+    #[test]
+    fn ordinary_projectless_history_is_valid_but_cannot_roll_over() -> anyhow::Result<()> {
+        let (_temp, mut store, binding) = fixture()?;
+        let mut start = origin();
+        start
+            .canonical_payload
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("project");
+        append(&mut store, &binding, &[start], 0)?;
+        let request = protocol::Rollover::parse(&json!({
+            "v":1,"request_id":"req","task_id":"source","base_version":1,
+            "actor":"codex","summary":"Done","evidence":"Tests passed",
+            "goal":"Continue","next":"Check"
+        }))?;
+        let local = store.rollover(&binding.dir, &binding.database_id, &request, None);
+        assert_eq!(local.unwrap_err().code, "PROJECT_REQUIRED");
+        let before = store.sync_index(&binding)?;
+        for name in [None, Some("History")] {
+            let (left, right) = request.events(name, None);
+            let pair = [row(left, 10), row(right, 10)];
+            assert!(append(&mut store, &binding, &pair, 1).is_err());
+            assert_eq!(store.sync_index(&binding)?, before);
+        }
+        Ok(())
     }
 
     #[test]

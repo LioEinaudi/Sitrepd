@@ -886,6 +886,57 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_removes_readonly_packs_and_preserves_both_pinned_generations() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let data = root.join("data");
+        let mut cfg = Config {
+            owner_id: "1".repeat(32),
+            vault_dir: root.join("vault"),
+            branch: "main".into(),
+            remote_url: "git@example.org:team/vault".into(),
+            ..Default::default()
+        };
+        auth::prepare_dir(&data)?;
+        auth::prepare_dir(&cfg.vault_dir)?;
+        let vault = Vault::lock(&data, &cfg, true)?;
+        let active = vault.candidate()?;
+        let target = vault.candidate()?;
+        let stale = vault.candidate()?;
+        cfg.active_generation = Some(active.clone());
+        cfg.last_verified_commit = Some("1".repeat(40));
+        cfg.manifest_digest = Some("2".repeat(64));
+        vault.checkpoint(&cfg)?;
+        vault.save_intent(&Intent {
+            database_id: "3".repeat(32),
+            target_gen: target.clone(),
+            target_commit: "4".repeat(40),
+            manifest_digest: "5".repeat(64),
+            components: vec![],
+            reanchor: false,
+            previous: None,
+        })?;
+        let pack =
+            |id: &str| -> Result<PathBuf> { Ok(vault.path(id)?.join("objects/pack/history.pack")) };
+        for id in [&active, &target, &stale] {
+            let file = pack(id)?;
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(&file, id)?;
+            let mut perms = file.metadata()?.permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&file, perms)?;
+            assert!(file.metadata()?.permissions().readonly());
+        }
+        vault.clean()?;
+        assert!(!vault.path(&stale)?.try_exists()?);
+        for id in [&active, &target] {
+            assert_eq!(&fs::read_to_string(pack(id)?)?, id);
+            assert!(pack(id)?.metadata()?.permissions().readonly());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_explicit_authenticated_transports() {
         for url in [
             "ssh://git@host:2222/team/sync",
