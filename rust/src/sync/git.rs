@@ -72,8 +72,8 @@ const SETTINGS: &[&str] = &[
     "push.gpgSign=false",
 ];
 
-fn command(dir: &Path, hooks: &Path, quiet: bool) -> Command {
-    let mut cmd = Command::new("git");
+fn subprocess(program: &str, dir: &Path, quiet: bool) -> Command {
+    let mut cmd = Command::new(program);
     cmd.current_dir(dir);
     for key in [
         "GIT_DIR",
@@ -112,9 +112,21 @@ fn command(dir: &Path, hooks: &Path, quiet: bool) -> Command {
             cmd.env_remove(key);
         }
     }
+    cmd.env("LC_ALL", "C");
+    if quiet {
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS", "");
+    }
+    cmd
+}
+
+fn command(dir: &Path, hooks: &Path, quiet: bool) -> Command {
+    let mut cmd = subprocess("git", dir, quiet);
     cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .env("LC_ALL", "C")
         .env("GIT_AUTHOR_NAME", "sitrepd")
         .env("GIT_AUTHOR_EMAIL", "sitrepd@localhost")
         .env("GIT_COMMITTER_NAME", "sitrepd")
@@ -125,12 +137,7 @@ fn command(dir: &Path, hooks: &Path, quiet: bool) -> Command {
     cmd.arg("-c")
         .arg(format!("core.hooksPath={}", hooks.display()));
     if quiet {
-        cmd.env("GIT_TERMINAL_PROMPT", "0")
-            .env("GCM_INTERACTIVE", "never")
-            .env("SSH_ASKPASS_REQUIRE", "never")
-            .env("GIT_ASKPASS", "")
-            .env("SSH_ASKPASS", "")
-            .args(["-c", "core.askPass="]);
+        cmd.args(["-c", "core.askPass="]);
     }
     cmd
 }
@@ -816,32 +823,46 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+// Decode literal Git shell words for the configuration-only OpenSSH probe.
+// Never evaluate shell substitutions or an additional command to resolve a host.
+fn ssh_word(input: &str) -> Result<(String, &str)> {
+    let mut word = String::new();
+    let mut delimiter = None;
+    let mut chars = input.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            ' ' | '\t' if delimiter.is_none() => return Ok((word, &input[i..])),
+            '\r' | '\n' | '\0' => bail!(FAILED),
+            _ if delimiter == Some(ch) => delimiter = None,
+            '\'' | '"' if delimiter.is_none() => delimiter = Some(ch),
+            '\\' if delimiter != Some('\'') => {
+                let (_, next) = chars.next().context(FAILED)?;
+                ensure!(!next.is_control(), "{FAILED}");
+                if delimiter == Some('"') && !matches!(next, '\\' | '"' | '$' | '`') {
+                    word.push('\\');
+                }
+                word.push(next);
+            }
+            '$' | '`' if delimiter != Some('\'') => bail!(FAILED),
+            ';' | '&' | '|' | '(' | ')' | '<' | '>' | '*' | '?' | '[' | '~' | '#'
+                if delimiter.is_none() =>
+            {
+                bail!(FAILED)
+            }
+            _ => word.push(ch),
+        }
+    }
+    ensure!(delimiter.is_none(), "{FAILED}");
+    Ok((word, ""))
+}
+
 fn ssh_command(base: &str, helper_path: &str, quiet: bool) -> Result<String> {
     // Keep a trusted SSH wrapper's executable but place our options *before*
     // any user-provided options. OpenSSH takes the first value of each key.
     let base = base.trim();
-    let mut delimiter = None;
-    let mut escaped = false;
-    let mut boundary = base.len();
-    for (i, ch) in base.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' && delimiter != Some('\'') {
-            escaped = true;
-        } else if delimiter == Some(ch) {
-            delimiter = None;
-        } else if delimiter.is_none() {
-            if ch.is_whitespace() {
-                boundary = i;
-                break;
-            }
-            if matches!(ch, '\'' | '"') {
-                delimiter = Some(ch);
-            }
-        }
-    }
-    ensure!(delimiter.is_none() && boundary > 0 && !escaped, "{FAILED}");
-    let (program, rest) = base.split_at(boundary);
+    let (exe, rest) = ssh_word(base)?;
+    ensure!(!exe.is_empty(), "{FAILED}");
+    let program = &base[..base.len() - rest.len()];
     // Git parses the outer -o argument using sh. The inner executable
     // path must also work when native Windows OpenSSH starts the proxy.
     ensure!(
@@ -862,6 +883,45 @@ fn ssh_command(base: &str, helper_path: &str, quiet: bool) -> Result<String> {
     Ok(format!(
         "{program} -o ControlMaster=no -o ControlPath=none -o {proxy}{batch}{rest}"
     ))
+}
+
+fn ssh_target(host: &str, port: u16) -> Result<String> {
+    let name = !host.is_empty()
+        && !host.starts_with(['-', '.'])
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c));
+    ensure!(
+        port != 0 && host.len() <= 255 && (name || host.parse::<std::net::Ipv6Addr>().is_ok()),
+        "{URL_ERROR}"
+    );
+    Ok(authority(host, port))
+}
+
+fn configured_target(output: &[u8]) -> Result<String> {
+    let mut host = None;
+    let mut port = None;
+    for line in std::str::from_utf8(output).context(URL_ERROR)?.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        match fields.next() {
+            Some("hostname") => {
+                ensure!(host.is_none(), "{URL_ERROR}");
+                host = Some(fields.next().context(URL_ERROR)?);
+            }
+            Some("port") => {
+                let value = fields.next().context(URL_ERROR)?;
+                ensure!(
+                    port.is_none() && value.bytes().all(|c| c.is_ascii_digit()),
+                    "{URL_ERROR}"
+                );
+                port = Some(value.parse().context(URL_ERROR)?);
+            }
+            _ => continue,
+        }
+        ensure!(fields.next().is_none(), "{URL_ERROR}");
+    }
+    ssh_target(host.context(URL_ERROR)?, port.context(URL_ERROR)?)
 }
 
 fn private_temp() -> Result<tempfile::TempDir> {
@@ -1269,6 +1329,56 @@ impl Git {
             .unwrap_or_else(|_| "ssh".into()))
     }
 
+    async fn ssh_endpoint(&self, ssh: &str) -> Result<String> {
+        let (destination, port) = if self.remote.starts_with("ssh://") {
+            let url = url::Url::parse(&self.remote).context(URL_ERROR)?;
+            let host = url.host_str().context(URL_ERROR)?.trim_matches(['[', ']']);
+            let destination = if url.username().is_empty() {
+                host.to_owned()
+            } else {
+                format!("{}@{host}", url.username())
+            };
+            (destination, url.port())
+        } else {
+            (
+                self.remote.split_once(':').context(URL_ERROR)?.0.to_owned(),
+                None,
+            )
+        };
+        let host = destination.rsplit('@').next().context(URL_ERROR)?;
+        let literal = ssh_target(host, port.unwrap_or(22))?;
+        let (program, mut rest) = ssh_word(ssh)?;
+        let name = Path::new(&program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context(FAILED)?;
+        if !name.eq_ignore_ascii_case("ssh") && !name.eq_ignore_ascii_case("ssh.exe") {
+            // A custom wrapper need not implement -G. It may only connect
+            // to the literal endpoint already validated in the remote URL.
+            return Ok(literal);
+        }
+
+        // ProxyCommand receives %h and %p after HostName, Port and Match
+        // processing. Resolve those with the same options and destination
+        // as Git, without opening an SSH connection or issuing a permit.
+        let mut probe = subprocess(&program, &self.dir, self.quiet);
+        probe.arg("-G");
+        while !rest.is_empty() {
+            let (arg, tail) = ssh_word(rest.trim_start_matches([' ', '\t']))?;
+            probe.arg(arg);
+            rest = tail;
+        }
+        if let Some(port) = port {
+            probe.arg("-p").arg(port.to_string());
+        }
+        probe.arg(destination);
+        let result = self
+            .run(&mut probe, &[], 128 * 1024, Transport::Local)
+            .await?;
+        ensure!(result.status.success(), "{FAILED}");
+        configured_target(&result.stdout)
+    }
+
     async fn network(&self, args: &[&str]) -> Result<Output> {
         self.destinations().await?;
         // DNS, socket shutdown and proxy parsing errors can contain hostnames
@@ -1304,19 +1414,11 @@ impl Git {
                 .args(&args[1..]);
             (action, path.to_str().context(INVALID)?.to_owned())
         } else {
-            let target = if self.remote.starts_with("ssh://") {
-                let url = url::Url::parse(&self.remote)?;
-                authority(url.host_str().context(URL_ERROR)?, url.port().unwrap_or(22))
-            } else {
-                let host = self.remote.split_once(':').context(URL_ERROR)?.0;
-                authority(host.rsplit('@').next().context(URL_ERROR)?, 22)
-            };
+            let ssh = ssh_command(&self.ssh_base().await?, &helper_path, self.quiet)?;
+            let target = self.ssh_endpoint(&ssh).await?;
             cmd.env("GIT_ALLOW_PROTOCOL", "ssh")
                 .env("GIT_SSH_VARIANT", "ssh")
-                .env(
-                    "GIT_SSH_COMMAND",
-                    ssh_command(&self.ssh_base().await?, &helper_path, self.quiet)?,
-                )
+                .env("GIT_SSH_COMMAND", ssh)
                 .args(args);
             (TCP, target)
         };
@@ -1727,6 +1829,53 @@ mod tests {
         assert!(check_version(b"git version 2.30.0.windows.1\n").is_ok());
         assert!(check_version(b"git version 2.29.99\n").is_err());
         assert!(check_version(b"other app 3.0.0\n").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssh_permit_uses_configured_hostname_user_and_port() -> Result<()> {
+        let dir = private_temp()?;
+        let mut git = Git::new(dir.path(), "git@alias.test:vault.git", "main", true).await?;
+        let config = dir.path().join("ssh config");
+        auth::write_private(
+            &config,
+            b"Host alias.test\n  HostName target.example.test\nMatch user git\n  Port 2222\n",
+        )?;
+        let file = quote(&config.to_str().context(FAILED)?.replace('\\', "/"));
+        let ssh = ssh_command(&format!("ssh -F {file}"), "bin with spaces/sitrepd", true)?;
+        assert_eq!(git.ssh_endpoint(&ssh).await?, "target.example.test:2222");
+        git.remote = "ssh://git@alias.test:2223/vault.git".into();
+        assert_eq!(git.ssh_endpoint(&ssh).await?, "target.example.test:2223");
+        git.remote = "ssh://other@alias.test/vault.git".into();
+        assert_eq!(git.ssh_endpoint(&ssh).await?, "target.example.test:22");
+        let wrapper = ssh_command("'bin with spaces/custom-wrapper'", "sitrepd", true)?;
+        assert_eq!(git.ssh_endpoint(&wrapper).await?, "alias.test:22");
+        Ok(())
+    }
+
+    #[test]
+    fn ssh_permit_rejects_ambiguous_or_unsafe_configuration() -> Result<()> {
+        assert_eq!(
+            configured_target(b"hostname ::1\r\nport 22\r\n")?,
+            "[::1]:22"
+        );
+        for output in [
+            "hostname example.test\n",
+            "port 22\n",
+            "hostname example.test\nport 22\nport 2222\n",
+            "hostname a\nhostname b\nport 22\n",
+            "hostname a b\nport 22\n",
+            "hostname -oProxyCommand=other\nport 22\n",
+            "hostname host;true\nport 22\n",
+            "hostname a\nport 0\n",
+            "hostname a\nport 65536\n",
+            "hostname a\nport +22\n",
+        ] {
+            assert!(configured_target(output.as_bytes()).is_err());
+        }
+        assert!(ssh_word("$(command)").is_err());
+        assert!(ssh_word("'unterminated").is_err());
+        assert_eq!(ssh_word(&quote("one's config"))?.0, "one's config");
         Ok(())
     }
 

@@ -391,7 +391,16 @@ describe('sync', { concurrency: 4 }, () => {
     const stable = entries();
     await stage();
     a.close();
-    await delay(100);
+    // Disconnect cleanup runs on the server's connection task. Wait for
+    // both the upload slot and directory to settle under concurrent CI load.
+    for (let attempt = 0; attempt < 80; attempt++) {
+      await delay(25);
+      const probe = await second.begin(rows, {}, [200, 409, 503]);
+      if (probe.session) {
+        await second.call('import/abort', probe);
+        if (entries().every(name => stable.includes(name))) break;
+      }
+    }
     assert.deepEqual(entries(), stable);
     const old = await stage(second);
     second.close();
@@ -518,7 +527,16 @@ describe('sync', { concurrency: 4 }, () => {
     const orphan = 'a'.repeat(32);
     dir(join(a.vault, 'generations', orphan));
     await b.fails(['init', '--vault', a.vault, '--remote', f.remote], 'VAULT_ALREADY_BOUND');
-    cpSync(a.dataDir, c.dataDir, { recursive: true });
+    if (windows) {
+      cpSync(a.dataDir, c.dataDir, { recursive: true });
+    } else {
+      // Preserve private modes so the test reaches physical ownership checks.
+      execFileSync('cp', ['-Rp', a.dataDir, c.dataDir], f.options);
+      assert.equal(statSync(c.dataDir).mode & 0o7777, 0o700);
+      assert.equal(statSync(c.file('sync.json')).mode & 0o7777, 0o600);
+    }
+    assert.deepEqual(readFileSync(c.file('sync.json')), readFileSync(a.file('sync.json')));
+    assert.notEqual(statSync(c.dataDir, { bigint: true }).ino, statSync(a.dataDir, { bigint: true }).ino);
     for (const cmd of ['status', 'pull', 'push', 'run']) {
       await c.fails([cmd], 'VAULT_ALREADY_BOUND');
       assert.ok(a.generations().includes(orphan));
@@ -1295,6 +1313,35 @@ describe('sync', { concurrency: 4 }, () => {
     return { f, p, env, order, quiet, script, useMeter, connections: () => incoming,
       server: fn => { serve = fn; } };
   }
+
+  test('OpenSSH resolves the configured alias and port before the meter accepts a connection', async t => {
+    const f = fixture(t);
+    const p = await f.peer('alias');
+    const config = join(f.root, 'client settings');
+    const banners = [];
+    const port = await listen(t, tcpServer(socket => {
+      socket.setTimeout(5000, () => socket.destroy());
+      let banner = '';
+      socket.on('data', data => {
+        banner += data.toString();
+        if (!banner.includes('\n')) return;
+        banners.push(banner);
+        socket.pause();
+        // End at identification, before any credentials or host keys.
+        socket.end('Unavailable\r\n');
+      });
+    }));
+    write(config, 'Host vault-alias.invalid\n  HostName 127.0.0.1\n  Port ' + port + '\n  ConnectTimeout 5\n');
+    const env = { GIT_SSH_COMMAND: 'ssh -F ' + shell(config) };
+    // Native OpenSSH on Windows requires this even with an explicit -F.
+    if (windows) env.ProgramData = f.root;
+    await p.sync(['init', '--vault', p.vault, '--remote', 'git@vault-alias.invalid:team/private.git'], env);
+    assert.deepEqual(banners, []);
+    await p.fails(['pull'], 'REMOTE_FETCH_FAILED', env);
+    assert.equal(banners.length, 1);
+    assert.match(banners[0], /^SSH-2\.0-OpenSSH/);
+    assert.deepEqual(p.generations(), []);
+  });
 
   test('D2 SSH honors first-match options, enforces a meter receipt and cuts excess raw bytes', async t => {
     const { f, p, env, order, quiet, script, useMeter, connections, server } = await sshFixture(t);
