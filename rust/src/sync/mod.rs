@@ -318,11 +318,9 @@ async fn execute(argv: &[String], report: &mut Report) -> Result<bool> {
         report,
         explicit,
     };
-    let mut run = session.drive(cmd, residual).await;
+    let run = session.drive(cmd, residual).await;
     if run.is_ok() {
         session.report.config(&session.cfg);
-    } else if cmd == "run" && session.report.push_pending {
-        run = Err(anyhow::anyhow!(PUSH));
     }
     let cleanup = session.vault.clean();
     run?;
@@ -492,6 +490,7 @@ impl Session<'_> {
                 if cmd == "pull" || self.report.dry_run {
                     return Ok(());
                 }
+                self.report.push_pending = self.report.local_committed;
             }
             let result = async {
                 if cmd == "run" {
@@ -506,7 +505,6 @@ impl Session<'_> {
             .await;
             match result {
                 Err(e) if cmd == "run" && attempt == 0 && error_code(&e) == LEASE => {
-                    self.report.push_pending = self.report.local_committed;
                     self.vault.clean()?;
                     snapshot = Snapshot::capture(&mut self.source, &self.vault).await?;
                     ensure!(
@@ -515,16 +513,16 @@ impl Session<'_> {
                     );
                     continue;
                 }
-                Err(_) if cmd == "run" && self.report.local_committed => {
-                    self.report.push_pending = true;
+                Err(e)
+                    if self.report.push_pending
+                        && matches!(
+                            error_code(&e),
+                            LEASE | PUSH | "REMOTE_FETCH_FAILED" | "GIT_TIMEOUT" | "GIT_FAILED"
+                        ) =>
+                {
                     bail!(PUSH)
                 }
-                other => {
-                    if other.is_ok() {
-                        self.report.push_pending = false;
-                    }
-                    return other;
-                }
+                other => return other,
             }
         }
         bail!(LEASE)
@@ -559,6 +557,9 @@ impl Session<'_> {
         if self.report.dry_run {
             return Ok(());
         }
+        if push && plan.pending_export == 0 {
+            self.report.push_pending = false;
+        }
         if push && plan.pending_export > 0 {
             let mut additions = Files::new();
             if parent.is_none() {
@@ -582,8 +583,11 @@ impl Session<'_> {
             self.outbox()?;
             snap.verify(&mut self.source, &self.vault).await?;
             git.push(parent.as_deref()).await?;
+            // A later local checkpoint failure must not suggest republishing.
+            self.report.push_pending = false;
             self.report.exported += plan.pending_export;
             self.report.pending_export = 0;
+            pause(&self.vault, "AfterPush", attempt)?;
             self.anchor(snap, &plan, Some((&candidate, &oid, &target)))?;
         } else if !push && plan.pending_import > 0 {
             let generation = if reuse {

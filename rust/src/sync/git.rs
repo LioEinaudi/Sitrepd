@@ -418,22 +418,38 @@ impl Transport<'_> {
         else {
             return run.await;
         };
-        let receipt = permit.receipt(listener);
-        tokio::pin!(run, receipt);
-        let (output, bytes) = tokio::select! {
-            verified = &mut receipt => {
-                let bytes = verified.ok();
-                ensure!(bytes.is_none_or(|n| n <= permit.limit), "{BUDGET}");
-                (run.await?, bytes)
-            }
+        let handshake = permit.authenticate(listener);
+        tokio::pin!(run, handshake);
+        // A wrapper that skipped the meter has no authenticated socket.
+        // Only allow a short grace period to establish that socket.
+        let (output, socket) = tokio::select! {
+            stream = &mut handshake => (None, stream.ok()),
             result = &mut run => {
                 let output = result?;
-                let bytes = time::timeout(Duration::from_millis(250), receipt).await.ok().and_then(Result::ok);
-                (output, bytes)
+                let stream = time::timeout(Duration::from_millis(250), handshake).await.ok().and_then(Result::ok);
+                (Some(output), stream)
             }
         };
-        if let Some(n) = bytes.filter(|n| *n > 0) {
-            charge(left, n)?;
+        // Once authenticated the helper may still be draining the remote
+        // TCP connection. Both futures share execute's network deadline.
+        let finish = async {
+            match output {
+                Some(output) => Ok(output),
+                None => run.await,
+            }
+        };
+        let verify = async {
+            let Some(socket) = socket else {
+                return Ok(false);
+            };
+            let Ok(bytes) = permit.receipt(socket).await else {
+                return Ok(false);
+            };
+            charge(left, bytes)?;
+            Ok(bytes > 0)
+        };
+        let (output, verified) = tokio::try_join!(finish, verify)?;
+        if verified {
             return Ok(output);
         }
         // A failed connection can legitimately receive no bytes. Neither an
@@ -456,7 +472,7 @@ impl Permit {
         )
     }
 
-    async fn receipt(&self, listener: TcpListener) -> Result<u64> {
+    async fn authenticate(&self, listener: TcpListener) -> Result<TcpStream> {
         let (mut stream, _) = listener.accept().await?;
         drop(listener);
         let mut sig = [0; 64];
@@ -466,6 +482,11 @@ impl Permit {
             "{FAILED}"
         );
         stream.write_all(self.mac("authorized").as_bytes()).await?;
+        Ok(stream)
+    }
+
+    async fn receipt(&self, mut stream: TcpStream) -> Result<u64> {
+        let mut sig = [0; 64];
         let bytes = stream.read_u64().await?;
         stream.read_exact(&mut sig).await?;
         ensure!(
@@ -587,6 +608,67 @@ fn authority(host: &str, port: u16) -> String {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
+    }
+}
+
+// NO_PROXY only selects the tunnel's upstream. Git itself must always
+// connect to the loopback meter, even when the destination is excluded.
+fn environment_proxy(remote: &url::Url, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    use std::net::IpAddr;
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| get(key).filter(|value| !value.is_empty()))
+    };
+    let host = remote
+        .host_str()?
+        .trim_end_matches('.')
+        .trim_matches(['[', ']']);
+    let excluded = first(&["no_proxy", "NO_PROXY"]).unwrap_or_default();
+    let matches = excluded.split(',').map(str::trim).any(|rule| {
+        let name = match rule.rsplit_once(':') {
+            Some((name, port)) if !name.contains(':') || name.ends_with(']') => {
+                if port.parse::<u16>().ok() != remote.port_or_known_default() {
+                    return false;
+                }
+                name
+            }
+            _ => rule,
+        };
+        if name == "*" {
+            return true;
+        }
+        if let Ok(address) = host.parse::<IpAddr>() {
+            return name.trim_matches(['[', ']']).parse::<IpAddr>().ok() == Some(address);
+        }
+        let suffix = name
+            .strip_prefix("*.")
+            .unwrap_or(name)
+            .trim_matches('.')
+            .to_ascii_lowercase();
+        !suffix.is_empty()
+            && host
+                .strip_suffix(suffix.as_str())
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+    });
+    if matches {
+        None
+    } else {
+        first(&["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"])
+    }
+}
+
+fn clear_proxy_environment(cmd: &mut Command) {
+    for key in [
+        "NO_PROXY",
+        "no_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        cmd.env_remove(key);
     }
 }
 
@@ -760,6 +842,21 @@ fn ssh_command(base: &str, helper_path: &str, quiet: bool) -> Result<String> {
     }
     ensure!(delimiter.is_none() && boundary > 0 && !escaped, "{FAILED}");
     let (program, rest) = base.split_at(boundary);
+    // Git parses the outer -o argument using sh. The inner executable
+    // path must also work when native Windows OpenSSH starts the proxy.
+    ensure!(
+        !helper_path.contains('%') && !helper_path.chars().any(char::is_control),
+        "{FAILED}"
+    );
+    let helper_path = if cfg!(windows) {
+        ensure!(
+            !helper_path.contains(['"', '$', '`', '!', '^', '&', '|', '<', '>']),
+            "{FAILED}"
+        );
+        format!("\"{helper_path}\"")
+    } else {
+        quote(helper_path)
+    };
     let proxy = quote(&format!("ProxyCommand={helper_path} sync {TCP} %h %p"));
     let batch = if quiet { " -o BatchMode=yes" } else { "" };
     Ok(format!(
@@ -1016,10 +1113,12 @@ impl Git {
             env::var("SITREPD_TEST_LOCAL_REMOTE").as_deref() == Ok("1"),
             "{URL_ERROR}"
         );
-        let identity = config::dir_identity(&path)?;
-        for dir in path.ancestors() {
-            workspace::directory_component(dir, &path)?.context(INVALID)?;
+        for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            workspace::directory_component(dir, &path)
+                .context("UNSAFE_PATH")?
+                .context(FETCH)?;
         }
+        let identity = config::dir_identity(&path)?;
         // Also reject redirects within the test bare repo, including refs
         // and object fanout directories used by upload-pack/receive-pack.
         disk(&path, true, u64::MAX)?;
@@ -1108,7 +1207,7 @@ impl Git {
         ))
     }
 
-    async fn upstream(&self) -> Result<Option<String>> {
+    async fn upstream(&self, url: &url::Url) -> Result<Option<String>> {
         let mut proxy = self.setting(&["--get", "remote.origin.proxy"]).await?;
         if proxy.is_none() {
             proxy = self
@@ -1116,9 +1215,7 @@ impl Git {
                 .await?;
         }
         if proxy.is_none() {
-            proxy = ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
-                .into_iter()
-                .find_map(|key| env::var(key).ok());
+            proxy = environment_proxy(url, |key| env::var(key).ok());
         }
         Ok(proxy.filter(|s| !s.is_empty()))
     }
@@ -1128,18 +1225,7 @@ impl Git {
         let origin = url.origin().ascii_serialization();
         let local = format!("http://{}", listener.local_addr()?);
         let mut cmd = self.repo()?;
-        for key in [
-            "NO_PROXY",
-            "no_proxy",
-            "HTTP_PROXY",
-            "http_proxy",
-            "HTTPS_PROXY",
-            "https_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-        ] {
-            cmd.env_remove(key);
-        }
+        clear_proxy_environment(&mut cmd);
         for key in [
             "remote.origin.proxy",
             "http.proxy",
@@ -1156,7 +1242,7 @@ impl Git {
                 url.port().unwrap_or(443),
             ),
             left: self.left.clone(),
-            proxy: self.upstream().await?,
+            proxy: self.upstream(&url).await?,
         });
         let start = self.left.load(Ordering::Acquire);
         let result = tokio::select! {
@@ -1203,8 +1289,9 @@ impl Git {
         }
         let mut cmd = self.repo()?;
         let exe = env::current_exe()?;
-        let helper_path = quote(&exe.to_str().context(FAILED)?.replace('\\', "/"));
+        let helper_path = exe.to_str().context(FAILED)?.replace('\\', "/");
         let (action, target) = if let Some(path) = config::local_remote(&self.remote) {
+            let helper_path = quote(&helper_path);
             let (action, option) = if args.first() == Some(&"push") {
                 (RECEIVE, "--receive-pack")
             } else {
@@ -1627,7 +1714,7 @@ mod tests {
         assert!(args.contains(&"protocol.file.allow=never"));
         let ssh = ssh_command(
             "'path with spaces/ssh' -o ControlMaster=auto -J other",
-            "'bin/sitrepd'",
+            "bin/sitrepd",
             true,
         )?;
         assert!(
@@ -1636,9 +1723,59 @@ mod tests {
         assert!(ssh.find("ProxyCommand=").unwrap() < ssh.find("-J other").unwrap());
         assert!(ssh.contains("--internal-tcp-meter %h %p") && ssh.contains("BatchMode=yes"));
         assert!(!ssh.contains("ProxyJump=none"));
+        assert!(ssh_command("ssh", "/bin/%h/sitrepd", true).is_err());
         assert!(check_version(b"git version 2.30.0.windows.1\n").is_ok());
         assert!(check_version(b"git version 2.29.99\n").is_err());
         assert!(check_version(b"other app 3.0.0\n").is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_ssh_proxy_preserves_windows_executable_boundaries() -> Result<()> {
+        let ssh = ssh_command("ssh.exe", "C:/Program Files/sitrepd.exe", true)?;
+        assert!(ssh.contains(
+            r#"-o 'ProxyCommand="C:/Program Files/sitrepd.exe" sync --internal-tcp-meter %h %p'"#
+        ));
+        for unsafe_char in ['"', '$', '`', '!', '^', '&', '|', '<', '>', '%', '\n'] {
+            let path = format!("C:/bin{unsafe_char}/sitrepd.exe");
+            assert!(ssh_command("ssh.exe", &path, true).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_proxy_selects_only_the_https_upstream() -> Result<()> {
+        for (target, rules, direct) in [
+            ("git.example.org", "*", true),
+            ("git.example.org", "other.test, GIT.Example.org", true),
+            ("git.example.org", ".example.org:443", true),
+            ("git.example.org:8443", "*.example.org:8443", true),
+            ("git.example.org:8443", "example.org:443", false),
+            ("git.example.org", "ample.org", false),
+            ("192.0.2.1", "192.0.2.1", true),
+            ("192.0.2.1", "0.2.1", false),
+            ("[::1]:8443", "[::1]:8443", true),
+            ("[::1]", "::1", true),
+            ("[::1]", "[::2]", false),
+        ] {
+            let url = url::Url::parse(&format!("https://{target}/vault"))?;
+            let selected = environment_proxy(&url, |key| match key {
+                "NO_PROXY" => Some(rules.into()),
+                "HTTPS_PROXY" => Some("http://proxy.invalid".into()),
+                _ => None,
+            });
+            assert_eq!(
+                selected.as_deref(),
+                (!direct).then_some("http://proxy.invalid"),
+                "{target} {rules}"
+            );
+        }
+        let mut cmd = Command::new("git");
+        cmd.env("NO_PROXY", "*")
+            .env("https_proxy", "http://proxy.invalid");
+        clear_proxy_environment(&mut cmd);
+        assert!(cmd.as_std().get_envs().all(|(_, value)| value.is_none()));
         Ok(())
     }
 
@@ -1819,7 +1956,11 @@ mod tests {
                 left: &left,
                 failure,
             };
+            let authenticated = tokio::sync::Notify::new();
             let exit = async {
+                if bytes > 0 {
+                    authenticated.notified().await;
+                }
                 Ok(Output {
                     status: std::process::ExitStatus::from_raw(if success { 0 } else { 1 }),
                     stdout: Vec::new(),
@@ -1832,7 +1973,12 @@ mod tests {
                 let mut ack = [0; 64];
                 socket.read_exact(&mut ack).await?;
                 assert_eq!(ack.as_slice(), authorized.as_bytes());
-                time::sleep(Duration::from_millis(20)).await;
+                authenticated.notify_one();
+                // A WAN round trip can delay the final FIN well past the
+                // grace period for a wrapper that never started the helper.
+                if bytes > 0 {
+                    time::sleep(Duration::from_millis(400)).await;
+                }
                 socket.write_u64(bytes).await?;
                 socket.write_all(signature.as_bytes()).await?;
                 Ok::<_, anyhow::Error>(())
@@ -1840,6 +1986,7 @@ mod tests {
             let (result, sent) = tokio::join!(transport.complete(exit), send);
             sent?;
             assert_eq!(result.err().map(|e| e.to_string()).as_deref(), expected);
+            assert_eq!(left.load(Ordering::Acquire), if bytes == 1 { 0 } else { 1 });
         }
         Ok(())
     }

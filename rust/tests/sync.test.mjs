@@ -351,14 +351,17 @@ describe('sync', { concurrency: 4 }, () => {
     await a.begin(rows, { events: 65_537 }, [400, 413]);
     await a.begin(rows, { database_id: '0'.repeat(64) }, [400, 409]);
     await a.begin(rows, { instance: '00000000-0000-0000-0000-000000000001' }, [400, 409]);
+    const entries = () => readdirSync(p.dataDir).sort();
+    const initial = entries();
     const pending = await a.begin(rows, {}, 200, 32_768);
     const second = await admin(t, p);
     await second.begin(rows, {}, [409, 503]);
     await a.call('import/abort', pending);
-    const stage = async () => {
-      const { session } = await a.begin(rows);
-      await a.call('import/chunk', { session, expected: [['upload', 0]] });
-      await a.call('import/chunk', { session, records: rows });
+    assert.deepEqual(entries(), initial);
+    const stage = async (connection = a) => {
+      const { session } = await connection.begin(rows);
+      await connection.call('import/chunk', { session, expected: [['upload', 0]] });
+      await connection.call('import/chunk', { session, records: rows });
       return { session };
     };
     const stalePolicy = await stage();
@@ -385,17 +388,21 @@ describe('sync', { concurrency: 4 }, () => {
     assert.deepEqual((await a.call(slice + '1')).records, page.records);
     await p.policy(project, { allow_detail: true });
     assert.notEqual((await a.index()).policy_revision, anchor.policy_revision);
-    await a.begin(rows);
+    const stable = entries();
+    await stage();
     a.close();
     await delay(100);
-    const old = await second.begin(rows);
+    assert.deepEqual(entries(), stable);
+    const old = await stage(second);
     second.close();
     await p.stop();
     await p.start();
     const after = await admin(t, p);
     assert.notEqual((await after.index()).instance, anchor.instance);
+    assert.deepEqual(entries(), stable);
     await after.call('import/commit', old, [400, 404, 409]);
-    await after.call('import/abort', await after.begin(rows));
+    await after.call('import/abort', await stage(after));
+    assert.deepEqual(entries(), stable);
     assert.equal((await p.client.get('upload')).version, 3);
     await p.stop();
   });
@@ -512,7 +519,11 @@ describe('sync', { concurrency: 4 }, () => {
     dir(join(a.vault, 'generations', orphan));
     await b.fails(['init', '--vault', a.vault, '--remote', f.remote], 'VAULT_ALREADY_BOUND');
     cpSync(a.dataDir, c.dataDir, { recursive: true });
-    await c.fails(['status'], 'VAULT_ALREADY_BOUND');
+    for (const cmd of ['status', 'pull', 'push', 'run']) {
+      await c.fails([cmd], 'VAULT_ALREADY_BOUND');
+      assert.ok(a.generations().includes(orphan));
+      assert.deepEqual(a.seal(), seal);
+    }
     assert.ok(a.generations().includes(orphan));
     assert.deepEqual(a.seal(), seal);
     const alias = join(f.root, 'alias');
@@ -527,6 +538,22 @@ describe('sync', { concurrency: 4 }, () => {
     await b.fails(['init', '--vault', b.vault, '--remote', f.remote, '--workspace', b.dataDir], 'UNSAFE_PATH');
     assert.deepEqual(a.seal(), seal);
     assert.ok(a.generations().includes(orphan));
+  });
+
+  test('case aliases of absent directories are refused before either root is created', async t => {
+    const f = fixture(t);
+    const p = await f.peer('paths');
+    const other = join(f.root, 'PATHS-DATA');
+    if (existsSync(join(f.root, 'PATHS-WORK'))) {
+      for (const vault of [other, join(other, 'vault')]) {
+        for (const preview of [['--dry-run'], []]) {
+          await p.fails(['init', '--vault', vault, '--remote', f.remote, ...preview], 'UNSAFE_PATH');
+          assert.ok(!existsSync(vault) && !existsSync(p.dataDir));
+        }
+      }
+    }
+    await p.init();
+    assert.ok(p.state().owner_id);
   });
 
   test('offline store refuses another port and SQLite exclusive locks', async t => {
@@ -1029,6 +1056,40 @@ describe('sync', { concurrency: 4 }, () => {
     await p.stop();
   });
 
+  test('run preserves remote history errors on retry and local checkpoint errors after publication', async t => {
+    const f = fixture(t);
+    const p = await f.peer('partial');
+    await p.start();
+    await p.add('mine');
+    await p.init();
+    const original = f.seed(segment([record('theirs')]));
+    const retry = await p.pause(['run'], 'BeforePush:0');
+    const divergent = f.seed(segment([record('divergent')]));
+    const rejected = await retry(false, 1);
+    assert.equal(rejected.error, 'REMOTE_HISTORY_CHANGED');
+    assert.equal(rejected.local_committed, true);
+    assert.equal(rejected.push_pending, true);
+    assert.equal(f.head(), divergent);
+    f.commit([segment([record('further')])], original);
+    const published = await p.pause(['run'], 'AfterPush:0');
+    const config = p.file('sync.json');
+    const saved = p.file('saved-config');
+    renameSync(config, saved);
+    dir(config);
+    const failed = await published(false, 1);
+    assert.equal(failed.error, 'SYNC_CHECKPOINT_FAILED');
+    assert.equal(failed.local_committed, true);
+    assert.equal(failed.push_pending, false);
+    assert.equal(failed.exported, 1);
+    assert.ok(f.paths().some(path => path.includes(digest('mine'))));
+    rmSync(config, { recursive: true });
+    renameSync(saved, config);
+    const head = f.head();
+    assert.equal((await p.sync(['run'])).exported, 0);
+    assert.equal(f.head(), head);
+    await p.stop();
+  });
+
   test('single remote checks block extra push destinations, insteadOf and pushInsteadOf before transmission', async t => {
     const f = fixture(t);
     const p = await f.peer('urls');
@@ -1179,6 +1240,11 @@ describe('sync', { concurrency: 4 }, () => {
     assert.ok(authorized >= 2);
     assert.match(read(log), /:get\n/);
     assertQuiet(read(log));
+    const used = tunnels.length;
+    f.git(['config', '--global', '--unset-all', 'remote.origin.proxy']);
+    const excluded = { ...env, HTTPS_PROXY: 'http://' + host + ':' + proxyPort };
+    assert.equal((await p.sync(['pull'], excluded)).imported, 0);
+    assert.equal(tunnels.length, used);
     const before = p.seal();
     denied = true;
     await p.fails(['pull', '--non-interactive'], ['REMOTE_FETCH_FAILED', 'GIT_FAILED'], env);
@@ -1186,7 +1252,8 @@ describe('sync', { concurrency: 4 }, () => {
     assert.ok(!existsSync(asked));
     denied = false;
     oversized = true;
-    const limit = await p.fails(['pull'], undefined, env);
+    const limit = await p.fails(['pull'], undefined, excluded);
+    assert.equal(tunnels.length, used);
     assert.equal(limit.error, 'VAULT_BUDGET_EXCEEDED', 'meter stopped after sending ' + sent + ' bytes with ' + limit.error);
     assert.ok(sent >= 95 * MiB);
     assert.deepEqual(p.seal(), before);

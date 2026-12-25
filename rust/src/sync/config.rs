@@ -459,12 +459,31 @@ impl Vault {
         if matches!(mode, Locations::Create | Locations::Preview) {
             // A missing leaf can still have an existing parent reached by
             // an alias of another root. Check before creating either leaf.
+            let mut missing: Vec<(Identity, PathBuf)> = Vec::new();
             for path in &paths {
                 let mut parent = *path;
                 while !parent.try_exists()? {
                     parent = parent.parent().context(UNSAFE)?;
                 }
                 let ancestors = chain(parent)?;
+                if parent != *path {
+                    // Neither leaf has a handle yet. Compare missing components
+                    // relative to the nearest physical ancestor shared by both.
+                    let suffix = path.strip_prefix(parent)?;
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let suffix = PathBuf::from(suffix.to_str().context(UNSAFE)?.to_uppercase());
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let suffix = suffix.to_path_buf();
+                    for (base, prior) in &missing {
+                        if *base == ancestors[0] {
+                            ensure!(
+                                !suffix.starts_with(prior) && !prior.starts_with(&suffix),
+                                UNSAFE
+                            );
+                        }
+                    }
+                    missing.push((ancestors[0], suffix));
+                }
                 for other in &paths {
                     if path != other && other.try_exists()? {
                         ensure!(!ancestors.contains(&dir_identity(other)?), UNSAFE);
