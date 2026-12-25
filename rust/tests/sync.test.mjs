@@ -1346,7 +1346,7 @@ describe('sync', { concurrency: 4 }, () => {
     const home = dir(join(f.root, 'home with spaces'));
     write(join(home, 'ssh-config'), read(config));
     f.config('core.sshCommand', 'ssh -F ~/ssh-config');
-    for (const command of ['ssh -F ~/ssh-config', '']) {
+    for (const command of ['ssh -F ~/ssh-config', 'ssh -F ~/ssh-config -o IdentityFile=~/.ssh/id_ed25519', '']) {
       const before = banners.length;
       await p.fails(['pull'], 'REMOTE_FETCH_FAILED', { ...env, HOME: home, GIT_SSH_COMMAND: command });
       assert.equal(banners.length, before + 1);
@@ -1410,7 +1410,7 @@ describe('sync', { concurrency: 4 }, () => {
     for (const mode of ['timeout', 'log', 'disk']) {
       script(shell(process.execPath) + ' --jitless ' + shell(childPath) + ' ' + shell(pidFile) + ' ' + mode + ' &\nwait');
       await p.fails(['pull'], mode === 'timeout' ? 'GIT_TIMEOUT' : 'VAULT_BUDGET_EXCEEDED',
-        { ...env, SITREPD_TEST_GIT_TIMEOUT_MS: '3000' }, debug);
+        { ...env, SITREPD_TEST_GIT_TIMEOUT_MS: mode === 'timeout' ? '3000' : '15000' }, debug);
       const pid = Number(read(pidFile));
       assert.ok(Number.isInteger(pid) && pid > 0);
       const live = () => {

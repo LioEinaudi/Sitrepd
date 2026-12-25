@@ -868,7 +868,10 @@ fn ssh_word(input: &str) -> Result<(String, &str)> {
                 word.push(next);
             }
             '$' | '`' if delimiter != Some('\'') => bail!(FAILED),
-            ';' | '&' | '|' | '(' | ')' | '<' | '>' | '*' | '?' | '[' | '~' | '#'
+            // Only a word-initial tilde needs shell expansion. In an
+            // IdentityFile=~/... value it belongs to OpenSSH itself.
+            '~' if delimiter.is_none() && i == 0 => bail!(FAILED),
+            ';' | '&' | '|' | '(' | ')' | '<' | '>' | '*' | '?' | '[' | '#'
                 if delimiter.is_none() =>
             {
                 bail!(FAILED)
@@ -1958,6 +1961,14 @@ mod tests {
         assert!(ssh_options("-F ~user/config").is_err());
         assert!(ssh_options("-F ~/$(command)").is_err());
         assert_eq!(ssh_options("-F '~/.ssh/config'")?, " -F '~/.ssh/config'");
+        for value in [
+            "IdentityFile=~/.ssh/id_ed25519",
+            "UserKnownHostsFile=~/.ssh/known_hosts",
+        ] {
+            let option = format!(" -o {value}");
+            assert_eq!(ssh_options(&option)?, option);
+            assert!(ssh_command(&format!("ssh{option}"), "sitrepd", true)?.ends_with(&option));
+        }
         assert!(ssh_word("'unterminated").is_err());
         assert_eq!(ssh_word(&quote("one's config"))?.0, "one's config");
         Ok(())
