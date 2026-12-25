@@ -671,9 +671,21 @@ impl Vault {
             let path = self.path(name)?;
             let id = dir_identity(&path)?;
             auth::verify_dir(&path)?;
-            self.verify()?;
-            ensure!(dir_identity(&path)? == id, UNSAFE);
-            fs::remove_dir_all(path)?;
+            // A terminated Git descendant on Windows may briefly retain its
+            // current directory or a pack handle after the job has closed.
+            let mut retries = if cfg!(windows) { 20 } else { 0 };
+            loop {
+                self.verify()?;
+                ensure!(dir_identity(&path)? == id, UNSAFE);
+                let Err(e) = fs::remove_dir_all(&path) else {
+                    break;
+                };
+                if retries == 0 || !matches!(e.raw_os_error(), Some(5 | 32 | 33 | 145 | 303)) {
+                    return Err(e.into());
+                }
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
         }
         Ok(())
     }
@@ -963,7 +975,21 @@ mod tests {
             fs::set_permissions(&file, perms)?;
             assert!(file.metadata()?.permissions().readonly());
         }
+        #[cfg(windows)]
+        let release = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .open(pack(&stale)?)?;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                drop(held);
+            })
+        };
         vault.clean()?;
+        #[cfg(windows)]
+        release.join().unwrap();
         assert!(!vault.path(&stale)?.try_exists()?);
         for id in [&active, &target] {
             assert_eq!(&fs::read_to_string(pack(id)?)?, id);

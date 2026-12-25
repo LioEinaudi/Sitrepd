@@ -142,6 +142,19 @@ fn command(dir: &Path, hooks: &Path, quiet: bool) -> Command {
     cmd
 }
 
+#[cfg(windows)]
+fn sample_file(entry: &fs::DirEntry) -> Result<Option<fs::Metadata>> {
+    use std::os::windows::fs::MetadataExt;
+    // Windows captures this metadata in the directory enumeration. Opening
+    // a pack again while Git renames or deletes it can hit a sharing violation.
+    let info = entry.metadata()?;
+    ensure!(info.file_attributes() & 0x400 == 0, "{INVALID}");
+    if info.is_dir() {
+        return workspace::entry(&entry.path());
+    }
+    Ok(Some(info))
+}
+
 /// The sampler runs while Git is writing temporary files. A disappearing
 /// entry is normal there. At a stage boundary fail closed on any such race.
 fn disk(path: &Path, sampling: bool, limit: u64) -> Result<()> {
@@ -153,9 +166,17 @@ fn disk(path: &Path, sampling: bool, limit: u64) -> Result<()> {
             other => other?,
         };
         for item in entries {
-            let item = item?.path();
-            match workspace::entry(&item)? {
-                Some(m) if m.is_dir() => pending.push(item),
+            let item = item?;
+            #[cfg(windows)]
+            let meta = if sampling {
+                sample_file(&item)?
+            } else {
+                workspace::entry(&item.path())?
+            };
+            #[cfg(not(windows))]
+            let meta = workspace::entry(&item.path())?;
+            match meta {
+                Some(m) if m.is_dir() => pending.push(item.path()),
                 Some(m) if m.is_file() => {
                     ensure!(m.len() <= limit - total, "{BUDGET}");
                     total += m.len();
@@ -377,7 +398,9 @@ async fn execute(
     };
     drop(group);
     if child.id().is_some() {
-        let _ = child.kill().await;
+        let _ = child.start_kill();
+        // The job or process group may have signaled it already.
+        let _ = child.wait().await;
     }
     result
 }
@@ -1925,6 +1948,21 @@ mod tests {
             .env("https_proxy", "http://proxy.invalid");
         clear_proxy_environment(&mut cmd);
         assert!(cmd.as_std().get_envs().all(|(_, value)| value.is_none()));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn live_sample_survives_pack_rename_and_boundary_checks_current_size() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pack = dir.path().join("temporary.pack");
+        fs::write(&pack, b"pack")?;
+        let entry = fs::read_dir(dir.path())?.next().unwrap()?;
+        let renamed = dir.path().join("final.pack");
+        fs::rename(pack, &renamed)?;
+        assert_eq!(sample_file(&entry)?.unwrap().len(), 4);
+        fs::write(renamed, b"larger")?;
+        assert_eq!(disk(dir.path(), false, 4).unwrap_err().to_string(), BUDGET);
         Ok(())
     }
 

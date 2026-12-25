@@ -1457,7 +1457,8 @@ describe('sync', { concurrency: 4 }, () => {
       if (entry[0] === 'MANIFEST.json') {
         assert.deepEqual(f.paths().filter(p => p.toLowerCase() === 'manifest.json'), ['MANIFEST.json', 'manifest.json']);
       }
-      try { await p.fails(['pull'], 'VAULT_INVALID'); }
+      // Each offline probe needs an unused port, even late in this loop.
+      try { await p.fails(['pull'], 'VAULT_INVALID', { SITREPD_PORT: String(await freePort()) }); }
       catch (error) { throw new Error('Invalid tree case ' + index + ': ' + error.message, { cause: error }); }
       assert.deepEqual(p.generations(), [p.state().active_generation]);
       assert.ok(!existsSync(p.file('sync.intent')));
