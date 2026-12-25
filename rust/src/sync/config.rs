@@ -379,11 +379,18 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub(super) fn load(dir: &Path) -> Result<Option<Config>> {
-    if workspace::entry(&dir.join("sync.json"))?.is_none() {
+    let path = dir.join("sync.json");
+    if workspace::entry(&path).context(UNSAFE)?.is_none() {
         return Ok(None);
     }
-    auth::verify_dir(dir).context(OWNER)?;
-    read(&dir.join("sync.json")).context(OWNER)
+    auth::verify_dir(dir).context(UNSAFE)?;
+    read(&path).map_err(|error| {
+        if error.is::<serde_json::Error>() {
+            error.context(INVALID)
+        } else {
+            error.context(UNSAFE)
+        }
+    })
 }
 
 struct Guard {
@@ -778,7 +785,8 @@ impl Intent {
         Ok(forks)
     }
 
-    pub fn finish(&self, vault: &Vault, cfg: &mut Config, target: &Tree) -> Result<bool> {
+    // A preview needs exactly the checkpoint that recovery would persist.
+    pub fn project(&self, cfg: &Config, target: &Tree) -> Result<Option<Config>> {
         ensure!(
             !self.components.iter().any(|c| c.state == State::Attempting),
             UNCERTAIN
@@ -804,6 +812,15 @@ impl Intent {
                     }
                 }
             }
+            return Ok(Some(next));
+        }
+        Ok(None)
+    }
+
+    pub fn finish(&self, vault: &Vault, cfg: &mut Config, target: &Tree) -> Result<bool> {
+        let next = self.project(cfg, target)?;
+        let committed = next.is_some();
+        if let Some(next) = next {
             vault.checkpoint(&next)?;
             *cfg = next;
         }

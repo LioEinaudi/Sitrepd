@@ -193,12 +193,14 @@ Source builds include manual private Git event history sync under `sitrepd sync`
 
 Other subcommands after `init` reuse the saved vault, remote, branch, and project settings. No existing working copy is required.
 
+Use `https://`, `ssh://`, or `[user@]host:path` for `--remote`. Local paths, `file://`, `http://`, `git://`, passwords in URLs, HTTPS user information, queries, and fragments are rejected.
+
 ### Common flags
 
 - `--port <n>` sets the local loopback daemon port.
 - `--data-dir <dir>` sets the Sitrepd data directory.
 - `--workspace <dir>` sets the workspace directory.
-- `--dry-run` previews the operation without committing imports or publishing to the remote. Resolve pending outbox reports separately before a preview. `pull`, `push`, and `run` may still fetch during preview.
+- `--dry-run` previews the operation without committing imports or publishing to the remote. Clear pending outbox reports before previewing `push` or `run`. A preview of `pull`, `push`, or `run` may still fetch.
 - `--non-interactive` disables interactive credential and SSH prompts.
 - `--json` emits machine-readable JSON output.
 - `--help` or `-h` prints command usage.

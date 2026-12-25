@@ -193,12 +193,14 @@ sitrepd rollover \
 
 初始化完成后，其余子命令均沿用已保存的 vault、远端、分支与项目设置，无需预先准备 Git 工作副本。
 
+`--remote` 支持 `https://`、`ssh://` 和 `[user@]host:path`。不接受本地路径、`file://`、`http://`、`git://`、内嵌密码、HTTPS 用户信息、查询参数或片段。
+
 ### 通用选项
 
 - `--port <n>` 指定本地回环守护进程端口。
 - `--data-dir <dir>` 指定 Sitrepd 数据目录。
 - `--workspace <dir>` 指定工作区目录。
-- `--dry-run` 仅预览操作结果，不提交本地导入也不推送到远端。预览期间 `pull`、`push` 与 `run` 仍可能执行远端抓取。
+- `--dry-run` 仅预览操作结果，不提交本地导入也不推送到远端。预览 `push` 或 `run` 前请先发送 outbox 中积压的报告。预览期间 `pull`、`push` 与 `run` 仍可能执行远端抓取。
 - `--non-interactive` 禁用交互式凭据和 SSH 提示。
 - `--json` 输出结构化 JSON。
 - `--help` 或 `-h` 显示命令帮助。

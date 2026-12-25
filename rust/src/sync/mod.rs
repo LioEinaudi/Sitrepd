@@ -446,11 +446,9 @@ impl Session<'_> {
             Ok(forks) => {
                 self.report.conflicts = forks;
                 if self.report.dry_run {
-                    if !intent
-                        .components
-                        .iter()
-                        .any(|c| c.state == State::Committed)
-                    {
+                    if let Some(next) = intent.project(&self.cfg, &tree)? {
+                        self.cfg = next;
+                    } else {
                         return Ok(intent.previous.map(|p| *p));
                     }
                 } else if !intent.finish(&self.vault, &mut self.cfg, &tree)? {

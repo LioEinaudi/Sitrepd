@@ -488,6 +488,11 @@ describe('sync', { concurrency: 4 }, () => {
     assert.equal(offline.configured, true);
     assert.equal(offline.last_verified_commit, null);
     assert.equal(offline.outbox_pending, 0);
+    const saved = read(p.file('sync.json'));
+    write(p.file('sync.json'), '{"remote_url":"CANARY"');
+    await p.fails(['status'], 'VAULT_INVALID');
+    write(p.file('sync.json'), saved);
+    assert.equal((await p.sync(['status'])).configured, true);
   });
 
   test('owner binds kernel identity before cleanup, and nested and aliased roots are rejected', async t => {
@@ -897,6 +902,15 @@ describe('sync', { concurrency: 4 }, () => {
     const intent = json(p.file('sync.intent'));
     assert.deepEqual(intent.components.map(c => c.state), ['Committed', 'Pending']);
     await p.add('a', 1, { text: 'After remote transaction' });
+    const checkpoint = read(p.file('sync.json'));
+    const journal = read(p.file('sync.intent'));
+    const preview = await p.sync(['status', '--dry-run']);
+    assert.equal(preview.active_generation, intent.target_gen);
+    assert.equal(preview.last_verified_commit, intent.target_commit);
+    assert.equal(preview.pending_export, 1);
+    assert.equal(preview.pending_import, 1);
+    assert.equal(read(p.file('sync.json')), checkpoint);
+    assert.equal(read(p.file('sync.intent')), journal);
     await p.sync(['status']);
     assert.deepEqual(p.state().local_watermarks, { a: 1 });
     assert.equal(p.state().active_generation, intent.target_gen);
@@ -1082,6 +1096,8 @@ describe('sync', { concurrency: 4 }, () => {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
       '-subj', '/CN=localhost', '-keyout', key, '-out', cert], { ...f.options, stdio: 'pipe' });
     let denied = false;
+    let oversized = false;
+    let sent = 0;
     let authorized = 0;
     // Serve smart HTTP from the fixture's bare repository. TLS and
     // credential negotiation use the host Git client, never a public host.
@@ -1091,6 +1107,25 @@ describe('sync', { concurrency: 4 }, () => {
         return;
       }
       authorized++;
+      if (oversized) {
+        // Count the HTTP chunk extensions on the wire. The decoded response
+        // stays small enough that Git's memory limit cannot trip first.
+        const socket = res.socket;
+        const frame = '40;sample=' + 'x'.repeat(1970) + '\r\n' + 'A'.repeat(64) + '\r\n';
+        const chunk = Buffer.from(frame.repeat(32));
+        res.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement',
+          'transfer-encoding': 'chunked' });
+        res.flushHeaders();
+        function stream() {
+          while (!socket.destroyed && sent < 100 * MiB) {
+            sent += chunk.length;
+            if (!socket.write(chunk)) return socket.once('drain', stream);
+          }
+          if (!socket.destroyed) res.end();
+        }
+        stream();
+        return;
+      }
       const url = new URL(req.url, 'https://localhost');
       const body = await buffer(req);
       const env = { ...f.env, GIT_PROJECT_ROOT: f.root, GIT_HTTP_EXPORT_ALL: '1', REMOTE_USER: 'alice',
@@ -1123,9 +1158,11 @@ describe('sync', { concurrency: 4 }, () => {
     });
     const proxyPort = await listen(t, proxy);
     const log = join(f.root, 'calls');
+    const effective = join(f.root, 'effective-proxy');
     const asked = join(f.root, 'prompt');
     f.config('core.askPass', 'echo CANARY >> ' + shell(asked));
-    f.config('credential.helper', '!f() { ' + logEnvironment(log, '$1') +
+    f.config('credential.helper', '!f() { git config --get remote.origin.proxy >> ' + shell(effective) +
+      '; ' + logEnvironment(log, '$1') +
       '; if test "$1" = get; then echo username=alice; echo password=sample; fi; }; f');
     f.config('http.sslVerify', 'false');
     f.config('remote.origin.proxy', 'http://' + host + ':' + proxyPort);
@@ -1135,6 +1172,10 @@ describe('sync', { concurrency: 4 }, () => {
     f.seed(segment([record('https-task')]));
     assert.equal((await p.sync(['pull'], env)).imported, 1);
     assert.ok(tunnels.length && tunnels.every(target => target === host + ':' + port));
+    for (const url of read(effective).trim().split(/\r?\n/)) {
+      assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.notEqual(Number(new URL(url).port), proxyPort);
+    }
     assert.ok(authorized >= 2);
     assert.match(read(log), /:get\n/);
     assertQuiet(read(log));
@@ -1143,7 +1184,13 @@ describe('sync', { concurrency: 4 }, () => {
     await p.fails(['pull', '--non-interactive'], ['REMOTE_FETCH_FAILED', 'GIT_FAILED'], env);
     assertQuiet(read(log));
     assert.ok(!existsSync(asked));
+    denied = false;
+    oversized = true;
+    const limit = await p.fails(['pull'], undefined, env);
+    assert.equal(limit.error, 'VAULT_BUDGET_EXCEEDED', 'meter stopped after sending ' + sent + ' bytes with ' + limit.error);
+    assert.ok(sent >= 95 * MiB);
     assert.deepEqual(p.seal(), before);
+    assert.deepEqual(p.generations(), [p.state().active_generation]);
   });
 
   async function sshFixture(t) {
@@ -1196,6 +1243,11 @@ describe('sync', { concurrency: 4 }, () => {
     script('exec git upload-pack ' + shell(f.remote));
     await p.fails(['pull'], 'GIT_FAILED', env);
     assert.equal(connections(), 1);
+    useMeter(' 2>/dev/null');
+    assert.equal((await p.sync(['pull'], env)).imported, 0);
+    assert.equal(connections(), 2);
+    server(socket => socket.end());
+    await p.fails(['pull'], 'REMOTE_FETCH_FAILED', env);
     useMeter(' > /dev/null');
     let sent = 0;
     server(socket => {
@@ -1248,6 +1300,20 @@ describe('sync', { concurrency: 4 }, () => {
     }
   });
 
+
+  test('a tree cannot act as the first verified branch commit', async t => {
+    const f = fixture(t);
+    const p = await f.peer('noncommit');
+    f.seed(segment([record('untrusted')]));
+    const tree = f.git(['rev-parse', branch + '^{tree}']).trim();
+    write(join(f.remote, 'refs', 'heads', 'main'), tree + '\n');
+    await p.init();
+    // Some Git versions refuse the ref during fetch, before the local audit.
+    await p.fails(['pull'], ['REMOTE_FETCH_FAILED', 'VAULT_INVALID']);
+    assert.equal(p.state().last_verified_commit, null);
+    assert.deepEqual(p.generations(), []);
+    assert.deepEqual(p.inspect().events, []);
+  });
 
   test('segment keys, sequence ranges, raw digest and canonical bytes reject tampering without changing the active generation', async t => {
     const f = fixture(t);

@@ -172,7 +172,8 @@ mod limits {
 
     pub(super) fn configure(cmd: &mut Command) {
         cmd.process_group(0);
-        // SAFETY: only setrlimit, fixed arrays and errno are used after fork.
+        // SAFETY: only getrlimit/setrlimit, fixed arrays and errno are used
+        // after fork. Each limit is initialized before passing it to libc.
         unsafe {
             cmd.pre_exec(|| {
                 for (resource, maximum) in [
@@ -181,10 +182,16 @@ mod limits {
                     #[cfg(target_os = "linux")]
                     (libc::RLIMIT_AS, 1024 * 1024 * 1024),
                 ] {
-                    let limit = libc::rlimit {
-                        rlim_cur: maximum,
-                        rlim_max: maximum,
+                    let mut limit = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
                     };
+                    if libc::getrlimit(resource, &mut limit) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    // Preserve stricter container and shell restrictions.
+                    limit.rlim_cur = limit.rlim_cur.min(maximum);
+                    limit.rlim_max = limit.rlim_max.min(maximum);
                     if libc::setrlimit(resource, &limit) != 0 {
                         return Err(io::Error::last_os_error());
                     }
@@ -335,6 +342,7 @@ async fn execute(
     input: &[u8],
     cap: u64,
     duration: Duration,
+    transport: Transport<'_>,
 ) -> Result<Output> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -356,7 +364,7 @@ async fn execute(
         }
     };
     let result = tokio::select! {
-        result = exchange(&mut child, input, cap) => result,
+        result = transport.complete(exchange(&mut child, input, cap)) => result,
         result = watch => result,
         _ = time::sleep(duration) => Err(anyhow::anyhow!(TIMEOUT)),
     };
@@ -386,6 +394,55 @@ struct Permit {
     limit: u64,
 }
 
+enum Transport<'a> {
+    Local,
+    Https,
+    Helper {
+        listener: TcpListener,
+        permit: Permit,
+        left: &'a AtomicU64,
+        failure: &'static str,
+    },
+}
+
+impl Transport<'_> {
+    // Finish checking the receipt while both the process group and the
+    // watchdog remain live. The proxy may outlive Git's last open pipe.
+    async fn complete(self, run: impl Future<Output = Result<Output>>) -> Result<Output> {
+        let Self::Helper {
+            listener,
+            permit,
+            left,
+            failure,
+        } = self
+        else {
+            return run.await;
+        };
+        let receipt = permit.receipt(listener);
+        tokio::pin!(run, receipt);
+        let (output, bytes) = tokio::select! {
+            verified = &mut receipt => {
+                let bytes = verified.ok();
+                ensure!(bytes.is_none_or(|n| n <= permit.limit), "{BUDGET}");
+                (run.await?, bytes)
+            }
+            result = &mut run => {
+                let output = result?;
+                let bytes = time::timeout(Duration::from_millis(250), receipt).await.ok().and_then(Result::ok);
+                (output, bytes)
+            }
+        };
+        if let Some(n) = bytes.filter(|n| *n > 0) {
+            charge(left, n)?;
+            return Ok(output);
+        }
+        // A failed connection can legitimately receive no bytes. Neither an
+        // apparent success nor an unborn branch can be trusted without proof.
+        ensure!(output.status.success(), "{failure}");
+        bail!(FAILED)
+    }
+}
+
 impl Permit {
     fn mac(&self, message: &str) -> String {
         auth::proof(
@@ -399,7 +456,7 @@ impl Permit {
         )
     }
 
-    async fn receipt(&self, listener: TcpListener, left: &AtomicU64) -> Result<()> {
+    async fn receipt(&self, listener: TcpListener) -> Result<u64> {
         let (mut stream, _) = listener.accept().await?;
         drop(listener);
         let mut sig = [0; 64];
@@ -415,9 +472,7 @@ impl Permit {
             bool::from(sig.ct_eq(self.mac(&format!("received:{bytes}")).as_bytes())),
             "{FAILED}"
         );
-        charge(left, bytes)?;
-        ensure!(bytes > 0, "{FAILED}");
-        Ok(())
+        Ok(bytes)
     }
 }
 
@@ -585,8 +640,8 @@ struct Tunnel {
 }
 
 impl Tunnel {
-    async fn relay(&self, mut client: TcpStream) -> Result<()> {
-        let head = header(&mut client, None).await?;
+    async fn relay(&self, client: &mut TcpStream) -> Result<()> {
+        let head = header(client, None).await?;
         let mut words = head
             .lines()
             .next()
@@ -622,29 +677,54 @@ impl Tunnel {
                 let next = (remaining + 1).min(buf.len() as u64) as usize;
                 let n = from_server.read(&mut buf[..next]).await?;
                 if n == 0 {
-                    return Ok(());
+                    to_git.shutdown().await?;
+                    return Ok::<_, anyhow::Error>(());
                 }
                 charge(&self.left, n as u64)?;
                 to_git.write_all(&buf[..n]).await?;
             }
         };
-        tokio::select! {
-            result = upstream => result,
-            result = incoming => result,
+        // EOF on the request only closes the upstream write half. libcurl
+        // can still be waiting for the last response bytes on this socket.
+        match tokio::try_join!(biased; incoming, upstream) {
+            Ok(_) => Ok(()),
+            Err(err)
+                if err.downcast_ref::<io::Error>().is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::NotConnected
+                    )
+                }) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err),
         }
     }
 
     async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
-        let mut connections = tokio::task::JoinSet::new();
+        let mut connections = tokio::task::JoinSet::<(Result<()>, TcpStream)>::new();
         loop {
             tokio::select! {
+                biased;
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    // Keep the client socket alive until the supervisor sees
+                    // fatal violations. Other failures belong to this one
+                    // connection; Git may retry it after a credential challenge.
+                    let (result, _socket) = result?;
+                    if let Err(err) = result && matches!(err.to_string().as_str(), BUDGET | URL_ERROR) {
+                        return Err(err);
+                    }
+                }
                 next = listener.accept() => {
-                    let socket = next?.0;
+                    let mut socket = next?.0;
                     let tunnel = self.clone();
                     ensure!(connections.len() < 32, "{BUDGET}");
-                    connections.spawn(async move {tunnel.relay(socket).await});
+                    connections.spawn(async move {(tunnel.relay(&mut socket).await,socket)});
                 }
-                Some(result) = connections.join_next(), if !connections.is_empty() => result??,
             }
         }
     }
@@ -825,7 +905,12 @@ impl Git {
             disk(dir, false, INBOUND)?;
         }
         let result = git
-            .run(git.base().arg("--version"), &[], DIAGNOSTICS, false)
+            .run(
+                git.base().arg("--version"),
+                &[],
+                DIAGNOSTICS,
+                Transport::Local,
+            )
             .await?;
         ensure!(result.status.success(), "{UNAVAILABLE}");
         check_version(&result.stdout)?;
@@ -856,13 +941,14 @@ impl Git {
         cmd: &mut Command,
         input: &[u8],
         cap: u64,
-        network: bool,
+        transport: Transport<'_>,
     ) -> Result<Output> {
         ensure!(
             config::dir_identity(&self.dir)? == self.identity,
             "{INVALID}"
         );
-        let out = execute(&self.dir, cmd, input, cap, deadline(network)).await?;
+        let duration = deadline(!matches!(transport, Transport::Local));
+        let out = execute(&self.dir, cmd, input, cap, duration, transport).await?;
         ensure!(
             config::dir_identity(&self.dir)? == self.identity,
             "{INVALID}"
@@ -873,7 +959,9 @@ impl Git {
     async fn plumbing(&self, args: &[&str], input: &[u8], cap: u64) -> Result<Vec<u8>> {
         let mut cmd = self.repo()?;
         cmd.env("GIT_INDEX_FILE", self.scratch.path().join("index"));
-        let result = self.run(cmd.args(args), input, cap, false).await?;
+        let result = self
+            .run(cmd.args(args), input, cap, Transport::Local)
+            .await?;
         ensure!(result.status.success(), "{FAILED}");
         Ok(result.stdout)
     }
@@ -898,7 +986,7 @@ impl Git {
                 ]),
                 &[],
                 DIAGNOSTICS,
-                false,
+                Transport::Local,
             )
             .await?;
         ensure!(init.status.success(), "{FAILED}");
@@ -958,7 +1046,7 @@ impl Git {
                 ]),
                 &[],
                 65536,
-                false,
+                Transport::Local,
             )
             .await?;
         ensure!(cfg.status.success(), "{INVALID}");
@@ -971,7 +1059,7 @@ impl Git {
                     .args(["rev-parse", "--is-bare-repository"]),
                 &[],
                 DIAGNOSTICS,
-                false,
+                Transport::Local,
             )
             .await?;
         ensure!(
@@ -1006,7 +1094,7 @@ impl Git {
                 self.repo()?.arg("config").args(args),
                 &[],
                 DIAGNOSTICS,
-                false,
+                Transport::Local,
             )
             .await?;
         if out.status.code() == Some(1) {
@@ -1074,7 +1162,7 @@ impl Git {
         let result = tokio::select! {
             biased;
             err = tunnel.serve(listener) => {err?; bail!(FAILED)},
-            result = self.run(&mut cmd, &[],DIAGNOSTICS,true) => result?,
+            result = self.run(&mut cmd, &[],DIAGNOSTICS,Transport::Https) => result?,
         };
         ensure!(
             !result.status.success() || self.left.load(Ordering::Acquire) < start,
@@ -1156,20 +1244,17 @@ impl Git {
             .env(KEY, &permit.key)
             .env(ENDPOINT, &permit.target)
             .env(LIMIT, permit.limit.to_string());
-        let run = self.run(&mut cmd, &[], DIAGNOSTICS, true);
-        let receipt = permit.receipt(listener, &self.left);
-        tokio::pin!(run, receipt);
-        tokio::select! {
-            biased;
-            verified = &mut receipt => {verified?; run.await},
-            result = &mut run => {
-                let result = result?;
-                // If Git closes its pipes first, allow the loopback receipt
-                // to finish without extending the network deadline on hangs.
-                time::timeout(Duration::from_millis(250),receipt).await.context(FAILED)??;
-                Ok(result)
-            }
-        }
+        let transport = Transport::Helper {
+            listener,
+            permit,
+            left: &self.left,
+            failure: if args.first() == Some(&"push") {
+                PUSH
+            } else {
+                FETCH
+            },
+        };
+        self.run(&mut cmd, &[], DIAGNOSTICS, transport).await
     }
 
     async fn inventory(&self, publishing: bool) -> Result<()> {
@@ -1236,6 +1321,16 @@ impl Git {
         Ok(())
     }
 
+    async fn branch_commit(&self) -> Result<String> {
+        let commit = format!("{}^{{commit}}", self.reference);
+        parse_oid(
+            &self
+                .simple(&["rev-parse", "--verify", &commit])
+                .await
+                .context(INVALID)?,
+        )
+    }
+
     pub(super) async fn fetch(&self, last: Option<&str>) -> Result<Option<String>> {
         let spec = format!("{}:{}", self.reference, self.reference);
         let out = self
@@ -1269,11 +1364,7 @@ impl Git {
         self.simple(&["fsck", "--full", "--strict", "--no-dangling"])
             .await
             .context(INVALID)?;
-        let oid = parse_oid(
-            &self
-                .simple(&["rev-parse", "--verify", &self.reference])
-                .await?,
-        )?;
+        let oid = self.branch_commit().await?;
         if let Some(last) = last {
             self.fast_forward(last, &oid).await?;
             if oid == last {
@@ -1391,10 +1482,7 @@ impl Git {
         let (audited, oid) = self.pending.get().context(INVALID)?;
         ensure!(parent == audited.as_deref(), "{INVALID}");
         disk(&self.dir, false, OUTBOUND)?;
-        let current = self
-            .simple(&["rev-parse", "--verify", &self.reference])
-            .await?;
-        ensure!(parse_oid(&current)? == *oid, "{INVALID}");
+        ensure!(self.branch_commit().await? == *oid, "{INVALID}");
         let spec = format!("{}:{}", self.reference, self.reference);
         let lease = format!(
             "--force-with-lease={}:{}",
@@ -1636,6 +1724,123 @@ mod tests {
             .await?;
         let tree = parse_oid(&git.simple(&["write-tree"]).await?)?;
         assert_eq!(git.tree(&tree, false).await?.len(), 513);
+        // A readable tree is not a commit. Simulate a damaged loose ref
+        // directly, since update-ref can reject the invalid branch itself.
+        fs::write(dir.path().join(&git.reference), format!("{tree}\n"))?;
+        assert_eq!(git.branch_commit().await.unwrap_err().to_string(), INVALID);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preserve_stricter_file_limits_on_exec() -> Result<()> {
+        use nix::libc;
+        const MARKER: &str = "--skip=git-file-limit";
+        const SOFT: libc::rlim_t = 1024 * 1024;
+        const HARD: libc::rlim_t = 2 * SOFT;
+        fn limits() -> io::Result<libc::rlimit> {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: limit is a live, writable rlimit structure.
+            if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(limit)
+        }
+        if env::args().any(|arg| arg == MARKER) {
+            let limit = limits()?;
+            ensure!(limit.rlim_cur <= SOFT && limit.rlim_max <= HARD);
+            return Ok(());
+        }
+        let dir = private_temp()?;
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.current_dir(dir.path()).args([
+            "--exact",
+            "sync::git::tests::preserve_stricter_file_limits_on_exec",
+            MARKER,
+        ]);
+        // SAFETY: this child-only hook uses the same async-signal-safe
+        // operations as the production limits hook that will run after it.
+        unsafe {
+            cmd.pre_exec(|| {
+                let mut limit = limits()?;
+                limit.rlim_cur = limit.rlim_cur.min(SOFT);
+                limit.rlim_max = limit.rlim_max.min(HARD);
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = execute(
+            dir.path(),
+            &mut cmd,
+            &[],
+            DIAGNOSTICS,
+            deadline(false),
+            Transport::Local,
+        )
+        .await?;
+        assert!(out.status.success());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn signed_receipt_can_follow_git_exit_and_still_enforces_the_limit() -> Result<()> {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        for (success, bytes, failure, expected) in [
+            (true, 1_u64, FETCH, None),
+            (true, 0, FETCH, Some(FAILED)),
+            (false, 0, FETCH, Some(FETCH)),
+            (false, 0, PUSH, Some(PUSH)),
+            (false, 2, FETCH, Some(BUDGET)),
+        ] {
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+            let addr = listener.local_addr()?;
+            let permit = Permit {
+                key: auth::random(),
+                port: addr.port(),
+                target: addr.to_string(),
+                action: TCP.into(),
+                limit: 1,
+            };
+            let request = permit.mac("request");
+            let authorized = permit.mac("authorized");
+            let signature = permit.mac(&format!("received:{bytes}"));
+            let left = AtomicU64::new(1);
+            let transport = Transport::Helper {
+                listener,
+                permit,
+                left: &left,
+                failure,
+            };
+            let exit = async {
+                Ok(Output {
+                    status: std::process::ExitStatus::from_raw(if success { 0 } else { 1 }),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                })
+            };
+            let send = async {
+                let mut socket = TcpStream::connect(addr).await?;
+                socket.write_all(request.as_bytes()).await?;
+                let mut ack = [0; 64];
+                socket.read_exact(&mut ack).await?;
+                assert_eq!(ack.as_slice(), authorized.as_bytes());
+                time::sleep(Duration::from_millis(20)).await;
+                socket.write_u64(bytes).await?;
+                socket.write_all(signature.as_bytes()).await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let (result, sent) = tokio::join!(transport.complete(exit), send);
+            sent?;
+            assert_eq!(result.err().map(|e| e.to_string()).as_deref(), expected);
+        }
         Ok(())
     }
 
@@ -1669,6 +1874,7 @@ mod tests {
                 &[],
                 DIAGNOSTICS,
                 Duration::from_secs(3),
+                Transport::Local,
             )
             .await
             .unwrap_err();
@@ -1685,6 +1891,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connect_retries_and_half_closes_preserve_security_failures() -> Result<()> {
+        async fn connect(
+            proxy: std::net::SocketAddr,
+            server: &TcpListener,
+        ) -> Result<(TcpStream, TcpStream)> {
+            let mut client = TcpStream::connect(proxy).await?;
+            client
+                .write_all(format!("CONNECT {} HTTP/1.1\r\n\r\n", server.local_addr()?).as_bytes())
+                .await?;
+            let service = server.accept().await?.0;
+            assert!(header(&mut client, None).await?.starts_with("HTTP/1.1 200"));
+            Ok((client, service))
+        }
+        for expected in [BUDGET, URL_ERROR] {
+            let server = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+            let proxy = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+            let addr = proxy.local_addr()?;
+            let tunnel = Arc::new(Tunnel {
+                target: server.local_addr()?.to_string(),
+                proxy: None,
+                left: Arc::new(AtomicU64::new(128)),
+            });
+            let traffic = async {
+                // An incomplete CONNECT and a late TLS close on a previous
+                // connection must not terminate the next authenticated retry.
+                drop(TcpStream::connect(addr).await?);
+                let (mut first, mut remote) = connect(addr, &server).await?;
+                remote.write_all(b"401").await?;
+                first.read_exact(&mut [0; 3]).await?;
+                drop(first);
+                let _ = remote.write_all(b"trailer").await;
+                drop(remote);
+                let (mut client, mut service) = connect(addr, &server).await?;
+                client.write_all(b"request").await?;
+                client.shutdown().await?;
+                let mut request = Vec::new();
+                service.read_to_end(&mut request).await?;
+                assert_eq!(request, b"request");
+                service.write_all(b"complete response").await?;
+                service.shutdown().await?;
+                let mut response = Vec::new();
+                client.read_to_end(&mut response).await?;
+                assert_eq!(response, b"complete response");
+                if expected == BUDGET {
+                    let (client, mut service) = connect(addr, &server).await?;
+                    drop(client);
+                    service.write_all(&[7; 256]).await?;
+                } else {
+                    let mut other = TcpStream::connect(addr).await?;
+                    other
+                        .write_all(format!("CONNECT {addr} HTTP/1.1\r\n\r\n").as_bytes())
+                        .await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let (result, sent) = time::timeout(Duration::from_secs(10), async {
+                tokio::join!(tunnel.serve(proxy), traffic)
+            })
+            .await?;
+            sent?;
+            assert_eq!(result.unwrap_err().to_string(), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn connect_tunnel_counts_raw_bytes_before_forwarding() -> Result<()> {
         let server = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let proxy = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
@@ -1695,7 +1967,7 @@ mod tests {
             left: Arc::new(AtomicU64::new(12)),
         };
         let mut client = TcpStream::connect(proxy.local_addr()?).await?;
-        let relay = async { tunnel.relay(proxy.accept().await?.0).await };
+        let relay = async { tunnel.relay(&mut proxy.accept().await?.0).await };
         let traffic = async {
             client
                 .write_all(format!("CONNECT {target} HTTP/1.1\r\n\r\n").as_bytes())
