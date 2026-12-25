@@ -483,6 +483,7 @@ describe('sync', { concurrency: 4 }, () => {
       await p.fails(['init', '--vault', p.vault, ...args], 'INVALID_OPTIONS');
     }
     const invalid = ['https://CANARY@host/path', 'https://host/path?CANARY', 'http://host/CANARY',
+      'ssh://-CANARY@host/path', '-CANARY@host:path',
       'git://host/CANARY', 'ssh://user:CANARY@host/path', 'ext::CANARY', '-CANARY', 'host:path#CANARY',
       'ssh://host/CANARY\nfoo', 'Authorization: Bearer CANARY', f.remote, new URL('file:///CANARY').href];
     for (const remote of invalid) {
@@ -1340,6 +1341,15 @@ describe('sync', { concurrency: 4 }, () => {
     await p.fails(['pull'], 'REMOTE_FETCH_FAILED', env);
     assert.equal(banners.length, 1);
     assert.match(banners[0], /^SSH-2\.0-OpenSSH/);
+    const home = dir(join(f.root, 'home with spaces'));
+    write(join(home, 'ssh-config'), read(config));
+    f.config('core.sshCommand', 'ssh -F ~/ssh-config');
+    for (const command of ['ssh -F ~/ssh-config', '']) {
+      const before = banners.length;
+      await p.fails(['pull'], 'REMOTE_FETCH_FAILED', { ...env, HOME: home, GIT_SSH_COMMAND: command });
+      assert.equal(banners.length, before + 1);
+      assert.match(banners.at(-1), /^SSH-2\.0-OpenSSH/);
+    }
     assert.deepEqual(p.generations(), []);
   });
 
@@ -1402,9 +1412,14 @@ describe('sync', { concurrency: 4 }, () => {
       const pid = Number(read(pidFile));
       assert.ok(Number.isInteger(pid) && pid > 0);
       const live = () => {
-        try { process.kill(pid, 0); } catch { return false; }
+        try { process.kill(pid, 0); } catch (error) {
+          if (error.code === 'ESRCH') return false;
+          throw error;
+        }
         if (windows) return true;
-        const child = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
+        const child = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
+        if (child.error) throw child.error;
+        assert.ok(child.status === 0 || child.status === 1, child.stderr);
         return child.status === 0 && !child.stdout.trim().startsWith('Z');
       };
       for (let attempts = 0; attempts < 50 && live(); attempts++) await delay(50);

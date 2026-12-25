@@ -384,6 +384,7 @@ async fn execute(
             time::Instant::now() + Duration::from_millis(35),
             Duration::from_millis(35),
         );
+        timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         loop {
             timer.tick().await;
             disk(dir, true, INBOUND)?;
@@ -879,6 +880,49 @@ fn ssh_word(input: &str) -> Result<(String, &str)> {
     Ok((word, ""))
 }
 
+fn is_openssh(program: &str) -> Result<bool> {
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context(FAILED)?;
+    Ok(name.eq_ignore_ascii_case("ssh") || name.eq_ignore_ascii_case("ssh.exe"))
+}
+
+// Expand only a leading, unquoted home directory in OpenSSH arguments.
+// Quote the result once for Git so its shell and the direct probe agree,
+// even if the home directory contains whitespace or shell punctuation.
+fn ssh_options(mut rest: &str) -> Result<String> {
+    let mut options = String::new();
+    while !rest.is_empty() {
+        let input = rest.trim_start_matches([' ', '\t']);
+        if input.is_empty() {
+            break;
+        }
+        options.push(' ');
+        if let Some(suffix) = input.strip_prefix('~') {
+            ensure!(
+                suffix.is_empty() || suffix.starts_with(['/', ' ', '\t']),
+                "{FAILED}"
+            );
+            let home = env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(env::home_dir)
+                .context(FAILED)?;
+            ensure!(home.is_absolute(), "{FAILED}");
+            let home = home.to_str().context(FAILED)?;
+            let (path, tail) = ssh_word(suffix)?;
+            options.push_str(&quote(&format!("{home}{path}")));
+            rest = tail;
+        } else {
+            let (_, tail) = ssh_word(input)?;
+            options.push_str(&input[..input.len() - tail.len()]);
+            rest = tail;
+        }
+    }
+    Ok(options)
+}
+
 fn ssh_command(base: &str, helper_path: &str, quiet: bool) -> Result<String> {
     // Keep a trusted SSH wrapper's executable but place our options *before*
     // any user-provided options. OpenSSH takes the first value of each key.
@@ -886,6 +930,11 @@ fn ssh_command(base: &str, helper_path: &str, quiet: bool) -> Result<String> {
     let (exe, rest) = ssh_word(base)?;
     ensure!(!exe.is_empty(), "{FAILED}");
     let program = &base[..base.len() - rest.len()];
+    let options = if is_openssh(&exe)? {
+        ssh_options(rest)?
+    } else {
+        rest.to_owned()
+    };
     // Git parses the outer -o argument using sh. The inner executable
     // path must also work when native Windows OpenSSH starts the proxy.
     ensure!(
@@ -904,7 +953,7 @@ fn ssh_command(base: &str, helper_path: &str, quiet: bool) -> Result<String> {
     let proxy = quote(&format!("ProxyCommand={helper_path} sync {TCP} %h %p"));
     let batch = if quiet { " -o BatchMode=yes" } else { "" };
     Ok(format!(
-        "{program} -o ControlMaster=no -o ControlPath=none -o {proxy}{batch}{rest}"
+        "{program} -o ControlMaster=no -o ControlPath=none -o {proxy}{batch}{options}"
     ))
 }
 
@@ -1341,15 +1390,21 @@ impl Git {
     }
 
     async fn ssh_base(&self) -> Result<String> {
-        if let Ok(cmd) = env::var("GIT_SSH_COMMAND") {
+        if let Ok(cmd) = env::var("GIT_SSH_COMMAND")
+            && !cmd.trim().is_empty()
+        {
             return Ok(cmd);
         }
-        if let Some(cmd) = self.setting(&["--get", "core.sshCommand"]).await? {
+        if let Some(cmd) = self.setting(&["--get", "core.sshCommand"]).await?
+            && !cmd.trim().is_empty()
+        {
             return Ok(cmd);
         }
         Ok(env::var("GIT_SSH")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
             .map(|v| quote(&v.replace('\\', "/")))
-            .unwrap_or_else(|_| "ssh".into()))
+            .unwrap_or_else(|| "ssh".into()))
     }
 
     async fn ssh_endpoint(&self, ssh: &str) -> Result<String> {
@@ -1368,14 +1423,11 @@ impl Git {
                 None,
             )
         };
+        ensure!(!destination.starts_with('-'), "{URL_ERROR}");
         let host = destination.rsplit('@').next().context(URL_ERROR)?;
         let literal = ssh_target(host, port.unwrap_or(22))?;
         let (program, mut rest) = ssh_word(ssh)?;
-        let name = Path::new(&program)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context(FAILED)?;
-        if !name.eq_ignore_ascii_case("ssh") && !name.eq_ignore_ascii_case("ssh.exe") {
+        if !is_openssh(&program)? {
             // A custom wrapper need not implement -G. It may only connect
             // to the literal endpoint already validated in the remote URL.
             return Ok(literal);
@@ -1394,7 +1446,7 @@ impl Git {
         if let Some(port) = port {
             probe.arg("-p").arg(port.to_string());
         }
-        probe.arg(destination);
+        probe.arg("--").arg(destination);
         let result = self
             .run(&mut probe, &[], 128 * 1024, Transport::Local)
             .await?;
@@ -1873,6 +1925,12 @@ mod tests {
         assert_eq!(git.ssh_endpoint(&ssh).await?, "target.example.test:22");
         let wrapper = ssh_command("'bin with spaces/custom-wrapper'", "sitrepd", true)?;
         assert_eq!(git.ssh_endpoint(&wrapper).await?, "alias.test:22");
+        git.remote = "ssh://-Eprobe@alias.test/vault.git".into();
+        assert_eq!(
+            git.ssh_endpoint(&ssh).await.unwrap_err().to_string(),
+            URL_ERROR
+        );
+        assert!(!dir.path().join("probe@alias.test").try_exists()?);
         Ok(())
     }
 
@@ -1897,6 +1955,9 @@ mod tests {
             assert!(configured_target(output.as_bytes()).is_err());
         }
         assert!(ssh_word("$(command)").is_err());
+        assert!(ssh_options("-F ~user/config").is_err());
+        assert!(ssh_options("-F ~/$(command)").is_err());
+        assert_eq!(ssh_options("-F '~/.ssh/config'")?, " -F '~/.ssh/config'");
         assert!(ssh_word("'unterminated").is_err());
         assert_eq!(ssh_word(&quote("one's config"))?.0, "one's config");
         Ok(())
