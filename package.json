@@ -3,7 +3,7 @@
   "version": "0.7.0",
   "license": "MIT",
   "private": true,
-  "description": "Local-only, agent self-reported project task map and execution canvas",
+  "description": "Agent-first local execution memory, dead-end recall, and structured handoff CLI/MCP server with a read-only visual canvas",
   "type": "module",
   "bin": {
     "sitrepd": "./scripts/sitrepd.mjs"
