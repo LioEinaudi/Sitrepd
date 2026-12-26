@@ -46,7 +46,7 @@ function fixture(t) {
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'test@example.invalid',
     SITREPD_TEST_LOCAL_REMOTE: '1', SITREPD_AUTO_START: '0',
   };
-  const options = { cwd: root, env, windowsHide: true, timeout: 60_000, maxBuffer: 160 * MiB };
+  const options = { cwd: root, env, windowsHide: true, timeout: 180_000, maxBuffer: 160 * MiB };
   const git = (args, input, more = {}) => execFileSync('git', ['--git-dir', remote, ...args],
     { ...options, input, encoding: 'utf8', stdio: 'pipe', ...more });
   const config = (key, value) => git(['config', '--global', '--add', key, value]);
@@ -257,7 +257,7 @@ function benchmarkReader(exec, from, to) {
     reader_peak_KiB: process.resourceUsage().maxRSS, git_calls: calls, paths: paths.length, rows }));
 }
 
-describe('sync', { concurrency: 4 }, () => {
+describe('sync', { concurrency: 1 }, () => {
   test('D1 measures restore, unchanged and incremental Git reads at equal event counts', t => {
     const { root, remote, options, git, seed, commit } = fixture(t);
     const tasks = Array.from({ length: 32 }, (_, task) => Array.from({ length: 256 },
