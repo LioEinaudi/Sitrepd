@@ -12,6 +12,7 @@ mod history;
 pub(crate) mod recall;
 mod reminders;
 mod rollover;
+pub(crate) mod sync;
 
 const SCHEMA: &str = "
           CREATE TABLE tasks (

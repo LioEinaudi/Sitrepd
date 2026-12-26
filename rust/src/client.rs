@@ -573,6 +573,216 @@ impl Client {
     }
 }
 
+impl Client {
+    async fn sync_socket(&self) -> Result<Connection, AppError> {
+        use crate::store::sync::changed;
+        let connect = async {
+            let mut conn = Connection::connect(self.endpoint.port)
+                .await?
+                .ok_or_else(changed)?;
+            conn.response_limit = 2 * 1024 * 1024;
+            let health = conn.health(&self.endpoint, Scope::Admin).await?;
+            let db = crate::outbox::database_id(&self.endpoint.data_dir)?;
+            anyhow::ensure!(
+                daemon::valid_health(&health, &self.endpoint)
+                    && self
+                        .expected_instance()
+                        .is_some_and(|id| health["instance"] == id)
+                    && health["database_id"] == db[..32]
+            );
+            Ok::<_, anyhow::Error>(conn)
+        };
+        timeout(Duration::from_secs(10), connect)
+            .await
+            .map_err(|_| changed())?
+            .map_err(|_| changed())
+    }
+
+    async fn sync_request(
+        &self,
+        conn: &mut Connection,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, AppError> {
+        use crate::store::sync::{CHUNK, changed, oversized, unconfirmed};
+        let commit = path == "/api/sync/import/commit";
+        if body.is_some_and(|value| value.to_string().len() > CHUNK) {
+            return Err(oversized());
+        }
+        let mut sent = false;
+        let timeout_secs = if commit { 120 } else { 30 };
+        let exchange = conn.exchange(&self.endpoint, Scope::Admin, path, body, &mut sent, None);
+        let result = timeout(Duration::from_secs(timeout_secs), exchange).await;
+        let Ok(Ok((status, reply))) = result else {
+            return Err(if commit && sent {
+                unconfirmed()
+            } else {
+                changed()
+            });
+        };
+        if status != hyper::StatusCode::OK {
+            let code = reply["error"]["code"].as_str();
+            return Err(match code {
+                Some("HISTORY_RESET_DETECTED") => AppError::new(
+                    409,
+                    "HISTORY_RESET_DETECTED",
+                    "Local history is incomplete.",
+                ),
+                Some("SYNC_COMMIT_UNCONFIRMED") => unconfirmed(),
+                Some("PAYLOAD_TOO_LARGE") => oversized(),
+                _ if commit && !status.is_client_error() && code != Some("STORE_BUSY") => {
+                    unconfirmed()
+                }
+                _ => changed(),
+            });
+        }
+        if commit && reply != serde_json::json!({"ok":true}) {
+            return Err(unconfirmed());
+        }
+        Ok(reply)
+    }
+
+    pub(crate) async fn sync_index(&self) -> Result<crate::store::sync::Index, AppError> {
+        use crate::store::sync::{Index, changed};
+        let mut conn = self.sync_socket().await?;
+        conn.response_limit = 64 * 1024 * 1024;
+        let raw = self
+            .sync_request(&mut conn, "/api/sync/index", None)
+            .await?;
+        let index: Index = serde_json::from_value(raw).map_err(|_| changed())?;
+        if self.expected_instance() != Some(&index.instance)
+            || !crate::outbox::database_id(&self.endpoint.data_dir)
+                .is_ok_and(|id| id == index.database_id)
+            || index.tasks.iter().any(|(id, task)| {
+                !valid_id(id) || !(1..=crate::protocol::MAX_SAFE).contains(&task.target_version)
+            })
+        {
+            return Err(changed());
+        }
+        Ok(index)
+    }
+
+    pub(crate) async fn sync_slice(
+        &self,
+        index: &crate::store::sync::Index,
+        task: &str,
+        after: u64,
+        target: u64,
+    ) -> Result<Vec<crate::sync::format::Record>, AppError> {
+        use crate::store::sync::{CHUNK, changed};
+        if !valid_id(task) || after > target {
+            return Err(changed());
+        }
+        let mut conn = self.sync_socket().await?;
+        conn.response_limit = CHUNK;
+        let path = format!(
+            "/api/sync/tasks/{}?after_seq={after}&up_to_seq={target}&limit=64&policy_revision={}",
+            task.replace(':', "%3A"),
+            index.policy_revision
+        );
+        let mut data = self.sync_request(&mut conn, &path, None).await?;
+        if data["instance"] != index.instance
+            || data["database_id"] != index.database_id
+            || data["policy_revision"] != index.policy_revision
+        {
+            return Err(changed());
+        }
+        let rows: Vec<crate::sync::format::Record> =
+            serde_json::from_value(data["records"].take()).map_err(|_| changed())?;
+        if rows.len() > 64
+            || (rows.is_empty() && after < target)
+            || rows.iter().enumerate().any(|(i, row)| {
+                row.task_id != task
+                    || row.seq != after + i as u64 + 1
+                    || row.seq > target
+                    || row.validate().is_err()
+            })
+        {
+            return Err(changed());
+        }
+        Ok(rows)
+    }
+
+    async fn sync_chunks(
+        &self,
+        conn: &mut Connection,
+        token: &str,
+        field: &str,
+        items: impl Iterator<Item = Value>,
+    ) -> Result<(), AppError> {
+        use crate::store::sync::{CHUNK, changed};
+        let mut batch = Vec::new();
+        let mut size = 0;
+        for item in items.chain(std::iter::once(Value::Null)) {
+            let n = item.to_string().len() + 1;
+            if !batch.is_empty() && (item.is_null() || size + n > CHUNK - 256) {
+                let body = serde_json::json!({"session":token,(field):std::mem::take(&mut batch)});
+                let result = self
+                    .sync_request(conn, "/api/sync/import/chunk", Some(&body))
+                    .await?;
+                if result["ok"] != true {
+                    return Err(changed());
+                }
+                size = 0;
+            }
+            batch.push(item);
+            size += n;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn sync_import(
+        &self,
+        index: &crate::store::sync::Index,
+        expected: &std::collections::BTreeMap<String, u64>,
+        records: &[&crate::sync::format::Record],
+    ) -> Result<(), AppError> {
+        use crate::store::sync::{CHUNK, changed};
+        use serde_json::json;
+        let header = json!({
+            "instance":index.instance,"database_id":index.database_id,
+            "policy_revision":index.policy_revision,
+            "events":records.len(),"bytes":records.iter().map(|r|r.line().len()).sum::<usize>(),
+        });
+        let mut conn = self.sync_socket().await?;
+        conn.response_limit = CHUNK;
+        let begin = self
+            .sync_request(&mut conn, "/api/sync/import/begin", Some(&header))
+            .await?;
+        let token = begin["session"]
+            .as_str()
+            .filter(|t| crate::security::auth::hex(t, 64))
+            .ok_or_else(changed)?;
+        let control = json!({"session":token});
+        let staged = async {
+            self.sync_chunks(
+                &mut conn,
+                token,
+                "expected",
+                expected.iter().map(|(id, n)| json!([id, n])),
+            )
+            .await?;
+            self.sync_chunks(
+                &mut conn,
+                token,
+                "records",
+                records.iter().map(|r| json!(r)),
+            )
+            .await
+        }
+        .await;
+        if let Err(e) = staged {
+            let _ = self
+                .sync_request(&mut conn, "/api/sync/import/abort", Some(&control))
+                .await;
+            return Err(e);
+        }
+        self.sync_request(&mut conn, "/api/sync/import/commit", Some(&control))
+            .await?;
+        Ok(())
+    }
+}
+
 fn only(v: &Value, keys: &[&str]) -> bool {
     v.as_object()
         .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))

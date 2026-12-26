@@ -45,6 +45,10 @@ sitrepd visualize [--task <id>] [--workspace <path>] [--port <port>] [--data-dir
   隐私与按需    export 始终本地运行，仅显式 visualize 调用外部规划器，宿主可能把图结构与可选 --prompt 发往提供商。
   codex 和 agy 仅预览。请先核实原生宿主隔离，再为 claude 设置 SITREPD_CLAUDE_VISUALIZER_SHA256，为 generic 设置 SITREPD_VISUALIZER_SHA256 并用 --command 指定绝对路径。
 
+sitrepd sync init --vault <dir> --remote <url> [--branch <name>] [--project <name>]...
+sitrepd sync status | pull [--restore] | push [--adopt-database] [--flush] | run [--flush]
+  可选私有 Git 同步。status 仅检查本机，run 先拉取再发布。恢复历史前请核实远端。
+  通用选项  --dry-run --non-interactive --port <n> --data-dir <dir> --workspace <dir> --json --help -h
 sitrepd flush [--workspace <dir>] [--port <port>] [--data-dir <dir>] [--json]
   核对原数据库和任务，按序处理待送达的简报，不改绑也不自动启动服务。
 sitrepd purge-history --confirm [--port <port>] [--data-dir <dir>] [--dry-run]

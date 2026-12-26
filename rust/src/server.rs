@@ -35,16 +35,18 @@ use crate::{
     daemon::{Registration, stale_seconds},
     protocol::{AppError, MAX_BYTES, MAX_SAFE, Rollover, valid_id},
     recall, replay, session,
-    store::Store,
+    store::{Store, sync as history_sync},
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const IMPORT_IDLE: Duration = Duration::from_secs(30);
 const START_ERROR: &str =
     "启动失败，请检查端口、数据目录、数据库版本及参数。--temp 与 --data-dir 互斥。";
 
 struct Server {
     port: u16,
-    keys: Keys,
+    keys: Arc<Keys>,
+    imports: Arc<tokio::sync::Semaphore>,
     trace: session::Trace,
     dir: std::path::PathBuf,
     public: Value,
@@ -92,6 +94,21 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
         || (host != format!("127.0.0.1{suffix}") && host != format!("localhost{suffix}"))
     {
         return Err(AppError::new(403, "BAD_HOST", "仅允许本机访问"));
+    }
+    if req.uri().path().starts_with("/api/sync/")
+        && headers.keys().any(|name| {
+            name.as_str().starts_with("sec-fetch-")
+                || matches!(
+                    name.as_str(),
+                    "origin" | "cookie" | "referer" | "x-sitrepd-tab" | "x-sitrepd-web-auth"
+                )
+        })
+    {
+        return Err(AppError::new(
+            403,
+            "SYNC_BROWSER_FORBIDDEN",
+            "Native client required.",
+        ));
     }
     if req.uri().path() == "/api/recall" {
         if req.uri().query().is_some() {
@@ -179,7 +196,9 @@ fn guard(req: &Request, port: u16) -> Result<(), AppError> {
 }
 
 async fn bounded_body(request: Request) -> Result<axum::body::Bytes, AppError> {
-    let (limit, message) = if request.uri().path() == "/api/rollover" {
+    let (limit, message) = if request.uri().path().starts_with("/api/sync/") {
+        (history_sync::CHUNK, "Sync request exceeds 32 KiB.")
+    } else if request.uri().path() == "/api/rollover" {
         (40 * 1024, "切换任务请求不能超过 40 KiB")
     } else {
         (MAX_BYTES, "单条简报不能超过 16 KiB")
@@ -500,7 +519,7 @@ impl Server {
         Ok(revision_response(&body, body["policy_revision"].as_u64()))
     }
 
-    fn proof(&self, url: &Url) -> Result<Response, AppError> {
+    fn proof(&self, url: &Url, peer: Option<&Arc<SyncPeer>>) -> Result<Response, AppError> {
         let invalid = || AppError::new(400, "INVALID_QUERY", "Invalid proof request");
         let mut scope = None;
         let mut nonce = None;
@@ -520,6 +539,10 @@ impl Server {
             &nonce.ok_or_else(invalid)?,
             self.port,
         );
+        if let Some(peer) = peer {
+            peer.admin
+                .store(scope == Scope::Admin, std::sync::atomic::Ordering::Release);
+        }
         Ok(json_response(&json!({"proof":proof})))
     }
     async fn route(&self, req: Request) -> Result<Response, AppError> {
@@ -534,6 +557,18 @@ impl Server {
             || raw.contains('\\')
         {
             return Err(invalid());
+        }
+        if uri.path().starts_with("/api/sync/") {
+            self.require(req.headers(), &[Scope::Admin])?;
+            let peer = req
+                .extensions()
+                .get::<Arc<SyncPeer>>()
+                .cloned()
+                .ok_or_else(unauthorized)?;
+            if !peer.admin.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                return Err(unauthorized());
+            }
+            return self.sync(req, peer).await;
         }
         if uri.path() == "/api/session-links" || uri.path().starts_with("/api/session-links/") {
             self.trace.locate()?;
@@ -738,7 +773,7 @@ impl Server {
         }
         let url = Url::parse(&format!("http://127.0.0.1{raw}")).map_err(|_| invalid())?;
         if url.path() == "/api/auth/proof" {
-            return self.proof(&url);
+            return self.proof(&url, req.extensions().get());
         }
         if let Some(encoded) = uri.path().strip_prefix("/api/reminders/") {
             return self.advisory(false, &url, encoded, req.headers()).await;
@@ -764,9 +799,373 @@ impl Server {
     }
 
     async fn handle(self: Arc<Self>, req: Request) -> Result<Response, Infallible> {
+        let sync = req.uri().path().starts_with("/api/sync/");
         let mut response = self.route(req).await.unwrap_or_else(rejection);
+        // An early 413 can leave bytes unread on this socket. Tell HTTP/1
+        // clients explicitly that they must establish a new proof.
+        if sync && response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            response
+                .headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
         secure(response.headers_mut());
         Ok(response)
+    }
+}
+
+// Per-socket proof and import lifetime. The service owns no upload handle:
+// disconnect, cancellation and process exit all release the anonymous file.
+#[derive(Default)]
+struct SyncPeer {
+    admin: std::sync::atomic::AtomicBool,
+    revision: Mutex<Option<u64>>,
+    upload: Mutex<Option<Upload>>,
+}
+
+// Hyper also times the wait for the *next* header on a keep-alive
+// connection. Preserve the ordinary deadline except during an authenticated
+// upload, where no incoming bytes for up to 30 seconds are allowed.
+struct PeerTimer(Arc<SyncPeer>);
+
+impl hyper::rt::Timer for PeerTimer {
+    fn sleep(&self, duration: Duration) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        self.sleep_until(self.now() + duration)
+    }
+
+    fn sleep_until(
+        &self,
+        mut deadline: std::time::Instant,
+    ) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        if let Ok(slot) = self.0.upload.try_lock()
+            && let Some(upload) = slot.as_ref()
+        {
+            deadline = deadline.max(upload.idle.into_std() + IMPORT_IDLE);
+        }
+        TokioTimer::new().sleep_until(deadline)
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportHeader {
+    instance: String,
+    database_id: String,
+    policy_revision: u64,
+    events: usize,
+    bytes: usize,
+}
+
+struct Upload {
+    token: String,
+    header: ImportHeader,
+    spool: std::fs::File,
+    identity: (u64, u64, u64),
+    expected: usize,
+    metadata_bytes: usize,
+    events: usize,
+    bytes: usize,
+    idle: tokio::time::Instant,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Upload {
+    fn new(
+        dir: &std::path::Path,
+        header: ImportHeader,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<Self> {
+        use crate::{sync::config::dir_identity, workspace::handle_identity};
+        auth::verify_dir(dir)?;
+        let directory = dir_identity(dir)?;
+        let spool = tempfile::tempfile_in(dir)?;
+        let identity = handle_identity(&spool)?;
+        ensure!(
+            spool.metadata()?.is_file()
+                && identity.0 == directory.0
+                && dir_identity(dir)? == directory
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // Linux O_TMPFILE can inherit a permissive process umask.
+            // Restrict the anonymous handle before spooling the first byte.
+            spool.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            let metadata = spool.metadata()?;
+            ensure!(
+                identity.2 == 0
+                    && metadata.uid() == nix::unistd::geteuid().as_raw()
+                    && metadata.mode() & 0o7777 == 0o600
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(identity.2 == 1 && spool.metadata()?.file_attributes() & 0x400 == 0);
+            crate::security::windows::verify(&spool, false)?;
+        }
+        Ok(Self {
+            token: auth::random(),
+            header,
+            spool,
+            identity,
+            expected: 0,
+            metadata_bytes: 0,
+            events: 0,
+            bytes: 0,
+            idle: tokio::time::Instant::now(),
+            _permit: permit,
+        })
+    }
+
+    fn expire(peer: &Arc<SyncPeer>, token: String) {
+        let weak = Arc::downgrade(peer);
+        tokio::spawn(async move {
+            let mut deadline = tokio::time::Instant::now() + IMPORT_IDLE;
+            loop {
+                tokio::time::sleep_until(deadline).await;
+                let Some(peer) = weak.upgrade() else { break };
+                let mut slot = peer.upload.lock().await;
+                let Some(upload) = slot.as_ref().filter(|u| u.token == token) else {
+                    break;
+                };
+                deadline = upload.idle + IMPORT_IDLE;
+                if deadline <= tokio::time::Instant::now() {
+                    slot.take();
+                    break;
+                }
+            }
+        });
+    }
+
+    fn chunk(&mut self, body: &Value) -> Result<(), AppError> {
+        use history_sync::{MAX_EVENTS, MAX_IMPORT, invalid, oversized};
+        use std::io::Write;
+        if body.as_object().is_none_or(|o| o.len() != 2) {
+            return Err(invalid());
+        }
+        if let Some(pairs) = body["expected"]
+            .as_array()
+            .filter(|a| !a.is_empty() && self.events == 0)
+        {
+            for pair in pairs {
+                let (id, v): (String, u64) =
+                    serde_json::from_value(pair.clone()).map_err(|_| invalid())?;
+                if !valid_id(&id) || v > MAX_SAFE {
+                    return Err(invalid());
+                }
+                let line = format!("{pair}\n");
+                self.metadata_bytes += line.len();
+                self.expected += 1;
+                if self.expected > MAX_EVENTS
+                    || self.header.bytes > MAX_IMPORT - self.metadata_bytes
+                {
+                    return Err(oversized());
+                }
+                self.spool
+                    .write_all(line.as_bytes())
+                    .map_err(|_| AppError::internal())?;
+            }
+        } else if let Some(records) = body["records"]
+            .as_array()
+            .filter(|a| !a.is_empty() && self.expected > 0)
+        {
+            for value in records {
+                let mut line = serde_json::to_vec(value).map_err(|_| invalid())?;
+                crate::sync::format::Record::parse(&line).map_err(|_| invalid())?;
+                line.push(b'\n');
+                self.events += 1;
+                self.bytes += line.len();
+                if self.events > self.header.events || self.bytes > self.header.bytes {
+                    return Err(oversized());
+                }
+                self.spool
+                    .write_all(&line)
+                    .map_err(|_| AppError::internal())?;
+            }
+        } else {
+            return Err(invalid());
+        }
+        self.idle = tokio::time::Instant::now();
+        Ok(())
+    }
+
+    fn commit(
+        mut self,
+        store: &mut Store,
+        binding: &history_sync::Binding,
+    ) -> Result<(), AppError> {
+        use history_sync::invalid;
+        use std::io::{BufRead, BufReader, Seek};
+        if binding.instance != self.header.instance
+            || binding.database_id != self.header.database_id
+            || self.events != self.header.events
+            || self.bytes != self.header.bytes
+            || crate::workspace::handle_identity(&self.spool).ok() != Some(self.identity)
+            || self.spool.metadata().map_err(|_| invalid())?.len()
+                != (self.metadata_bytes + self.bytes) as u64
+        {
+            return Err(invalid());
+        }
+        self.spool.rewind().map_err(|_| invalid())?;
+        let mut lines = BufReader::new(self.spool).split(b'\n');
+        let mut expected = std::collections::BTreeMap::new();
+        for _ in 0..self.expected {
+            let line = lines.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
+            let (task, seq): (String, u64) =
+                serde_json::from_slice(&line).map_err(|_| invalid())?;
+            if expected.insert(task, seq).is_some() {
+                return Err(invalid());
+            }
+        }
+        let records = lines.map(|line| {
+            let line = line.map_err(|_| invalid())?;
+            crate::sync::format::Record::parse(&line)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|_| invalid())
+        });
+        store.sync_import(binding, self.header.policy_revision, &expected, records)
+    }
+}
+
+impl Server {
+    async fn sync(&self, req: Request, peer: Arc<SyncPeer>) -> Result<Response, AppError> {
+        use history_sync::{changed, invalid, oversized};
+        let binding = history_sync::Binding {
+            dir: self.dir.clone(),
+            instance: self.health["instance"].as_str().ok_or_else(changed)?.into(),
+            database_id: self.database_id.clone().ok_or_else(changed)?,
+            keys: self.keys.clone(),
+        };
+        let uri = req.uri().clone();
+        if req.method() == Method::GET {
+            if !bounded_body(req).await?.is_empty() {
+                return Err(invalid());
+            }
+            if uri.path() == "/api/sync/index" && uri.query().is_none() {
+                let index = self.query(move |s| s.sync_index(&binding)).await?;
+                *peer.revision.lock().await = Some(index.policy_revision);
+                return Ok(json_bytes(
+                    serde_json::to_vec(&index).map_err(|_| AppError::internal())?,
+                ));
+            }
+            let encoded = uri
+                .path()
+                .strip_prefix("/api/sync/tasks/")
+                .ok_or_else(invalid)?;
+            let task = percent_decode_str(encoded)
+                .decode_utf8()
+                .map_err(|_| invalid())?
+                .into_owned();
+            let (mut after, mut target, mut limit, mut revision) = (None, None, None, None);
+            for (key, value) in
+                url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            {
+                let number = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n <= MAX_SAFE && value.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or_else(invalid)?;
+                match key.as_ref() {
+                    "after_seq" if after.is_none() => after = Some(number),
+                    "up_to_seq" if target.is_none() => target = Some(number),
+                    "limit" if limit.is_none() && (1..=64).contains(&number) => {
+                        limit = Some(number as usize)
+                    }
+                    "policy_revision" if revision.is_none() => revision = Some(number),
+                    _ => return Err(invalid()),
+                }
+            }
+            let revision = revision
+                .or(*peer.revision.lock().await)
+                .ok_or_else(changed)?;
+            let read = binding.clone();
+            let records = self
+                .query(move |s| {
+                    s.sync_slice(
+                        &read,
+                        revision,
+                        &task,
+                        after.ok_or_else(invalid)?,
+                        target.ok_or_else(invalid)?,
+                        limit.ok_or_else(invalid)?,
+                    )
+                })
+                .await?;
+            return Ok(json_response(
+                &json!({"instance":binding.instance,"database_id":binding.database_id,
+                "policy_revision":revision,"records":records}),
+            ));
+        }
+        if req.method() != Method::POST || uri.query().is_some() {
+            return Err(invalid());
+        }
+        if self.seeded {
+            return Err(AppError::new(403, "READ_ONLY", "Demo data is read only."));
+        }
+        let op = uri
+            .path()
+            .strip_prefix("/api/sync/import/")
+            .ok_or_else(invalid)?;
+        let body = privacy::decode_object(&json_bytes_body(req).await?).ok_or_else(invalid)?;
+        let mut slot = peer.upload.lock().await;
+        if slot
+            .as_ref()
+            .is_some_and(|s| s.idle.elapsed() >= IMPORT_IDLE)
+        {
+            slot.take();
+        }
+        if op == "begin" {
+            let header: ImportHeader = serde_json::from_value(body).map_err(|_| invalid())?;
+            if !(1..=history_sync::MAX_IMPORT).contains(&header.bytes)
+                || !(1..=history_sync::MAX_EVENTS).contains(&header.events)
+            {
+                return Err(oversized());
+            }
+            if header.database_id != binding.database_id
+                || header.instance != binding.instance
+                || header.policy_revision != self.store.lock().await.policy_revision
+            {
+                return Err(changed());
+            }
+            let permit = self
+                .imports
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| AppError::new(409, "SYNC_BUSY", "Another import is active."))?;
+            let upload =
+                Upload::new(&self.dir, header, permit).map_err(|_| AppError::internal())?;
+            Upload::expire(&peer, upload.token.clone());
+            let reply = json_response(&json!({"session":upload.token}));
+            *slot = Some(upload);
+            return Ok(reply);
+        }
+        let mut upload = slot.take().ok_or_else(invalid)?;
+        if body["session"] != upload.token {
+            return Err(invalid());
+        }
+        match op {
+            "chunk" => {
+                upload.chunk(&body)?;
+                *slot = Some(upload);
+            }
+            "abort" | "commit" if body.as_object().is_some_and(|o| o.len() == 1) => {
+                drop(slot);
+                if op == "commit" {
+                    self.query(move |s| {
+                        upload.commit(s, &binding).map_err(|e| {
+                            if e.status >= 500 && e.code != "SYNC_COMMIT_UNCONFIRMED" {
+                                AppError::new(409, "SYNC_ROLLED_BACK", "Import rolled back.")
+                            } else {
+                                e
+                            }
+                        })
+                    })
+                    .await?;
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(json_response(&json!({"ok":true})))
     }
 }
 
@@ -786,10 +1185,6 @@ async fn interrupted() -> io::Result<()> {
 
 async fn listen(listener: TcpListener, server: Arc<Server>, stop: Arc<Notify>) -> io::Result<()> {
     let graceful = GracefulShutdown::new();
-    let mut builder = http1::Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(REQUEST_TIMEOUT);
     let signal = interrupted();
     tokio::pin!(signal);
     loop {
@@ -800,10 +1195,17 @@ async fn listen(listener: TcpListener, server: Arc<Server>, stop: Arc<Notify>) -
         };
         stream.set_nodelay(true)?;
         let state = server.clone();
-        let conn = builder.serve_connection(
-            TokioIo::new(stream),
-            service_fn(move |req| state.clone().handle(req.map(Body::new))),
-        );
+        let peer = Arc::new(SyncPeer::default());
+        let conn = http1::Builder::new()
+            .timer(PeerTimer(peer.clone()))
+            .header_read_timeout(REQUEST_TIMEOUT)
+            .serve_connection(
+                TokioIo::new(stream),
+                service_fn(move |mut req| {
+                    req.extensions_mut().insert(peer.clone());
+                    state.clone().handle(req.map(Body::new))
+                }),
+            );
         let watched = graceful.watch(conn);
         tokio::spawn(async move {
             let _ = watched.await;
@@ -944,7 +1346,8 @@ pub async fn serve(args: &[String]) -> Result<()> {
     let stop = Arc::new(Notify::new());
     let server = Arc::new(Server {
         port,
-        keys,
+        keys: Arc::new(keys),
+        imports: Arc::new(tokio::sync::Semaphore::new(1)),
         trace,
         dir: endpoint.data_dir.clone(),
         public,
@@ -991,7 +1394,8 @@ mod tests {
         let keys = Keys::init(&dir, false)?;
         let server = Server {
             port: 0,
-            keys,
+            keys: Arc::new(keys),
+            imports: Arc::new(tokio::sync::Semaphore::new(1)),
             trace: session::Trace::default(),
             database_id: Some(crate::outbox::database_id(&dir)?),
             dir,

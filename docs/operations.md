@@ -237,6 +237,104 @@ To report a security vulnerability privately, see [SECURITY.md](../SECURITY.md).
 
 The `privacy` object in `.sitrepd/config.json` takes `policy` and optional `allow_files`, `allow_detail`, `detail_max`, `evidence_max` and `retention_days`. Run `sitrepd privacy apply` after editing. A task keeps its original `start` project. The strictest of the server floor, registered project and optional `X-Sitrepd-Privacy` header applies. Any denial wins and the smallest length cap applies in UTF-16 code units. `doctor` shows `retention_days` as metadata only. No history is deleted. Rejected events never change stored payloads. Exact retries of accepted events still return `duplicate: true` after policy tightening.
 
+## Private Git sync operations
+
+Source builds provide opt-in private Git event history synchronization through the `sitrepd sync` CLI. Sync is manual and disabled by default. Only explicit `sitrepd sync` invocations run Git, while the daemon stays bound to `127.0.0.1` with no background auto-sync.
+
+### Setup and directory boundaries
+
+Prepare an empty, dedicated private Git repository controlled by trusted collaborators. Sync requires Git 2.30 or newer on each participating device.
+
+Choose an empty private local vault directory on each device. No existing working copy is required. The vault, the Sitrepd data directory, and the workspace must be physically disjoint with no symlinks or reparse points. Never place a vault inside a project Git worktree.
+
+```bash
+sitrepd sync init --vault "$HOME/.sitrepd-vault" --remote https://example.org/team/private-vault.git --project Payments
+sitrepd sync status --json
+sitrepd sync run
+```
+
+Replace the placeholder host, path, and vault location with your own private remote and local directory.
+
+### Storage format and Git plumbing
+
+Synced vaults use format `sitrepd-sync-v1`. Each commit stores an exact `manifest.json` and immutable LF-normalized NDJSON files under `v1/tasks/<k2>/<task_key>/<seq_start_10d>-<seq_end_10d>-<sha256_16>.ndjson`. `task_key` is the SHA-256 hash of the UTF-8 task ID and `k2` is its first two hex digits.
+
+Format limits apply to every segment.
+
+- Canonical payload up to 16 KiB
+- Single NDJSON line up to 20 KiB
+- JSON nesting depth up to 4
+- Each segment has at most 2,048 rows and occupies at most 4 MiB
+
+Sitrepd writes Git objects by streaming through stdin with `hash-object` and `update-index` against a temporary index. Only `100644` blobs are written, using the anonymous commit identity `sitrepd <sitrepd@localhost>`. Pushes verify fast-forward ancestry, preserve old segments, and use a non-force refspec with an expected `--force-with-lease` check. Git hooks and working tree checkouts are never used.
+
+### Vault ownership, generations, and execution modes
+
+Each vault stores an `owner.json` proof bound to the physical handle of its data directory. Copying `sync.json` or the data directory cannot transfer ownership and triggers `VAULT_ALREADY_BOUND`.
+
+Data directory locks and vault locks serialize concurrent operations. Fetches populate a new `generations/<id>` bare repository, while unchanged pulls reuse the active generation. `sync.json` in the data directory atomically selects the verified generation and watermarks, and `sync.intent` pins a target across interrupted SQLite commits. Do not delete vault or sync metadata files by hand.
+
+Online sync verifies `/api/auth/proof` on the same loopback connection before sending the Admin credential. The index pins server instance, database, policy revision, and target versions, reading up to 64 items per slice and rechecking anchors before export. Import requests up to 32 KiB spool to one private temporary file per service with a 30s idle expiry and no write lock held during upload. Each component commits in one SQLite `IMMEDIATE` transaction that checks versions, parents, and rollover pairs, with per-component limits of 128 MiB and 65,536 events.
+
+Offline sync holds the startup guard and checks for a running owner on any port before opening SQLite directly.
+
+### Security, trust, privacy, and conflicts
+
+Git repositories store plain text, and synced report content and historical file hints may be sensitive. Trust the initial remote history and every collaborator with write access, while treating individual report payloads as untrusted data.
+
+Sync preserves canonical v1 payloads, local event sequences, and UTC millisecond `received_at` timestamps even across clock skew. Database copies, credentials, native session links, privacy files, recall grants, outbox queues, and workspace pointers are excluded. Local recall grants remain bound to the local database and must be granted separately on each device.
+
+Both import and export enforce current local policies and secret screening. The `Standard` policy still permits eligible detail, files, and evidence. A policy failure, fork (including a 1 ms timestamp difference), missing parent, or competing successor blocks or skips the entire `parent_task` and rollover chain. `retention_days` evaluates the latest activity in that component.
+
+Sitrepd performs no renumbering, overwriting, or automatic merge. Keep both histories intact, inspect each trusted copy, and reconcile in a separate task. Tightening policies, retention expiration, and `purge-history` cannot erase already published remote history. Rotate any exposed credentials and follow your Git host's history removal procedures if sensitive data is published.
+
+### Transports and authentication
+
+Accepted production remote URLs use `https://`, `ssh://`, or `[user@]host:path`. Sitrepd rejects HTTP userinfo, embedded passwords, query strings, fragments, local paths, and insecure schemes.
+
+Authentication relies on your global Git credential helpers, TLS CA settings, and SSH agent. Configure credentials before running sync. When `--non-interactive` or `--json` is set, or stdin is redirected, Sitrepd applies `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `SSH_ASKPASS_REQUIRE=never`, empty `GIT_ASKPASS` and `SSH_ASKPASS`, `-c core.askPass=`, and SSH `-o BatchMode=yes`.
+
+Both `git remote get-url --all origin` and `git remote get-url --push --all origin` must resolve to the single validated URL unchanged. Extra `pushurl` values or Git URL rewrites fail with `REMOTE_URL_MISMATCH`.
+
+HTTPS transfers pass through a local CONNECT meter with end-to-end TLS, and plain HTTP upstream CONNECT proxies can be chained. SSH transfers connect directly with `ControlMaster` and `ControlPath` disabled, and the metering `ProxyCommand` takes precedence over custom `ProxyJump` or `ProxyCommand` settings.
+
+### Resource budgets and process limits
+
+Size and count limits protect the vault from excessive transfers. Check for `VAULT_BUDGET_EXCEEDED` or `GIT_TIMEOUT` if Git stops before completing a transfer. Diagnostics output is capped at 4 MiB.
+
+Seven inbound limits govern fetched data.
+
+- Raw received bytes up to 96 MiB, including protocol overhead and encrypted handshakes
+- Generation disk usage up to 128 MiB
+- Cumulative uncompressed payload size up to 128 MiB
+- Up to 131,072 objects and 65,536 segments
+- Single object size up to 4 MiB with no tags
+- JSON nesting depth up to 4
+- Wall time up to 30s per local Git command and 120s per network command
+
+Outbound budgets cap disk usage including pack indexes at 48 MiB, total uncompressed size at 48 MiB, object count at 65,536, and segment count at 32,768.
+
+OS resource guards enforce additional process limits. Windows uses a Job Object capped at 256 MiB process and job memory and 10s job user CPU. Linux sets `RLIMIT_AS` to 1 GiB. Linux and macOS set per-process `RLIMIT_FSIZE` to 128 MiB and `RLIMIT_CPU` to 10s, and sample Unix process group RSS at 256 MiB and directory size approximately every 35 ms (sampling may miss transient peaks). Exact directory size checks run after fetch and after repack and prune. Sitrepd scans all object headers including unreachable objects before `fsck` and requires zero unreachable objects after cleanup.
+
+### Recovery
+
+Recovery compares event prefixes, preserves concurrent local appends, and advances only confirmed components.
+
+- `OUTBOX_PENDING` clears when you pass `--flush` online or run `sitrepd flush`.
+- `REMOTE_PUSH_FAILED` after `run` imports leaves `local_committed: true` and `push_pending: true`. Inspect `sitrepd sync status --json` and retry `sitrepd sync run`.
+- `LEASE_RACE` stops `push` on concurrent remote updates. `run` automatically re-pulls, audits, and re-plans at most once.
+- `REMOTE_HISTORY_CHANGED` blocks remote history rewrites. Verify the remote branch before resuming sync.
+- `HISTORY_RESET_DETECTED` and `SYNC_COMMIT_UNCONFIRMED` require backing up and inspecting both local and remote histories first. Use `sitrepd sync pull --restore` to recheck the full target and restore missing prefixes even after a fast-forward, or `sitrepd sync push --adopt-database` to accept the current database as local baseline without erasing remote history so a later `pull` can reimport it.
+
+### Design credits
+
+Three open-source projects informed this design.
+
+- [kirill-sviridov/handoff-mcp](https://github.com/kirill-sviridov/handoff-mcp) (MIT License) for an opt-in private Git vault directory and explicit `init`, `pull`, and `push` plain-text handoff.
+- [entireio/cli](https://github.com/entireio/cli) (MIT License) for Git-native checkpoint storage separate from main project branches and LF normalization.
+- [Gregor-von-Vitek/agent-sessions-sync](https://github.com/Gregor-von-Vitek/agent-sessions-sync) for private Windows and Linux Git synchronization, non-destructive conflict handling, and isolating local runtime state and credentials.
+
+
 ## Operating Cross-Project Recall
 
 ### Daemon Read Scope and Isolation

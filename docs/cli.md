@@ -179,6 +179,80 @@ A bound call first checks the pointer’s port and data directory. A fresh write
 | `BINDING_NOT_SYNCED` | — | Rollover committed, pointer save failed. Output keeps both validated receipts, all eight coordinates, and `sitrepd use <successor>`. |
 | `DUPLICATE_NOT_REBOUND` | — | Replay matched a committed rollover while binding was absent or unrelated, leaving binding untouched with `bound` set to `false`. |
 
+## `sitrepd sync`
+
+Source builds include manual private Git event history sync under `sitrepd sync`. Sync stays off by default, requires Git 2.30 or newer only when invoked, and never runs in the background. Run sync commands inside your workspace.
+
+### Subcommands
+
+- `sitrepd sync init --vault <dir> --remote <url> [--branch <name>] [--project <name>]...` binds one Sitrepd data directory to one empty local vault directory and one private remote URL. `--vault <dir>` and `--remote <url>` are required. `--branch <name>` defaults to `main`. `--project <name>` is repeatable, matches exact project names, and defaults to all eligible projects when omitted. `init` performs no remote access.
+- `sitrepd sync status` reads saved settings and compares local history against the last audited local snapshot of the remote. `status` performs no remote access.
+- `sitrepd sync pull [--restore]` fetches from the configured remote and imports eligible history. `--restore` rechecks the full target to restore missing event prefixes even after a fast-forward.
+- `sitrepd sync push [--adopt-database] [--flush]` publishes local additions to the configured remote. `--adopt-database` accepts the current local database as the local baseline without erasing remote history so a later `pull` can reimport it. `--flush` flushes pending outbox reports online before starting the transfer.
+- `sitrepd sync run [--flush]` runs a pull followed by a push using saved settings. `--flush` flushes pending outbox reports online before starting the transfer. On `LEASE_RACE`, `run` re-pulls, audits, and re-plans at most once.
+
+Other subcommands after `init` reuse the saved vault, remote, branch, and project settings. No existing working copy is required.
+
+Use `https://`, `ssh://`, or `[user@]host:path` for `--remote`. Local paths, `file://`, `http://`, `git://`, passwords in URLs, HTTPS user information, queries, and fragments are rejected.
+
+### Common flags
+
+- `--port <n>` sets the local loopback daemon port.
+- `--data-dir <dir>` sets the Sitrepd data directory.
+- `--workspace <dir>` sets the workspace directory.
+- `--dry-run` previews the operation without committing imports or publishing to the remote. Clear pending outbox reports before previewing `push` or `run`. A preview of `pull`, `push`, or `run` may still fetch.
+- `--non-interactive` disables interactive credential and SSH prompts.
+- `--json` emits machine-readable JSON output.
+- `--help` or `-h` prints command usage.
+
+Unknown flags and duplicate single-value flags are rejected.
+
+### Quick example
+
+Replace `https://example.org/team/private-vault.git` and `$HOME/.sitrepd-vault` with your private remote URL and an empty local vault outside the workspace and data directory.
+
+```bash
+sitrepd sync init --vault "$HOME/.sitrepd-vault" --remote https://example.org/team/private-vault.git --project Payments
+sitrepd sync status --json
+sitrepd sync run
+```
+
+Between two machines, run `sitrepd sync push` on the source machine, then run `sitrepd sync pull` and `sitrepd resume <task_id> --compact` on the second machine.
+
+### Non-interactive behavior
+
+Configure Git credential helpers, TLS CA settings, or the SSH agent before running non-interactive commands. When `--non-interactive` or `--json` is passed, or when stdin is redirected, Sitrepd sets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `SSH_ASKPASS_REQUIRE=never`, empty `GIT_ASKPASS` and `SSH_ASKPASS`, `-c core.askPass=`, and SSH `-o BatchMode=yes`.
+
+### JSON output and exit status
+
+On success with `--json`, stdout contains a JSON object with `ok: true` and the following fields.
+
+- `configured` indicates whether sync is initialized for the data directory.
+- `branch` names the configured remote branch.
+- `project_count` reports the number of configured project filters.
+- `dry_run` indicates whether preview mode was active.
+- `active_generation` and `last_verified_commit` identify the active local generation and verified remote commit, or `null` when unavailable.
+- `outbox_pending`, `pending_export`, and `pending_import` report pending counts. During `status`, pending counts compare against the local snapshot of the remote.
+- `conflicts`, `policy_blocked`, and `skipped` count isolated components. These counts do not fail unrelated healthy components, so inspect them even when `ok` is `true`.
+- `rolled_back` counts components that failed to commit and can be retried.
+- `imported` and `exported` count transferred items.
+- `local_committed` and `push_pending` indicate whether local imports were committed and whether a push still remains pending.
+
+On failure, the command exits nonzero. With `--json`, stderr receives a JSON object containing `ok: false`, a fixed error string, and safe counts.
+
+### Common error codes and recovery
+
+- `OUTBOX_PENDING` blocks `push` and `run` until all pending reports are cleared. Pass `--flush` while online or run `sitrepd flush`, then retry.
+- `REMOTE_PUSH_FAILED` after `run` imported remote history leaves `local_committed: true` and `push_pending: true`. Check `sitrepd sync status --json` and retry `sitrepd sync run`.
+- `REMOTE_URL_MISMATCH` occurs when `git remote get-url --all origin` and `git remote get-url --push --all origin` do not both resolve to the single validated remote URL unchanged. Check for extra `pushurl` settings and Git URL rewrites.
+- `LEASE_RACE` stops `push` when the remote branch moved concurrently. `run` retries once automatically by re-pulling, auditing, and re-planning. For standalone `push`, run `sitrepd sync pull` or `sitrepd sync run`.
+- `REMOTE_HISTORY_CHANGED` blocks non-fast-forward remote rewrites. Inspect the remote repository before taking further action.
+- `VAULT_ALREADY_BOUND` appears when `owner.json` binds the vault to a different physical data directory handle. Copying `sync.json` or the data directory cannot transfer ownership. Initialize a separate empty vault for each data directory.
+- `HISTORY_RESET_DETECTED` signals missing or altered recorded history or a replaced local database. Back up and inspect both local and remote histories before running `sitrepd sync pull --restore` or `sitrepd sync push --adopt-database`.
+- `SYNC_COMMIT_UNCONFIRMED` signals an ambiguous interrupted commit. Back up and inspect both histories before choosing `pull --restore` or `push --adopt-database`.
+- `VAULT_BUDGET_EXCEEDED` stops the operation when an inbound or outbound resource limit is reached. See [./operations.md](./operations.md) for budget details.
+
+
 ## Cross-Project Recall
 
 ### Service Flags

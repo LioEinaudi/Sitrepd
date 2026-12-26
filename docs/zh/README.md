@@ -8,7 +8,7 @@
 
 [![Rust · Single Binary](https://img.shields.io/badge/Rust-Single%20Binary-95452a?style=flat-square&logo=rust)](../../rust/Cargo.toml)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-0F172A?style=flat-square)](./protocol.md)
-![Local-Only · SQLite WAL](https://img.shields.io/badge/Local--Only-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![Local-First · SQLite WAL](https://img.shields.io/badge/Local--First-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)
 [![MIT License](https://img.shields.io/badge/License-MIT-227645?style=flat-square)](../../LICENSE)
 
 [English](../../README.md) | **简体中文**
@@ -171,6 +171,41 @@ sitrepd serve --temp --demo --seed
 项目（Project）对应长期维护的仓库或产品。每个任务（Task）只跟踪一个可独立验证的交付物。用 `--subtopic` 标记任务内的阶段（Stage），轮次间暂停时保持 `running`。隐私策略、检索与任务切换都区分项目名的大小写。
 
 创建任务前可用 `sitrepd enable --project <Name>` 指定项目，也可在 `start` 时传入 `--project`。已有任务的项目名保持不变。主 Agent 附上证据解决全部问题、验证交付并确认下一项工作已获授权后，可用 [`sitrepd rollover`](cli.md#原子切换与规模诊断) 同时结束当前任务并创建同项目的关联任务。
+
+## 可选私有 Git 同步
+
+在 Windows、Linux 或其他受信任设备间切换时，本地 Sitrepd 任务历史默认只保存在当前机器上。源码构建版本提供按需启用的 `sitrepd sync` 命令，可通过你控制的专用私有 Git 仓库同步符合条件的任务事件历史。
+
+同步功能默认关闭，仅在使用时需要 Git 2.30 及以上版本。只有显式执行 `sitrepd sync` 时才会调用 Git，本地守护进程保持监听 `127.0.0.1`，不会在后台自动同步。
+
+先在受信任协作者控制的托管服务上创建一个空的专用私有 Git 仓库，再在每台设备上选择一个独立且为空的本地 vault 目录，路径需位于工作区和 Sitrepd 数据目录之外。在**每台设备**的工作区中执行以下命令，并替换远端地址和项目名。省略 `--project` 将同步所有符合条件的项目。
+
+```bash
+sitrepd sync init --vault "$HOME/.sitrepd-vault" --remote https://example.org/team/private-vault.git --project Payments
+sitrepd sync status --json
+```
+
+在两台设备间交接任务时，可在源设备推送并在另一台设备拉取。将 `example-task` 替换为任务 ID。如需先拉取再推送，可执行 `sitrepd sync run`。
+
+```bash
+# 源设备
+sitrepd sync push
+
+# 第二台设备
+sitrepd sync pull
+sitrepd resume --compact example-task
+```
+
+同步会在 Git 中以明文保存规范化 v1 事件载荷、本地事件序号以及 UTC 毫秒级 `received_at` 时间戳。数据库副本、凭据、原生会话链接、隐私配置文件、recall 授权、outbox 队列和工作区指针均保留在本地。导入与导出双向都会执行当前本地隐私策略和敏感信息筛查。遇到策略拦截、分叉、缺失父任务或竞争后继时，受影响的整条任务链会被隔离且不会自动合并。完整命令说明见 [./cli.md](./cli.md)，存储结构、安全边界与恢复流程见 [./operations.md](./operations.md)。
+
+### 设计参考
+
+私有 Git 同步的设计借鉴了以下三个开源项目的思路。
+
+- [kirill-sviridov/handoff-mcp](https://github.com/kirill-sviridov/handoff-mcp)（MIT License），参考其按需启用的私有 Git vault 目录及显式 `init`、`pull`、`push` 明文交接方式。
+- [entireio/cli](https://github.com/entireio/cli)（MIT License），参考其与主项目分支分离的 Git 原生检查点存储及 LF 换行规范化。
+- [Gregor-von-Vitek/agent-sessions-sync](https://github.com/Gregor-von-Vitek/agent-sessions-sync)，参考其跨 Windows 和 Linux 的私有 Git 同步、非破坏性冲突隔离以及本地运行状态与凭据隔离思路。
+
 
 ## 跨项目经验检索
 

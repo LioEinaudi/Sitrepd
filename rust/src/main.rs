@@ -30,6 +30,7 @@ mod server;
 mod session;
 mod skill;
 mod store;
+mod sync;
 mod tracking;
 mod transport;
 mod tui;
@@ -50,7 +51,18 @@ fn dispatch(argv: &[String], interactive: bool) -> (&str, &[String]) {
 }
 
 async fn run() -> anyhow::Result<()> {
-    let argv = std::env::args().skip(1).collect::<Vec<_>>();
+    // Invalid OS strings must never be included in an argument conversion panic.
+    let argv = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| {
+            if std::env::args_os().any(|arg| arg == "--json") {
+                anyhow::anyhow!(r#"{{"error":"INVALID_OPTIONS","ok":false}}"#)
+            } else {
+                anyhow::anyhow!("INVALID_OPTIONS")
+            }
+        })?;
     use std::io::IsTerminal;
     let interactive =
         argv.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -67,6 +79,7 @@ async fn run() -> anyhow::Result<()> {
         }
         "enable" | "disable" => project::configure(command == "enable", args).await,
         "flush" => outbox::run(args).await,
+        "sync" => Box::pin(sync::run(args)).await,
         "export" | "visualize" => export::run(command, args).await.map_err(Into::into),
         "purge-history" => purge::run(args).await,
         "uninstall" => lifecycle::uninstall(args).await,
